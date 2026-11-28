@@ -83,7 +83,7 @@ func cohortModule(withAmbientHook: bool): ManagedProgram {
         functions.push(straight(30, "managedReadFile", [], ir.irRawAddress(), [], [ir.rawNull(0, source())], 0));
         runtimeHooks.push(ManagedHook { functionId: 30, runtimeName: "managedReadFile", mayCollect: true });
     }
-    var first = ir.basicBlock(0, [], instructions, ir.jump(1, [], source()));
+    var first = ir.basicBlock(0, [], instructions, ir.returnVoid(source()));
     var second = ir.basicBlock(1, [], [], ir.returnVoid(source()));
     var user = makeFunction(11, "phaseAllocation", [], ir.irVoid(), [], [first, second]);
     var metadata: Vec<ManagedFunction> = [ManagedFunction { functionId: 11, referenceValues: [1], parameterLayouts: [], returnLayout: 0 }];
