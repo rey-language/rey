@@ -496,9 +496,9 @@ func linkUser(): ManagedProgram {
 func assertLink(): void {
     var root = "/synthetic-region-runtime";
     var units = regionRuntimeUnits(root);
-    require(units.len() == 7, "region runtime lists seven units");
-    require(units[0] == root + "/main.rey" && units[1] == root + "/regions/main.rey" && units[2] == root + "/managed/main.rey" && units[3] == root + "/layout/main.rey" && units[4] == root + "/containers/main.rey" && units[5] == root + "/task/main.rey" && units[6] == root + "/host/main.rey", "region runtime units are main, regions, managed, layout, containers, task, and host");
-    var joined = units[0] + units[1] + units[2] + units[3] + units[4] + units[5] + units[6];
+    require(units.len() == 8, "region runtime lists eight units");
+    require(units[0] == root + "/main.rey" && units[1] == root + "/regions/main.rey" && units[2] == root + "/managed/main.rey" && units[3] == root + "/layout/main.rey" && units[4] == root + "/containers/main.rey" && units[5] == root + "/float/main.rey" && units[6] == root + "/task/main.rey" && units[7] == root + "/host/main.rey", "region runtime units are main, regions, managed, layout, containers, float, task, and host");
+    var joined = units[0] + units[1] + units[2] + units[3] + units[4] + units[5] + units[6] + units[7];
     require(!joined.contains("/gc/") && !joined.contains("/heap/"), "region runtime unit list does not load gc or heap");
     var input = linkUser();
     var linkedResult = linkRegionRuntime(input, regionRuntime(root, "valid"), root);
