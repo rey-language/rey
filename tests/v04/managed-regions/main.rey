@@ -461,12 +461,12 @@ func regionRuntime(root: string, mode: string): IRProgram {
     else { functions.push(plainRuntime(2, managedPath, "managedDestroy", [raw], IRTypeKind::Void)); }
     functions.push(plainRuntime(3, managedPath, "managedStoreReference", [raw, raw, i64Kind, raw], IRTypeKind::Void));
     functions.push(plainRuntime(4, managedPath, "managedAllocateProgram", [raw, i64Kind, i64Kind], raw));
-    functions.push(plainRuntime(5, managedPath, "managedPromoteReference", [raw, raw, raw], raw));
+    functions.push(plainRuntime(5, managedPath, "managedHandlePromoteReference", [raw, raw, raw], raw));
     functions.push(plainRuntime(6, managedPath, "managedPromotionCount", [raw], i64Kind));
-    functions.push(plainRuntime(7, regionsPath, "managedRegionCreate", [raw], raw));
-    functions.push(plainRuntime(8, regionsPath, "managedRegionEnd", [raw, raw], IRTypeKind::Void));
-    functions.push(plainRuntime(9, regionsPath, "managedRegionAllocate", [raw, raw, i64Kind, i64Kind], raw));
-    functions.push(plainRuntime(10, regionsPath, "managedAllocateDestination", [raw, raw, i64Kind, i64Kind], raw));
+    functions.push(plainRuntime(7, managedPath, "managedHandleRegionCreate", [raw], raw));
+    functions.push(plainRuntime(8, managedPath, "managedHandleRegionEnd", [raw, raw], IRTypeKind::Void));
+    functions.push(plainRuntime(9, managedPath, "managedHandleRegionAllocate", [raw, raw, i64Kind, i64Kind], raw));
+    functions.push(plainRuntime(10, managedPath, "managedHandleAllocateDestination", [raw, raw, i64Kind, i64Kind], raw));
     functions.push(plainRuntime(11, layoutPath, "layoutRegistryCreate", [i64Kind], raw));
     functions.push(plainRuntime(12, layoutPath, "layoutRegisterFixed", [raw, i64Kind, raw, i64Kind], i64Kind));
     functions.push(plainRuntime(13, layoutPath, "layoutRegisterVariable", [raw, i64Kind, raw, i64Kind, i64Kind], i64Kind));
