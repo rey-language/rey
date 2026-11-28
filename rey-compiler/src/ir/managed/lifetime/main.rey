@@ -844,7 +844,9 @@ func destinationOutsideReturn(module: ManagedProgram, function: IRFunction, carr
                     }
                     if instruction.kind == InstructionKind::Call && instruction.functionId == module.storeReferenceFunctionId && instruction.operands.len() == 3 {
                         if operandAt == 2 && hasInt(reaching, instruction.operands[0]) { allowed = true; reaches = true; }
-                        if operandAt == 0 && hasInt(reaching, instruction.operands[0]) { allowed = true; }
+                        // Using a destination as the receiver initializes it; it
+                        // does not publish the receiver beyond this function.
+                        if operandAt == 0 { allowed = true; }
                     } else if instruction.kind == InstructionKind::Call && managedIndex(module.functions, instruction.functionId) >= 0 {
                         if instruction.resultId >= 0 && hasInt(reaching, instruction.resultId) { allowed = true; reaches = true; }
                     } else if instruction.kind == InstructionKind::Call && preciseContainerOperand(module, instruction.functionId, operandAt) {
