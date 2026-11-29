@@ -558,6 +558,8 @@ func ownerStorage(module: ManagedProgram, placement: ManagedPlacement, functionI
 func promotionDominates(module: ManagedProgram, placement: ManagedPlacement, function: IRFunction, carriers: Vec<int>, matrix: Vec<int>, budget: Vec<int>): bool {
     var blockCount = function.blocks.len();
     var stores: Vec<int> = [];
+    var reaching = returnReach(function, budget);
+    if budget[0] < 0 { return false; }
     var blockAt = 0;
     loop {
         if blockAt >= function.blocks.len() { break; }
@@ -570,6 +572,20 @@ func promotionDominates(module: ManagedProgram, placement: ManagedPlacement, fun
             if instruction.kind == InstructionKind::Call && instruction.functionId == module.storeReferenceFunctionId && instruction.operands.len() == 3 && hasInt(carriers, instruction.operands[2]) {
                 var storage = ownerStorage(module, placement, function.id, instruction.operands[0]);
                 if storage == ManagedStorage::Heap || storage == ManagedStorage::Destination { stores.push(blockAt); }
+            }
+            if instruction.kind == InstructionKind::Call && managedIndex(module.functions, instruction.functionId) >= 0 && instruction.resultId >= 0 && hasInt(reaching, instruction.resultId) {
+                var operandAt = 0;
+                loop {
+                    if operandAt >= instruction.operands.len() { break; }
+                    if hasInt(carriers, instruction.operands[operandAt]) {
+                        var callAt = callPlacementIndex(placement, function.id, block.id, instructionAt);
+                        if callAt >= 0 {
+                            var storage = placement.calls[callAt].storage;
+                            if storage == ManagedStorage::Heap || storage == ManagedStorage::Destination { stores.push(blockAt); }
+                        }
+                    }
+                    operandAt = operandAt + 1;
+                }
             }
             instructionAt = instructionAt + 1;
         }
