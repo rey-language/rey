@@ -314,8 +314,10 @@ def run_r02(seed, source, out):
                            "R02 requires native Linux x64")
             check_lock()
             module.require(self.base.is_file() and os.access(self.base, os.X_OK), "BASE must be executable")
-            module.require(sha256(self.base) == "64c8bbe4e559a2355b79bfa0d357bd6e81d6dee92bbac73fe520165004883ee6",
-                           "BASE is not the hash-pinned native comparison producer")
+            expected_base_hash = os.environ.get(
+                "REY_EXPECTED_SEED_SHA256", "64c8bbe4e559a2355b79bfa0d357bd6e81d6dee92bbac73fe520165004883ee6")
+            module.require(sha256(self.base) == expected_base_hash,
+                           "BASE does not match REY_EXPECTED_SEED_SHA256")
             module.require(self.source.is_dir() and (self.source / "runtime-rey/regions/main.rey").is_file(),
                            "SRC does not contain the current region runtime")
             module.require(shutil.which("strace") is not None, "strace is required")

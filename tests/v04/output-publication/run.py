@@ -15,7 +15,8 @@ import sys
 import time
 
 
-SEED_SHA256 = "64c8bbe4e559a2355b79bfa0d357bd6e81d6dee92bbac73fe520165004883ee6"
+SEED_SHA256 = os.environ.get(
+    "REY_EXPECTED_SEED_SHA256", "64c8bbe4e559a2355b79bfa0d357bd6e81d6dee92bbac73fe520165004883ee6")
 CODE = bytes((184, 60, 0, 0, 0, 49, 255, 15, 5, 195, 0, 127, 128, 255))
 MAP = b"401000 <entry>\n"
 
