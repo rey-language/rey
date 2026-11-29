@@ -90,24 +90,6 @@ func regionBlockSlabFor(context: __rey_raw_address, block: __rey_raw_address, by
     return slab;
 }
 
-func regionKnownBlockSlabFor(context: __rey_raw_address, block: __rey_raw_address, bytes: int, state: int): __rey_raw_address {
-    if __reyRawEqual(block, __reyRawNull()) || bytes <= 0 { return __reyRawNull(); }
-    var slab = __reyRawLoadAddress(regionAddressAt(context, 208));
-    var count = __reyRawLoadI64(regionAddressAt(context, 216));
-    if count < 0 { return __reyRawNull(); }
-    var steps = 0;
-    while !__reyRawEqual(slab, __reyRawNull()) {
-        if steps >= count { return __reyRawNull(); }
-        if regionBlockAddressInSlab(slab, block, bytes) {
-            return regionBlockSlabFor(context, block, bytes, state);
-        }
-        slab = __reyRawLoadAddress(slab);
-        steps = steps + 1;
-    }
-    if steps != count { return __reyRawNull(); }
-    return __reyRawNull();
-}
-
 func regionSlabBlock(context: __rey_raw_address, bytes: int): __rey_raw_address {
     // Keep one current and one spare empty slab to avoid repeated map/unmap churn.
     // The 16-byte tag costs one class stride; mixed-size non-current tails are not repacked.
@@ -178,13 +160,6 @@ func regionSlabBlock(context: __rey_raw_address, bytes: int): __rey_raw_address 
     return block;
 }
 
-func regionDirectRecordOwned(context: __rey_raw_address, record: __rey_raw_address, previous: __rey_raw_address): bool {
-    if __reyRawEqual(record, __reyRawNull()) { return false; }
-    var slab = regionKnownBlockSlabFor(context, record, 64, 64);
-    if __reyRawEqual(slab, __reyRawNull()) || !__reyRawEqual(slab, __reyRawLoadAddress(regionPointerBefore(record, 16))) { return false; }
-    return regionDirectRecordMetadataValid(context, record, previous);
-}
-
 func regionDirectRecordMetadataValid(context: __rey_raw_address, record: __rey_raw_address, previous: __rey_raw_address): bool {
     if __reyRawLoadI64(record) != 1380272230 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(record, 8)), previous) || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(record, 24)), context) { return false; }
     var base = __reyRawLoadAddress(regionAddressAt(record, 32));
@@ -204,13 +179,38 @@ func regionDirectRecordsValid(context: __rey_raw_address, index: __rey_raw_addre
     var steps = 0;
     var bytes = 0;
     var previous = __reyRawNull();
+    var firstSlab = __reyRawLoadAddress(regionAddressAt(context, 208));
+    var slabCount = __reyRawLoadI64(regionAddressAt(context, 216));
+    var slab = firstSlab;
+    var slabIndex = 0;
     while !__reyRawEqual(record, __reyRawNull()) {
         if steps >= count { return false; }
         if slots > 0 {
             if __reyRawEqual(regionDestroyBlockSlab(index, slots, record, 64, 64), __reyRawNull()) || !regionDirectRecordMetadataValid(context, record, previous) { return false; }
             var base = __reyRawLoadAddress(regionAddressAt(record, 32));
             if regionWorkFind(index, slots, base) != -1 || !regionWorkInsert(index, slots, base, __reyRawToInt(record)) { return false; }
-        } else if !regionDirectRecordOwned(context, record, previous) { return false; }
+        } else {
+            // Fresh records and slabs are both prepended. A recycled slot may
+            // live in an earlier slab, so search the skipped prefix on a miss.
+            var remaining = slabCount;
+            var recordNumber = __reyRawToInt(record);
+            if recordNumber <= 0 { return false; }
+            while remaining > 0 {
+                if __reyRawEqual(slab, __reyRawNull()) || slabIndex == slabCount {
+                    slab = firstSlab;
+                    slabIndex = 0;
+                }
+                if __reyRawEqual(slab, __reyRawNull()) { return false; }
+                var slabNumber = __reyRawToInt(slab);
+                if slabNumber > 0 && recordNumber >= slabNumber && recordNumber - slabNumber < 262144 &&
+                    regionBlockAddressInSlab(slab, record, 64) { break; }
+                slab = __reyRawLoadAddress(slab);
+                slabIndex = slabIndex + 1;
+                remaining = remaining - 1;
+            }
+            if remaining <= 0 || !__reyRawEqual(regionBlockSlabFor(context, record, 64, 64), slab) ||
+                !regionDirectRecordMetadataValid(context, record, previous) { return false; }
+        }
         var extent = __reyRawLoadI64(regionAddressAt(record, 40));
         if bytes > 9223372036854775807 - extent { return false; }
         bytes = bytes + extent;
