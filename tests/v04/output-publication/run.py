@@ -357,8 +357,8 @@ func main(): void {
             directory.mkdir(parents=True)
             image, symbol_map = directory / "image", directory / "image.map"
             if replaced:
+                image.touch(mode=0o644)
                 image.write_bytes(b"old non-executable image")
-                os.chmod(image, 0o644)
                 symbol_map.write_bytes(b"old map")
             result = self.write_pair(image, symbol_map)
             require(result.returncode == 0 and result.stdout == b"publication success\n",
@@ -367,8 +367,8 @@ func main(): void {
         directory = self.out / "artifacts/writer-reserved-temp-names"
         directory.mkdir(parents=True)
         image, symbol_map = directory / ".rey-o02-1", directory / ".rey-o02-2"
+        image.touch(mode=0o644)
         image.write_bytes(b"old non-executable image")
-        os.chmod(image, 0o644)
         symbol_map.write_bytes(b"old map")
         result = self.write_pair(image, symbol_map)
         require(result.returncode == 0, "reserved temporary names collided with output destinations")
@@ -460,9 +460,9 @@ func main(): void {
         directory.mkdir(parents=True)
         image, symbol_map = directory / "image", directory / "map"
         image_old, map_old = b"previous executable", b"previous symbol map"
+        image.touch(mode=0o755)
         image.write_bytes(image_old)
         symbol_map.write_bytes(map_old)
-        os.chmod(image, 0o755)
         return image, symbol_map, image_old, map_old
 
     def check_prepublication_failures(self) -> None:
@@ -494,9 +494,9 @@ func main(): void {
         directory.mkdir(parents=True)
         image, symbol_map = directory / "rename-image", directory / "rename-map"
         image_old, map_old = b"previous executable", b"previous symbol map"
+        image.touch(mode=0o755)
         image.write_bytes(image_old)
         symbol_map.write_bytes(map_old)
-        os.chmod(image, 0o755)
         result = self.write_pair(image, symbol_map)
         require(result.returncode != 0, "injected final image rename failure returned success")
         require(image.read_bytes() == image_old, "final image rename failure changed the prior executable")
