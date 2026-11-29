@@ -164,9 +164,9 @@ struct CachedNominalKey {
     pub key: string,
 }
 
-struct CachedTupleKey {
-    pub parts: Vec<string>,
-    pub cached: string,
+struct TupleKeyNode {
+    pub children: HashMap<string, TupleKeyNode>,
+    pub key: string,
 }
 
 struct GlobalSlot {
@@ -211,6 +211,7 @@ struct FunctionLowerer {
     pub scopes: Vec<LocalScope>,
     pub loopTargets: Vec<LoopTarget>,
     pub globalSlots: Vec<GlobalSlot>,
+    pub globalIndices: HashMap<string, HashMap<string, int>>,
     pub globalGetFunctionId: int,
     pub globalSetFunctionId: int,
     pub error: string,
@@ -455,7 +456,7 @@ var arrayCache: HashMap<string, string> = HashMap.new();
 var dictCache: HashMap<string, string> = HashMap.new();
 var optionCache: HashMap<string, string> = HashMap.new();
 var resultCache: HashMap<string, HashMap<string, string>> = HashMap.new();
-var tupleCache: Vec<CachedTupleKey> = [];
+var tupleKeyRoot: TupleKeyNode = TupleKeyNode { children: HashMap.new(), key: emptyString };
 var unsupportedCache: HashMap<string, HashMap<string, string>> = HashMap.new();
 var backingKeys: HashMap<string, string> = HashMap.new();
 var bucketKeys: HashMap<string, string> = HashMap.new();
@@ -471,7 +472,9 @@ var activeExprQueryKey: string = emptyString;
 var activeExprPreferredKey: string = emptyString;
 var activeExprPreferredGroup: int = -1;
 var activeExprPreferredGroups: Vec<int> = [];
+var activeFieldInitializers: HashMap<string, Vec<int>> = HashMap.new();
 var activeGlobalSlots: Vec<GlobalSlot> = [];
+var activeGlobalIndices: HashMap<string, HashMap<string, int>> = HashMap.new();
 var activeGlobalGetId: int = -1;
 var activeGlobalSetId: int = -1;
 var activeGlobalBytes: int = 0;
@@ -519,34 +522,27 @@ func cachedSizedKey(cache: HashMap<string, string>, prefix: string, innerKey: st
 }
 
 func cachedTupleKey(ty: Type): string {
+    var node = tupleKeyRoot;
     var index = 0;
-    loop {
-        if index >= tupleCache.len() { break; }
-        var entry = tupleCache[index];
-        if entry.parts.len() == ty.params.len() {
-            var same = true;
-            var part = 0;
-            loop {
-                if part >= ty.params.len() { break; }
-                if entry.parts[part] != managedTypeKey(ty.params[part]) { same = false; break; }
-                part = part + 1;
-            }
-            if same { return entry.cached; }
+    while index < ty.params.len() {
+        var part = managedTypeKey(ty.params[index]);
+        if !node.children.has(part) {
+            node.children.set(part, TupleKeyNode { children: HashMap.new(), key: emptyString });
         }
+        node = node.children.get(part);
         index = index + 1;
     }
-    var parts: Vec<string> = [];
-    var key = prefixTuple + ty.params.len().toString() + prefixColon;
-    var build = 0;
-    loop {
-        if build >= ty.params.len() { break; }
-        var item = managedTypeKey(ty.params[build]);
-        parts.push(item);
-        key = key + item.len().toString() + prefixColon + item;
-        build = build + 1;
+    if node.key == emptyString {
+        var key = prefixTuple + ty.params.len().toString() + prefixColon;
+        index = 0;
+        while index < ty.params.len() {
+            var part = managedTypeKey(ty.params[index]);
+            key = key + part.len().toString() + prefixColon + part;
+            index = index + 1;
+        }
+        node.key = key;
     }
-    tupleCache.push(CachedTupleKey { parts: parts, cached: key });
-    return key;
+    return node.key;
 }
 
 func managedTypeKey(ty: Type): string {
@@ -1243,11 +1239,14 @@ func buildExprIndex(checked: CheckedProgram) {
     var counts: Vec<int> = [];
     var group = -1;
     var currentPath = emptyString;
+    var runCount = 0;
     var count = checked.expressions.len();
     var index = 0;
     while index < count {
         var path = checked.expressions[index].sourcePath;
         if group < 0 || path != currentPath {
+            if group >= 0 { counts.set(group, counts[group] + runCount); }
+            runCount = 0;
             currentPath = path;
             if activeExprRawGroups.has(path) {
                 group = activeExprRawGroups.get(path);
@@ -1261,9 +1260,10 @@ func buildExprIndex(checked: CheckedProgram) {
                 groups.push(group);
             }
         }
-        counts.set(group, counts[group] + 1);
+        runCount = runCount + 1;
         index = index + 1;
     }
+    if group >= 0 { counts.set(group, counts[group] + runCount); }
     group = 0;
     while group < counts.len() {
         var heads: Vec<int> = [];
@@ -1332,12 +1332,32 @@ func findManagedLayout(layouts: Vec<ManagedLayout>, layoutId: int): ManagedLayou
     return layout;
 }
 
+func fieldInitializerKey(sourcePath: string, moduleId: string, initializer: StructInitField): string {
+    return bindingLookupKey(sourcePath, moduleId, initializer.span.start.toString(), initializer.name);
+}
+
+func buildFieldInitializerIndex(checked: CheckedProgram): HashMap<string, Vec<int>> {
+    var byKey: HashMap<string, Vec<int>> = HashMap.new();
+    var index = 0;
+    while index < checked.fieldInitializers.len() {
+        var info = checked.fieldInitializers[index];
+        var key = fieldInitializerKey(info.sourcePath, info.moduleId, info.initializer);
+        if !byKey.has(key) { byKey.set(key, []); }
+        var candidates = byKey.get(key);
+        candidates.push(index);
+        index = index + 1;
+    }
+    return byKey;
+}
+
 func findFieldInitializer(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr, literal: StructLiteralExpr, initializer: StructInitField): CheckedFieldInitInfo? {
+    var key = fieldInitializerKey(sourcePath, moduleId, initializer);
+    if !activeFieldInitializers.has(key) { return null; }
+    var candidates = activeFieldInitializers.get(key);
     var found: CheckedFieldInitInfo? = null;
     var index = 0;
-    loop {
-        if index >= checked.fieldInitializers.len() { break; }
-        var info = checked.fieldInitializers[index];
+    while index < candidates.len() {
+        var info = checked.fieldInitializers[candidates[index]];
         if info.sourcePath == sourcePath && info.moduleId == moduleId && info.expression == expression && info.literal == literal && info.initializer == initializer {
             if found != null { return null; }
             found = info;
@@ -3284,7 +3304,7 @@ func findBindingIdentity(scopes: Vec<LocalScope>, identity: string): LocalLocati
 }
 
 func makeBlockEnvironment(lowerer: FunctionLowerer, sourceScopes: Vec<LocalScope>): BlockEnvironment {
-    var targetScopes = cloneScopes(sourceScopes);
+    var targetScopes: Vec<LocalScope> = [];
     var params: Vec<IRValue> = [];
     var args: Vec<int> = [];
     var keys: Vec<string> = [];
@@ -3292,7 +3312,7 @@ func makeBlockEnvironment(lowerer: FunctionLowerer, sourceScopes: Vec<LocalScope
     loop {
         if scopeIndex >= sourceScopes.len() { break; }
         var sourceScope = sourceScopes[scopeIndex];
-        var targetScope = targetScopes[scopeIndex];
+        var targetBindings: Vec<LocalBinding> = [];
         var bindingIndex = 0;
         loop {
             if bindingIndex >= sourceScope.bindings.len() { break; }
@@ -3301,17 +3321,16 @@ func makeBlockEnvironment(lowerer: FunctionLowerer, sourceScopes: Vec<LocalScope
             keys.push(sourceBinding.identity);
             var parameter = allocateValue(lowerer, sourceBinding.value.ty);
             params.push(parameter);
-            var targetBinding = targetScope.bindings[bindingIndex];
-            targetScope.bindings.set(bindingIndex, LocalBinding {
-                name: targetBinding.name,
-                identity: targetBinding.identity,
-                isConst: targetBinding.isConst,
-                layoutId: targetBinding.layoutId,
+            targetBindings.push(LocalBinding {
+                name: sourceBinding.name,
+                identity: sourceBinding.identity,
+                isConst: sourceBinding.isConst,
+                layoutId: sourceBinding.layoutId,
                 value: parameter,
             });
             bindingIndex = bindingIndex + 1;
         }
-        targetScopes.set(scopeIndex, targetScope);
+        targetScopes.push(LocalScope { bindings: targetBindings });
         scopeIndex = scopeIndex + 1;
     }
     return BlockEnvironment { scopes: targetScopes, params: params, args: args, bindingKeys: keys };
@@ -3738,14 +3757,23 @@ func hiddenName(role: string, span: Span): string {
     return "$" + role + ":" + span.start.toString();
 }
 
-func findGlobalSlot(lowerer: FunctionLowerer, name: string): int {
+func buildGlobalSlotIndex(slots: Vec<GlobalSlot>): HashMap<string, HashMap<string, int>> {
+    var byModule: HashMap<string, HashMap<string, int>> = HashMap.new();
     var index = 0;
-    loop {
-        if index >= lowerer.globalSlots.len() { break; }
-        var slot = lowerer.globalSlots[index];
-        if slot.moduleId == lowerer.moduleId && slot.name == name { return index; }
+    while index < slots.len() {
+        var slot = slots[index];
+        if !byModule.has(slot.moduleId) { byModule.set(slot.moduleId, HashMap.new()); }
+        var byName = byModule.get(slot.moduleId);
+        if !byName.has(slot.name) { byName.set(slot.name, index); }
         index = index + 1;
     }
+    return byModule;
+}
+
+func findGlobalSlot(lowerer: FunctionLowerer, name: string): int {
+    if !lowerer.globalIndices.has(lowerer.moduleId) { return -1; }
+    var byName = lowerer.globalIndices.get(lowerer.moduleId);
+    if byName.has(name) { return byName.get(name); }
     return -1;
 }
 
@@ -5388,6 +5416,7 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         scopes: [],
         loopTargets: [],
         globalSlots: activeGlobalSlots,
+        globalIndices: activeGlobalIndices,
         globalGetFunctionId: activeGlobalGetId,
         globalSetFunctionId: activeGlobalSetId,
         error: emptyString,
@@ -5604,6 +5633,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
         return Result.Err(lowerError(checked.entryPath, 0, "checked source graph contains no source units"));
     }
     buildExprIndex(checked);
+    if managed { activeFieldInitializers = buildFieldInitializerIndex(checked); }
     var bindingIndex = buildBindingIndex(checked);
     var symbolIndex = buildFunctionSymbolIndex(checked);
     var planIndices: HashMap<string, int> = HashMap.new();
@@ -5692,6 +5722,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
         hooks = buildManagedHooks(plans.len() + 3);
     }
     activeGlobalSlots = globalSlots;
+    activeGlobalIndices = buildGlobalSlotIndex(globalSlots);
     activeGlobalGetId = -1;
     activeGlobalSetId = -1;
     activeGlobalBytes = 0;
@@ -5872,50 +5903,36 @@ func managedHookStub(hook: ManagedHook): IRFunction {
     return irFunction(hook.functionId, functionKey("__rey_managed_hook", "", hook.runtimeName), functionSignature(parameterTypes, resultType), parameters, [block], unknownEffectsFor(parameters.len()));
 }
 
-func containsManagedValue(values: Vec<int>, valueId: int): bool {
-    var index = 0;
-    loop { if index >= values.len() { break; } if values[index] == valueId { return true; } index = index + 1; }
-    return false;
-}
-
-func appendReferenceValue(values: Vec<int>, value: IRValue) {
-    if value.ty.kind == IRTypeKind::RawAddress && !containsManagedValue(values, value.id) { values.push(value.id); }
-}
-
-func findConstantI64(function: IRFunction, valueId: int): int {
-    var blockIndex = 0;
-    loop {
-        if blockIndex >= function.blocks.len() { break; }
-        var block = function.blocks[blockIndex];
-        var instructionIndex = 0;
-        loop {
-            if instructionIndex >= block.instructions.len() { break; }
-            var instruction = block.instructions[instructionIndex];
-            if instruction.resultId == valueId && instruction.kind == InstructionKind::ConstI64 { return instruction.immediate; }
-            instructionIndex = instructionIndex + 1;
-        }
-        blockIndex = blockIndex + 1;
+func appendReferenceValue(values: Vec<int>, seen: HashMap<string, bool>, valueId: int, ty: IRType): void {
+    if ty.kind != IRTypeKind::RawAddress { return; }
+    var key = valueId.toString();
+    if !seen.has(key) {
+        values.push(valueId);
+        seen.set(key, true);
     }
-    return -1;
 }
 
-func managedFunctionMetadata(function: IRFunction, plan: FunctionPlan): ManagedFunction {
+func managedFunctionMetadata(function: IRFunction, plan: FunctionPlan, constants: HashMap<string, int>): ManagedFunction {
     var references: Vec<int> = [];
+    var seen: HashMap<string, bool> = HashMap.new();
     var parameterIndex = 0;
-    loop { if parameterIndex >= function.parameters.len() { break; } appendReferenceValue(references, function.parameters[parameterIndex]); parameterIndex = parameterIndex + 1; }
+    loop { if parameterIndex >= function.parameters.len() { break; } var parameter = function.parameters[parameterIndex]; appendReferenceValue(references, seen, parameter.id, parameter.ty); parameterIndex = parameterIndex + 1; }
     var blockIndex = 0;
     loop {
         if blockIndex >= function.blocks.len() { break; }
         var block = function.blocks[blockIndex];
         var paramIndex = 0;
-        loop { if paramIndex >= block.params.len() { break; } appendReferenceValue(references, block.params[paramIndex]); paramIndex = paramIndex + 1; }
+        loop { if paramIndex >= block.params.len() { break; } var parameter = block.params[paramIndex]; appendReferenceValue(references, seen, parameter.id, parameter.ty); paramIndex = paramIndex + 1; }
         var instructionIndex = 0;
         loop {
             if instructionIndex >= block.instructions.len() { break; }
             var instruction = block.instructions[instructionIndex];
             if instruction.resultId >= 0 && instruction.ty.kind == IRTypeKind::RawAddress && instruction.kind != InstructionKind::RawOffset {
-                var value = irValue(instruction.resultId, instruction.ty);
-                appendReferenceValue(references, value);
+                appendReferenceValue(references, seen, instruction.resultId, instruction.ty);
+            }
+            if instruction.kind == InstructionKind::ConstI64 {
+                var key = instruction.resultId.toString();
+                if !constants.has(key) { constants.set(key, instruction.immediate); }
             }
             instructionIndex = instructionIndex + 1;
         }
@@ -5943,7 +5960,8 @@ func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, all
         var key = plan.id.toString();
         if !functionIndices.has(key) { return Result.Err("managed lowering lost a source function while collecting metadata"); }
         var function = program.functions[functionIndices.get(key)];
-        functions.push(managedFunctionMetadata(function, plan));
+        var constants: HashMap<string, int> = HashMap.new();
+        functions.push(managedFunctionMetadata(function, plan, constants));
         var blockIndex = 0;
         loop {
             if blockIndex >= function.blocks.len() { break; }
@@ -5955,7 +5973,9 @@ func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, all
                 if instruction.kind == InstructionKind::RawOffset && instruction.resultId >= 0 && instruction.operands.len() == 2 {
                     derived.push(ManagedDerived { functionId: function.id, valueId: instruction.resultId, ownerId: instruction.operands[0] });
                 } else if instruction.kind == InstructionKind::Call && instruction.functionId == allocateFunctionId && instruction.resultId >= 0 && instruction.operands.len() == 1 {
-                    var layoutId = findConstantI64(function, instruction.operands[0]);
+                    var constantKey = instruction.operands[0].toString();
+                    var layoutId = -1;
+                    if constants.has(constantKey) { layoutId = constants.get(constantKey); }
                     if layoutId <= 0 { return Result.Err("managed allocation hook call has no constant positive layout ID"); }
                     allocations.push(ManagedAllocation { functionId: function.id, blockId: block.id, resultId: instruction.resultId, layoutId: layoutId });
                 }
