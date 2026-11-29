@@ -29,24 +29,31 @@ func symbolHex(value: int): string {
 }
 
 func symbolMap(program: IRProgram, functions: Vec<X64FunctionOffset>): string {
-    var result = "401000 <entry>\n";
+    var lines: Vec<string> = ["401000 <entry>"];
+    var names: HashMap<string, string> = HashMap.new();
     var i = 0;
-    while i < functions.len() {
-        var functionOffset = functions[i];
-        var name = "function" + functionOffset.functionId.toString();
-        var f = 0;
-        while f < program.functions.len() {
-            if program.functions[f].id == functionOffset.functionId {
-                name = program.functions[f].key.name;
-                if program.functions[f].key.owner != "" { name = program.functions[f].key.owner + "." + name; }
-                break;
-            }
-            f += 1;
+    while i < program.functions.len() {
+        var function = program.functions[i];
+        var key = function.id.toString();
+        if !names.has(key) {
+            var name = function.key.name;
+            if function.key.owner != "" { name = function.key.owner + "." + name; }
+            names.set(key, name);
         }
-        result = result + symbolHex(4198400 + functionOffset.offset) + " " + name + "\n";
         i += 1;
     }
-    return result;
+    i = 0;
+    while i < functions.len() {
+        var functionOffset = functions[i];
+        var key = functionOffset.functionId.toString();
+        var name = "";
+        if names.has(key) { name = names.get(key); }
+        else { name = "function" + key; }
+        lines.push(symbolHex(4198400 + functionOffset.offset) + " " + name);
+        i += 1;
+    }
+    lines.push("");
+    return lines.join("\n");
 }
 
 func packedImageBytes(header: Vec<int>, body: PackedBuffer): Vec<int> {
