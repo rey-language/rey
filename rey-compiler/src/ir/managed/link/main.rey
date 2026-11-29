@@ -651,7 +651,7 @@ func shiftedId(id: int, shift: int): Result<int, string> {
     return Result.Ok(id + shift);
 }
 
-pub func linkRegionRuntime(input: ManagedProgram, runtimeProgram: IRProgram, runtimeRoot: string): Result<LinkedRegionProgram, string> {
+func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram, runtimeRoot: string, copyUserFunctions: bool): Result<LinkedRegionProgram, string> {
     retentionProfileActive = retentionProfileEnabled();
     retentionCopiedPayloadBytes = 0;
     retentionCopiedFunctions = 0;
@@ -771,12 +771,19 @@ pub func linkRegionRuntime(input: ManagedProgram, runtimeProgram: IRProgram, run
     var functions: Vec<IRFunction> = [];
     var copiedUserFunctions = 0;
     var copiedUserPayloadBytes = 0;
+    var savedPayloadBytes = 0;
     retentionProfileEvent("link_copy_start", "user_functions=" + input.program.functions.len().toString() + " runtime_functions=" + runtimeProgram.functions.len().toString());
     index = 0;
     var userCopyBytesBefore = retentionCopiedPayloadBytes;
     while index < input.program.functions.len() {
-        functions.push(copyFunction(input.program.functions[index], 0));
-        copiedUserFunctions += 1;
+        var function = input.program.functions[index];
+        if copyUserFunctions {
+            functions.push(copyFunction(function, 0));
+            copiedUserFunctions += 1;
+        } else {
+            functions.push(function);
+            if retentionProfileActive { savedPayloadBytes += logicalFunctionPayloadBytes(function); }
+        }
         index += 1;
     }
     copiedUserPayloadBytes = retentionCopiedPayloadBytes - userCopyBytesBefore;
@@ -793,10 +800,10 @@ pub func linkRegionRuntime(input: ManagedProgram, runtimeProgram: IRProgram, run
     var runtimeCopiedFunctions = retentionCopiedFunctions - runtimeFunctionsBefore;
     retentionProfileEvent("copy", "copied_user_functions=" + copiedUserFunctions.toString() +
         " copied_user_payload_bytes=" + copiedUserPayloadBytes.toString() +
-        " saved_payload_bytes=0" +
+        " saved_payload_bytes=" + savedPayloadBytes.toString() +
         " relocated_runtime_functions=" + runtimeCopiedFunctions.toString() +
         " relocated_payload_bytes=" + runtimeCopiedPayloadBytes.toString() +
-        " baseline_link_copy_bytes=" + retentionCopiedPayloadBytes.toString() +
+        " baseline_link_copy_bytes=" + (retentionCopiedPayloadBytes + savedPayloadBytes).toString() +
         " retained_link_copy_bytes=" + retentionCopiedPayloadBytes.toString());
     var cohortCreate = resolveOptionalRegionSymbol(runtimeProgram, api, "managedHandleRegionCreateCohort", [raw, raw, i64Kind, i64Kind], raw);
     if cohortCreate.isErr() { return Result.Err(cohortCreate.unwrapErr()); }
@@ -811,6 +818,10 @@ pub func linkRegionRuntime(input: ManagedProgram, runtimeProgram: IRProgram, run
     var bindings = RegionBindings { create: shifted[0], destroy: shifted[1], storeReference: shifted[2], regionCreate: shifted[3], regionEnd: shifted[4], regionAllocate: shifted[5], allocateDestination: shifted[6], allocateProgram: shifted[7], promoteReference: shifted[8], promotionCount: shifted[9], layoutCreate: shifted[10], layoutRegister: shifted[11], layoutRegisterVariable: shifted[12], layoutRelease: shifted[13], cohortCreate: cohortId, hooks: hooks };
     var program = ir.irProgram(input.program.entryFunctionId, functions);
     return Result.Ok(LinkedRegionProgram { module: copyModule(input, program), bindings: bindings });
+}
+
+pub func linkRegionRuntime(input: ManagedProgram, runtimeProgram: IRProgram, runtimeRoot: string): Result<LinkedRegionProgram, string> {
+    return linkRegionRuntimeInternal(input, runtimeProgram, runtimeRoot, true);
 }
 
 pub func loadRegionRuntime(runtimeRoot: string, stdRoot: string): Result<IRProgram, string> {
@@ -862,7 +873,8 @@ pub func buildRegionProgram(checked: CheckedProgram, runtimeRoot: string, stdRoo
     var root = effectiveRuntimeRoot(runtimeRoot);
     var runtime = loadRegionRuntime(runtimeRoot, stdRoot);
     if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
-    var linked = linkRegionRuntime(input.unwrap(), runtime.unwrap(), root);
+    // These builders own the freshly lowered user IR.
+    var linked = linkRegionRuntimeInternal(input.unwrap(), runtime.unwrap(), root, false);
     if linked.isErr() { return Result.Err(linked.unwrapErr()); }
     var linkedProgram = linked.unwrap();
     var planned = planManagedPlacement(linkedProgram.module);
@@ -886,7 +898,7 @@ pub func buildCompletedRegionProgram(checked: CheckedProgram, runtimeRoot: strin
     var root = effectiveRuntimeRoot(runtimeRoot);
     var runtime = loadRegionRuntime(runtimeRoot, stdRoot);
     if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
-    var linked = linkRegionRuntime(input.unwrap(), runtime.unwrap(), root);
+    var linked = linkRegionRuntimeInternal(input.unwrap(), runtime.unwrap(), root, false);
     if linked.isErr() { return Result.Err(linked.unwrapErr()); }
     var linkedProgram = linked.unwrap();
     retentionProfileEvent("scalar_replacement_start", "functions=" + linkedProgram.module.program.functions.len().toString());
