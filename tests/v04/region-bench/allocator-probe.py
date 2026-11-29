@@ -162,7 +162,9 @@ class Probe:
             str(compiler_source / "main.rey"), "-o", str(image), "--target", "linux-x64",
             "--managed", "--regions", "--checked-packed-output",
         ]
-        command = [str(BUILD_HELPER), str(timing), str(cgroup_path), str(status_path), "7200",
+        # The full source-backed managed driver can exceed two hours on the pinned seed.
+        # Keep the build bounded while giving it measured headroom to finish.
+        command = [str(BUILD_HELPER), str(timing), str(cgroup_path), str(status_path), "10800",
                    "--", *time_command]
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             result = subprocess.run(command, stdout=stdout, stderr=stderr, check=False,
