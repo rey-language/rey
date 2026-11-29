@@ -184,13 +184,6 @@ func copyFunction(value: IRFunction): IRFunction {
     return IRFunction { id: value.id, key: key, signature: signature, parameters: copyIRValues(value.parameters), blocks: copyBlocks(value.blocks), effects: copyEffects(value.effects) };
 }
 
-func copyProgram(program: IRProgram): IRProgram {
-    var functions: Vec<IRFunction> = [];
-    var index = 0;
-    loop { if index >= program.functions.len() { break; } functions.push(copyFunction(program.functions[index])); index = index + 1; }
-    return IRProgram { entryFunctionId: program.entryFunctionId, functions: functions };
-}
-
 func definitionType(function: IRFunction, valueId: int): IRType {
     var index = 0;
     loop { if index >= function.parameters.len() { break; } if function.parameters[index].id == valueId { return function.parameters[index].ty; } index = index + 1; }
@@ -1273,7 +1266,15 @@ pub func lowerManagedRegionsWithPromotionStress(module: ManagedProgram, bindings
     functionAt = 0;
     loop { if functionAt >= placement.regionFunctions.len() { break; } regionFunctions.set(placement.regionFunctions[functionAt].toString(), 1); functionAt = functionAt + 1; }
     var rawAddressValues = rawAddressValueIndex(module.program);
-    var lowered = copyProgram(module.program);
+    // Replacements only mutate the function vector. The final copy below
+    // isolates the instructions, parameters and blocks returned to callers.
+    var functions: Vec<IRFunction> = [];
+    var inputAt = 0;
+    while inputAt < module.program.functions.len() {
+        functions.push(module.program.functions[inputAt]);
+        inputAt += 1;
+    }
+    var lowered = IRProgram { entryFunctionId: module.program.entryFunctionId, functions: functions };
     var lowerManagedAt = 0;
     loop {
         if lowerManagedAt >= module.functions.len() { break; }
