@@ -219,7 +219,8 @@ class Runner:
             "--repeats", str(self.repeats), "--require-improvement",
         ]
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            result = limited(command, 14400, stdout=stdout, stderr=stderr)
+            # Leave two hours beyond the driver build limit for its runtime builds and repeats.
+            result = limited(command, 18000, stdout=stdout, stderr=stderr)
         self.results["probe"] = {
             "status": result.returncode,
             "stdout": str(stdout_path),
