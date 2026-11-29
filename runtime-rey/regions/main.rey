@@ -182,6 +182,10 @@ func regionDirectRecordOwned(context: __rey_raw_address, record: __rey_raw_addre
     if __reyRawEqual(record, __reyRawNull()) { return false; }
     var slab = regionKnownBlockSlabFor(context, record, 64, 64);
     if __reyRawEqual(slab, __reyRawNull()) || !__reyRawEqual(slab, __reyRawLoadAddress(regionPointerBefore(record, 16))) { return false; }
+    return regionDirectRecordMetadataValid(context, record, previous);
+}
+
+func regionDirectRecordMetadataValid(context: __rey_raw_address, record: __rey_raw_address, previous: __rey_raw_address): bool {
     if __reyRawLoadI64(record) != 1380272230 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(record, 8)), previous) || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(record, 24)), context) { return false; }
     var base = __reyRawLoadAddress(regionAddressAt(record, 32));
     var extent = __reyRawLoadI64(regionAddressAt(record, 40));
@@ -191,7 +195,7 @@ func regionDirectRecordOwned(context: __rey_raw_address, record: __rey_raw_addre
     return true;
 }
 
-func regionDirectRecordsValid(context: __rey_raw_address, uniqueBases: bool, expectedState: int): bool {
+func regionDirectRecordsValid(context: __rey_raw_address, index: __rey_raw_address, slots: int): bool {
     var record = __reyRawLoadAddress(regionAddressAt(context, 288));
     var count = __reyRawLoadI64(regionAddressAt(context, 296));
     var expectedCount = __reyRawLoadI64(regionAddressAt(context, 280));
@@ -201,20 +205,15 @@ func regionDirectRecordsValid(context: __rey_raw_address, uniqueBases: bool, exp
     var bytes = 0;
     var previous = __reyRawNull();
     while !__reyRawEqual(record, __reyRawNull()) {
-        if steps >= count || !regionDirectRecordOwned(context, record, previous) || __reyRawLoadI64(regionAddressAt(record, 48)) != expectedState { return false; }
+        if steps >= count { return false; }
+        if slots > 0 {
+            if __reyRawEqual(regionDestroyBlockSlab(index, slots, record, 64, 64), __reyRawNull()) || !regionDirectRecordMetadataValid(context, record, previous) { return false; }
+            var base = __reyRawLoadAddress(regionAddressAt(record, 32));
+            if regionWorkFind(index, slots, base) != -1 || !regionWorkInsert(index, slots, base, __reyRawToInt(record)) { return false; }
+        } else if !regionDirectRecordOwned(context, record, previous) { return false; }
         var extent = __reyRawLoadI64(regionAddressAt(record, 40));
         if bytes > 9223372036854775807 - extent { return false; }
         bytes = bytes + extent;
-        if uniqueBases {
-            var earlier = __reyRawLoadAddress(regionAddressAt(context, 288));
-            var earlierSteps = 0;
-            while earlierSteps < steps {
-                if __reyRawEqual(__reyRawLoadAddress(regionAddressAt(earlier, 32)), __reyRawLoadAddress(regionAddressAt(record, 32))) { return false; }
-                earlier = __reyRawLoadAddress(regionAddressAt(earlier, 16));
-                earlierSteps = earlierSteps + 1;
-            }
-            if earlierSteps != steps { return false; }
-        }
         previous = record;
         record = __reyRawLoadAddress(regionAddressAt(record, 16));
         steps = steps + 1;
@@ -222,24 +221,13 @@ func regionDirectRecordsValid(context: __rey_raw_address, uniqueBases: bool, exp
     return steps == count && bytes == expectedBytes;
 }
 
-func regionDirectClaimChunk(context: __rey_raw_address, base: __rey_raw_address, extent: int): bool {
-    var record = __reyRawLoadAddress(regionAddressAt(context, 288));
-    var count = __reyRawLoadI64(regionAddressAt(context, 296));
-    var steps = 0;
-    var matches = 0;
-    var matched = __reyRawNull();
-    while !__reyRawEqual(record, __reyRawNull()) {
-        if steps >= count { return false; }
-        if __reyRawEqual(__reyRawLoadAddress(regionAddressAt(record, 32)), base) {
-            if __reyRawLoadI64(regionAddressAt(record, 40)) != extent || __reyRawLoadI64(regionAddressAt(record, 48)) != 1 { return false; }
-            matches = matches + 1;
-            matched = record;
-        }
-        record = __reyRawLoadAddress(regionAddressAt(record, 16));
-        steps = steps + 1;
-    }
-    if steps != count || matches != 1 { return false; }
-    __reyRawStoreI64(regionAddressAt(matched, 48), 2);
+func regionDirectClaimChunk(index: __rey_raw_address, slots: int, base: __rey_raw_address, extent: int): bool {
+    if slots <= 0 { return false; }
+    var address = regionWorkFind(index, slots, base);
+    if address < 0 { return false; }
+    var record = __reyRawFromInt(address);
+    if __reyRawLoadI64(record) != 1380272230 || __reyRawLoadI64(regionAddressAt(record, 40)) != extent || __reyRawLoadI64(regionAddressAt(record, 48)) != 1 { return false; }
+    __reyRawStoreI64(regionAddressAt(record, 48), 2);
     return true;
 }
 
@@ -256,7 +244,7 @@ func regionDirectClaimsComplete(context: __rey_raw_address): bool {
 }
 
 func regionDirectBlockRelease(context: __rey_raw_address, block: __rey_raw_address, bytes: int): void {
-    if !regionDirectMetricsValid(context) || !regionDirectRecordsValid(context, false, 0) { regionFail(2202); return; }
+    if !regionDirectMetricsValid(context) || !regionDirectRecordsValid(context, __reyRawNull(), 0) { regionFail(2202); return; }
     var record = __reyRawLoadAddress(regionAddressAt(context, 288));
     var count = __reyRawLoadI64(regionAddressAt(context, 296));
     var steps = 0;
@@ -288,7 +276,7 @@ func regionDirectBlockRelease(context: __rey_raw_address, block: __rey_raw_addre
 
 func regionDirectBlockMap(context: __rey_raw_address, bytes: int): __rey_raw_address {
     if bytes <= 4096 { regionFail(2202); return __reyRawNull(); }
-    if !regionDirectMetricsValid(context) || !regionDirectRecordsValid(context, false, 0) { regionFail(2202); return __reyRawNull(); }
+    if !regionDirectMetricsValid(context) || !regionDirectRecordsValid(context, __reyRawNull(), 0) { regionFail(2202); return __reyRawNull(); }
     var requested = __reyRawLoadI64(regionAddressAt(context, 272));
     var count = __reyRawLoadI64(regionAddressAt(context, 280));
     if requested > 9223372036854775807 - bytes || count >= 9223372036854775807 { regionFail(2201); return __reyRawNull(); }
@@ -511,16 +499,41 @@ func regionBlockRelease(context: __rey_raw_address, block: __rey_raw_address, by
     }
 }
 
-func regionBlockCacheDestroyClass(context: __rey_raw_address, headOffset: int, countOffset: int, bytes: int): bool {
+// Index slab pages so untrusted block links are checked before dereferencing.
+func regionDestroyIndexSlabs(context: __rey_raw_address, index: __rey_raw_address, slots: int): bool {
+    var slab = __reyRawLoadAddress(regionAddressAt(context, 208));
+    while !__reyRawEqual(slab, __reyRawNull()) {
+        var offset = 0;
+        while offset < 262144 {
+            if !regionWorkInsert(index, slots, regionAddressAt(slab, offset), __reyRawToInt(slab)) { return false; }
+            offset = offset + 4096;
+        }
+        slab = __reyRawLoadAddress(slab);
+    }
+    return true;
+}
+
+func regionDestroyBlockSlab(index: __rey_raw_address, slots: int, block: __rey_raw_address, bytes: int, state: int): __rey_raw_address {
+    var number = __reyRawToInt(block);
+    if slots <= 0 || number < 4096 { return __reyRawNull(); }
+    var address = regionWorkFind(index, slots, __reyRawFromInt(number / 4096 * 4096));
+    if address < 0 { return __reyRawNull(); }
+    var slab = __reyRawFromInt(address);
+    if !regionBlockAddressInSlab(slab, block, bytes) { return __reyRawNull(); }
+    var header = regionPointerBefore(block, 16);
+    if !__reyRawEqual(__reyRawLoadAddress(header), slab) || __reyRawLoadI64(regionAddressAt(header, 8)) != state { return __reyRawNull(); }
+    return slab;
+}
+
+func regionBlockCacheDestroyClass(context: __rey_raw_address, index: __rey_raw_address, slots: int, headOffset: int, countOffset: int, bytes: int): bool {
     var block = __reyRawLoadAddress(regionAddressAt(context, headOffset));
     var count = __reyRawLoadI64(regionAddressAt(context, countOffset));
     if count < 0 || (count == 0 && !__reyRawEqual(block, __reyRawNull())) || (count > 0 && __reyRawEqual(block, __reyRawNull())) { regionFail(2202); return false; }
     var steps = 0;
     var previous = __reyRawNull();
     while !__reyRawEqual(block, __reyRawNull()) {
-        if steps >= count || __reyRawEqual(regionKnownBlockSlabFor(context, block, bytes, -bytes), __reyRawNull()) || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(block, 8)), previous) { regionFail(2202); return false; }
+        if steps >= count || __reyRawEqual(regionDestroyBlockSlab(index, slots, block, bytes, -bytes), __reyRawNull()) || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(block, 8)), previous) { regionFail(2202); return false; }
         var next = __reyRawLoadAddress(block);
-        if !__reyRawEqual(next, __reyRawNull()) && (__reyRawEqual(regionKnownBlockSlabFor(context, next, bytes, -bytes), __reyRawNull()) || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(next, 8)), block)) { regionFail(2202); return false; }
         previous = block;
         block = next;
         steps = steps + 1;
@@ -529,9 +542,8 @@ func regionBlockCacheDestroyClass(context: __rey_raw_address, headOffset: int, c
     return true;
 }
 
-func regionBlockCacheValidate(context: __rey_raw_address): bool {
-    if !regionSlabsValid(context) { regionFail(2202); return false; }
-    if !regionBlockCacheDestroyClass(context, 72, 80, 32) || !regionBlockCacheDestroyClass(context, 88, 96, 64) || !regionBlockCacheDestroyClass(context, 104, 112, 128) || !regionBlockCacheDestroyClass(context, 120, 128, 256) || !regionBlockCacheDestroyClass(context, 136, 144, 512) || !regionBlockCacheDestroyClass(context, 152, 160, 1024) || !regionBlockCacheDestroyClass(context, 168, 176, 2048) || !regionBlockCacheDestroyClass(context, 184, 192, 4096) { return false; }
+func regionBlockCacheValidate(context: __rey_raw_address, index: __rey_raw_address, slots: int): bool {
+    if !regionBlockCacheDestroyClass(context, index, slots, 72, 80, 32) || !regionBlockCacheDestroyClass(context, index, slots, 88, 96, 64) || !regionBlockCacheDestroyClass(context, index, slots, 104, 112, 128) || !regionBlockCacheDestroyClass(context, index, slots, 120, 128, 256) || !regionBlockCacheDestroyClass(context, index, slots, 136, 144, 512) || !regionBlockCacheDestroyClass(context, index, slots, 152, 160, 1024) || !regionBlockCacheDestroyClass(context, index, slots, 168, 176, 2048) || !regionBlockCacheDestroyClass(context, index, slots, 184, 192, 4096) { return false; }
     return true;
 }
 
@@ -556,7 +568,7 @@ func regionBlockCacheRelease(context: __rey_raw_address): bool {
     return true;
 }
 
-func regionDestroyChunkSweep(context: __rey_raw_address): bool {
+func regionDestroyChunkSweep(context: __rey_raw_address, index: __rey_raw_address, slots: int): bool {
     var region = __reyRawLoadAddress(regionAddressAt(context, 24));
     var regionLimit = __reyRawLoadI64(regionAddressAt(context, 32));
     var slabCount = __reyRawLoadI64(regionAddressAt(context, 216));
@@ -571,7 +583,7 @@ func regionDestroyChunkSweep(context: __rey_raw_address): bool {
     var capacityTotal = 0;
     var directBytes = 0;
     var directCount = 0;
-    if !regionDirectRecordsValid(context, true, 0) { regionFail(2202); return false; }
+    if !regionDirectRecordsValid(context, index, slots) { regionFail(2202); return false; }
     var ownedRecord = __reyRawLoadAddress(regionAddressAt(context, 288));
     var ownedCount = __reyRawLoadI64(regionAddressAt(context, 296));
     var ownedSteps = 0;
@@ -591,14 +603,14 @@ func regionDestroyChunkSweep(context: __rey_raw_address): bool {
         var regionCapacity = 0;
         if groupLimit < 0 || groupLimit > metadataBound { regionFail(2202); return false; }
         while !__reyRawEqual(group, __reyRawNull()) {
-            if groupSteps >= groupLimit || __reyRawLoadI64(group) != 1380272222 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(group, 16)), region) || __reyRawLoadI64(regionAddressAt(group, 24)) < 0 || __reyRawLoadI64(regionAddressAt(group, 56)) != 0 { regionFail(2202); return false; }
+            if groupSteps >= groupLimit || __reyRawEqual(regionDestroyBlockSlab(index, slots, group, 64, 64), __reyRawNull()) || __reyRawLoadI64(group) != 1380272222 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(group, 16)), region) || __reyRawLoadI64(regionAddressAt(group, 24)) < 0 || __reyRawLoadI64(regionAddressAt(group, 56)) != 0 { regionFail(2202); return false; }
             var groupObjects = __reyRawLoadI64(regionAddressAt(group, 48));
             var chunk = __reyRawLoadAddress(regionAddressAt(group, 32));
             var chunkLimit = __reyRawLoadI64(regionAddressAt(group, 40));
             var chunkSteps = 0;
             if groupObjects < 0 || chunkLimit < 0 || chunkLimit > metadataBound || groupTotal >= 9223372036854775807 { regionFail(2202); return false; }
             while !__reyRawEqual(chunk, __reyRawNull()) {
-                if chunkSteps >= chunkLimit || __reyRawLoadI64(chunk) != 1380272223 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(chunk, 40)), group) { regionFail(2202); return false; }
+                if chunkSteps >= chunkLimit || __reyRawEqual(regionDestroyBlockSlab(index, slots, chunk, 64, 64), __reyRawNull()) || __reyRawLoadI64(chunk) != 1380272223 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(chunk, 40)), group) { regionFail(2202); return false; }
                 var nextChunk = __reyRawLoadAddress(regionAddressAt(chunk, 8));
                 var data = __reyRawLoadAddress(regionAddressAt(chunk, 16));
                 var capacity = __reyRawLoadI64(regionAddressAt(chunk, 24));
@@ -609,9 +621,12 @@ func regionDestroyChunkSweep(context: __rey_raw_address): bool {
                 capacityTotal = capacityTotal + capacity;
                 if capacity > 4096 {
                     if directBytes > 9223372036854775807 - capacity || directCount >= 9223372036854775807 { regionFail(2201); return false; }
-                    if !regionDirectClaimChunk(context, data, capacity) { regionFail(2202); return false; }
+                    if !regionDirectClaimChunk(index, slots, data, capacity) { regionFail(2202); return false; }
                     directBytes = directBytes + capacity;
                     directCount = directCount + 1;
+                } else {
+                    var blockClass = regionBlockClass(capacity);
+                    if __reyRawEqual(regionDestroyBlockSlab(index, slots, data, blockClass, blockClass), __reyRawNull()) { regionFail(2202); return false; }
                 }
                 chunk = nextChunk;
                 chunkSteps = chunkSteps + 1;
@@ -2103,8 +2118,22 @@ pub func regionContextCreate(registry: __rey_raw_address): __rey_raw_address {
 
 pub func regionContextDestroy(context: __rey_raw_address): void {
     regionContextValidate(context);
-    if !regionBlockCacheValidate(context) { return; }
-    if !regionDestroyChunkSweep(context) { return; }
+    if !regionSlabsValid(context) { regionFail(2202); return; }
+    var slabCount = __reyRawLoadI64(regionAddressAt(context, 216));
+    var directCount = __reyRawLoadI64(regionAddressAt(context, 296));
+    // At most 3275 direct records and 64 indexed pages fit per slab.
+    if slabCount > (9223372036854775807 - 16) / (32 * 3339) || directCount < 0 || directCount > slabCount * 3275 { regionFail(2202); return; }
+    var index = __reyRawNull();
+    var slots = 0;
+    if slabCount > 0 {
+        slots = 2 * (slabCount * 64 + directCount) + 1;
+        index = __reyRawMap(slots * 16);
+        if __reyRawEqual(index, __reyRawNull()) { regionFail(2202); return; }
+        if !regionDestroyIndexSlabs(context, index, slots) { return; }
+    }
+    if !regionBlockCacheValidate(context, index, slots) { return; }
+    if !regionDestroyChunkSweep(context, index, slots) { return; }
+    if slots > 0 { __reyRawUnmap(index, slots * 16); }
     var protectedInputs = __reyRawLoadAddress(regionAddressAt(context, 304));
     var protectedInputCount = __reyRawLoadI64(regionAddressAt(context, 312));
     var protectedInputCapacity = __reyRawLoadI64(regionAddressAt(context, 320));

@@ -119,25 +119,30 @@ pub func layoutNextRegionSerial(registry: __rey_raw_address): int {
 func layoutRegistryValidate(registry: __rey_raw_address): void {
     if !layoutRegistryHeaderValid(registry) { return; }
     var count = __reyRawLoadI64(layoutAddressAt(registry, 16));
+    if count == 0 { return; }
+    // Descriptors are page-aligned. Index them before releasing any mapping.
+    var slots = count * 2 + 1;
+    var seen = __reyRawMap(slots * 8);
     var id = 1;
     while id <= count {
-        var descriptor = __reyRawLoadAddress(layoutAddressAt(registry, 64 + (id - 1) * 8));
-        if __reyRawEqual(descriptor, registry) {
+        var descriptor = layoutDescriptorFor(registry, id);
+        var page = __reyRawToInt(descriptor) / 4096;
+        if page <= 0 || __reyRawToInt(descriptor) % 4096 != 0 || __reyRawEqual(descriptor, registry) {
             layoutFail(1006);
             return;
         }
-        layoutDescriptorValidate(descriptor, 1006);
-        var earlier = 1;
-        while earlier < id {
-            var previousDescriptor = __reyRawLoadAddress(layoutAddressAt(registry, 64 + (earlier - 1) * 8));
-            if __reyRawEqual(descriptor, previousDescriptor) {
-                layoutFail(1006);
-                return;
-            }
-            earlier = earlier + 1;
+        var slot = (page + page / 64) % slots;
+        loop {
+            var cell = layoutAddressAt(seen, slot * 8);
+            var previous = __reyRawLoadAddress(cell);
+            if __reyRawEqual(previous, __reyRawNull()) { __reyRawStoreAddress(cell, descriptor); break; }
+            if __reyRawEqual(previous, descriptor) { layoutFail(1006); return; }
+            slot = (slot + 1) % slots;
         }
+        layoutDescriptorValidate(descriptor, 1006);
         id = id + 1;
     }
+    __reyRawUnmap(seen, slots * 8);
 }
 
 func layoutDescriptorFor(registry: __rey_raw_address, id: int): __rey_raw_address {
