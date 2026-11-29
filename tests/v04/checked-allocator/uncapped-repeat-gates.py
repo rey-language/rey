@@ -15,11 +15,6 @@ import sys
 import time
 
 
-FORBIDDEN = {
-    "clang", "clang++", "cc", "gcc", "g++", "llc", "rustc", "cargo",
-    "python", "python2", "python3", "zig", "go", "ld", "ld.lld", "as",
-    "llvm-as", "llvm-objcopy",
-}
 BUILD_HELPER = Path(__file__).resolve().parent / "uncapped-build.sh"
 # Managed self-hosted driver builds can spend significant time paging under load.
 BUILD_TIMEOUT_SECONDS = 7200
@@ -57,23 +52,11 @@ def check_exec_trace(path, producer, label):
     lines = Path(path).read_text(errors="replace").splitlines()
     exec_lines = [line for line in lines if "execve(" in line or "execveat(" in line]
     expected = str(Path(producer).resolve())
-    allowed_wrappers = {"time", "systemd-run", "nice", "timeout", "sh", "sed", "cat"}
-    successful = []
-    for line in exec_lines:
-        paths = re.findall(r'execve(?:at)?\("([^\"]+)"', line)
-        for executable in paths:
-            name = Path(executable).name.lower()
-            if name in FORBIDDEN or name.startswith(("clang-", "python3.", "llvm-", "ld.lld-")):
-                raise RuntimeError(label + " attempted a forbidden exec: " + line)
-            if name in allowed_wrappers:
-                continue
-            if executable != expected:
-                raise RuntimeError(label + " attempted an unexpected exec: " + line)
-        if " = 0" in line and any(Path(executable).name.lower() not in allowed_wrappers
-                                  for executable in paths):
-            successful.append(line)
-    if len(successful) != 1 or expected not in successful[0]:
+    if len(exec_lines) != 1 or " = 0" not in exec_lines[0]:
         raise RuntimeError(label + " did not have exactly one successful producer exec: " + repr(exec_lines))
+    match = re.search(r'execve\("([^"]+)"', exec_lines[0])
+    if match is None or match.group(1) != expected:
+        raise RuntimeError(label + " attempted an unexpected exec: " + exec_lines[0])
 
 
 class UncappedRegionGate:
@@ -194,8 +177,8 @@ class UncappedRegionGate:
             self.module.require(not banned, "release-disqualifying compiler flags in command: " + ", ".join(sorted(banned)))
             timeout = max(timeout, BUILD_TIMEOUT_SECONDS)
             wrapped_command = [
-                "strace", "-f", "-e", "trace=execve,execveat", "-o", str(trace_path), "--",
-                "/usr/bin/time", "-v", "-o", str(timing_path), *command,
+                "/usr/bin/time", "-v", "-o", str(timing_path),
+                "strace", "-f", "-e", "trace=execve,execveat", "-o", str(trace_path), "--", *command,
             ]
         else:
             wrapped_command = command
@@ -362,8 +345,8 @@ def run_r02(seed, source, out, trusted_driver=None):
             status_path = self.logs / (slug + ".build-status") if build else None
             if build:
                 timeout = max(timeout, BUILD_TIMEOUT_SECONDS)
-                command = ["strace", "-f", "-e", "trace=execve,execveat", "-o", str(trace_path), "--",
-                           "/usr/bin/time", "-v", "-o", str(timing_path), *command]
+                command = ["/usr/bin/time", "-v", "-o", str(timing_path),
+                           "strace", "-f", "-e", "trace=execve,execveat", "-o", str(trace_path), "--", *command]
             if build:
                 command = [str(BUILD_HELPER), str(timing_path), str(cgroup_path), str(status_path),
                            str(timeout), "--", *command]
