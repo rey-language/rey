@@ -1,6 +1,6 @@
 // Lower checked scalar source and the opt-in managed aggregate slice to SSA IR.
 import ir;
-import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock, withFunction};
+import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock};
 import ir::managed::{ManagedField, ManagedLayout, ManagedVariableLayout, ManagedHook, ManagedFunction, ManagedAllocation, ManagedDerived, ManagedProgram};
 import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, Type};
 import parser::ast::{Program, Stmt, Expr, FuncDeclStmt, FuncParam, VarDeclStmt, ConstDeclStmt, AssignStmt, IfStmt, WhileStmt, ForStmt, LoopStmt, ReturnStmt, BlockStmt, ExprStmt, BinaryExpr, UnaryExpr, Literal, LiteralExpr, IdentExpr, CallExpr, FieldAccessExpr, StructLiteralExpr, StructInitField, EnumVariantExpr, TupleExpr, ArrayExpr, DictExpr, DictEntry, IndexExpr, MatchStmt, MatchStmtArm, Pattern, WildcardPattern, VariablePattern, LiteralPattern, EnumVariantPattern, StructPattern, RangePattern, OrPattern, PatternField, LiteralKind, StmtKind, ExprKind, PatternKind, stmtSpan, exprSpan, patternSpan};
@@ -197,6 +197,7 @@ struct FunctionLowerer {
     pub expectedType: Type?,
     pub plan: FunctionPlan,
     pub plans: Vec<FunctionPlan>,
+    pub planIndices: HashMap<string, int>,
     pub sourcePath: string,
     pub moduleId: string,
     pub nextValueId: int,
@@ -1018,36 +1019,24 @@ func functionTypeResult(ty: Type): Type {
     return managedUnknownType();
 }
 
-func findFunctionSymbol(checked: CheckedProgram, sourcePath: string, moduleId: string, declarationIndex: int): ResolvedSymbol? {
+func buildFunctionSymbolIndex(checked: CheckedProgram): HashMap<string, int> {
+    var index: HashMap<string, int> = HashMap.new();
     var i = 0;
-    loop {
-        if i >= checked.symbols.len() { break; }
+    while i < checked.symbols.len() {
         var symbol = checked.symbols[i];
-        if symbol.sourcePath == sourcePath && symbol.moduleId == moduleId && symbol.declarationIndex == declarationIndex && symbol.kind == kindFunction && symbol.receiverPassing == litNone {
-            return symbol;
+        if symbol.kind == kindFunction && symbol.receiverPassing == litNone {
+            var key = bindingLookupKey(symbol.sourcePath, symbol.moduleId, symbol.declarationIndex.toString(), "");
+            if !index.has(key) { index.set(key, i); }
         }
-        i = i + 1;
+        i += 1;
     }
-    return null;
+    return index;
 }
 
-func findPlanForSymbol(plans: Vec<FunctionPlan>, symbol: ResolvedSymbol): int {
-    var i = 0;
-    loop {
-        if i >= plans.len() { break; }
-        var plan = plans[i];
-        if plan.sourcePath == symbol.sourcePath && plan.moduleId == symbol.moduleId && plan.sourceName == symbol.sourceName {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
-}
-
-func preflightFunction(checked: CheckedProgram, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, managedLayouts: Vec<ManagedLayout>): Result<FunctionPlan, string> {
-    var maybeSymbol = findFunctionSymbol(checked, sourcePath, moduleId, declarationIndex);
-    if maybeSymbol != null {
-    var symbol = requiredResolvedSymbol(maybeSymbol, checked.symbols[0]);
+func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int>, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, managedLayouts: Vec<ManagedLayout>): Result<FunctionPlan, string> {
+    var key = bindingLookupKey(sourcePath, moduleId, declarationIndex.toString(), "");
+    if symbolIndex.has(key) {
+    var symbol = checked.symbols[symbolIndex.get(key)];
     if symbol.signature.kind != kindFunction {
         return Result.Err(lowerError(sourcePath, declaration.span.start, "checked function signature is not callable"));
     }
@@ -4285,12 +4274,12 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
     if symbol.kind != kindFunction || symbol.receiverPassing != litNone || symbol.intrinsicId != emptyString {
         return failExpression(lowerer, expression, "only calls to top-level source functions are supported");
     }
-    var targetIndex = findPlanForSymbol(lowerer.plans, symbol);
-    if targetIndex < 0 {
+    var key = bindingLookupKey(symbol.sourcePath, symbol.moduleId, "", symbol.sourceName);
+    if !lowerer.planIndices.has(key) {
         if lowerer.managed { return failExpression(lowerer, expression, "resolved call target is not a top-level managed function in this source graph"); }
         return failExpression(lowerer, expression, "resolved call target is not a top-level scalar function in this source unit");
     }
-    var target = lowerer.plans[targetIndex];
+    var target = lowerer.plans[lowerer.planIndices.get(key)];
     if lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteBytesFallback" && packedWriterFallbackShape(target) && packedWriterDependenciesChecked(lowerer, target) {
         return lowerPackedWriterFallback(lowerer, expression, callExpr, target);
     }
@@ -5487,7 +5476,7 @@ func unknownEffectsFor(parameters: int): EffectSummary {
     return effectSummary(factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), escapes, escapeUnknown());
 }
 
-func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, managed: bool, managedLayouts: Vec<ManagedLayout>, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
+func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, managed: bool, managedLayouts: Vec<ManagedLayout>, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
     var parameterValues: Vec<IRValue> = [];
     var parameterIndex = 0;
     loop {
@@ -5507,6 +5496,7 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         expectedType: null,
         plan: plan,
         plans: plans,
+        planIndices: planIndices,
         sourcePath: plan.sourcePath,
         moduleId: plan.moduleId,
         nextValueId: parameterValues.len(),
@@ -5686,6 +5676,8 @@ func buildGlobalSet(functionId: int): IRFunction {
 }
 
 func findBlockIndexById(function: IRFunction, blockId: int): int {
+    // The lowerer assigns IDs in block-vector order before pruning.
+    if blockId >= 0 && blockId < function.blocks.len() && function.blocks[blockId].id == blockId { return blockId; }
     var index = 0;
     loop {
         if index >= function.blocks.len() { break; }
@@ -5733,6 +5725,8 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     }
     buildExprIndex(checked);
     var bindingIndex = buildBindingIndex(checked);
+    var symbolIndex = buildFunctionSymbolIndex(checked);
+    var planIndices: HashMap<string, int> = HashMap.new();
     var plans: Vec<FunctionPlan> = [];
     var globalSlots: Vec<GlobalSlot> = [];
     var unitIndex = 0;
@@ -5746,9 +5740,12 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
             match statement {
                 Stmt::FuncDecl(declaration) => {
                     var isEntrySource = unit.sourcePath == checked.entryPath;
-                    var maybePlan = preflightFunction(checked, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog.layouts);
+                    var maybePlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog.layouts);
                     if maybePlan.isErr() { return Result.Err(maybePlan.unwrapErr()); }
-                    plans.push(maybePlan.unwrap());
+                    var plan = maybePlan.unwrap();
+                    var key = bindingLookupKey(plan.sourcePath, plan.moduleId, "", plan.sourceName);
+                    if !planIndices.has(key) { planIndices.set(key, plans.len()); }
+                    plans.push(plan);
                 },
                 Stmt::Import(_) => {},
                 Stmt::VarDecl(declaration) => {
@@ -5803,7 +5800,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
         return Result.Err(lowerError(checked.entryPath, 0, "checked source graph has no " + family + " entry function main"));
     }
 
-    var result = irProgram(entryFunctionId, []);
+    var functions: Vec<IRFunction> = [];
     var managedLayouts = catalog.layouts;
     var allocateFunctionId = -1;
     var storeReferenceFunctionId = -1;
@@ -5830,23 +5827,23 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     var functionIndex = 0;
     loop {
         if functionIndex >= plans.len() { break; }
-        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, managed, managedLayouts, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
+        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, planIndices, managed, managedLayouts, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
         if lowered.isErr() { return Result.Err(lowered.unwrapErr()); }
-        result = withFunction(result, pruneReachableBlocks(lowered.unwrap()));
+        functions.push(pruneReachableBlocks(lowered.unwrap()));
         functionIndex = functionIndex + 1;
     }
     if managed {
-        result = withFunction(result, managedAllocateStub(allocateFunctionId));
-        result = withFunction(result, managedStoreReferenceStub(storeReferenceFunctionId));
-        result = withFunction(result, managedCollectStub(collectFunctionId));
+        functions.push(managedAllocateStub(allocateFunctionId));
+        functions.push(managedStoreReferenceStub(storeReferenceFunctionId));
+        functions.push(managedCollectStub(collectFunctionId));
         var hookIndex = 0;
-        loop { if hookIndex >= hooks.len() { break; } result = withFunction(result, managedHookStub(hooks[hookIndex])); hookIndex = hookIndex + 1; }
+        loop { if hookIndex >= hooks.len() { break; } functions.push(managedHookStub(hooks[hookIndex])); hookIndex = hookIndex + 1; }
     }
     if activeGlobalGetId >= 0 {
-        result = withFunction(result, buildGlobalGet(activeGlobalGetId));
-        result = withFunction(result, buildGlobalSet(activeGlobalSetId));
+        functions.push(buildGlobalGet(activeGlobalGetId));
+        functions.push(buildGlobalSet(activeGlobalSetId));
     }
-    return Result.Ok(LoweredCore { program: result, plans: plans, allocateFunctionId: allocateFunctionId, storeReferenceFunctionId: storeReferenceFunctionId, collectFunctionId: collectFunctionId, variableLayouts: catalog.variableLayouts, hooks: hooks });
+    return Result.Ok(LoweredCore { program: irProgram(entryFunctionId, functions), plans: plans, allocateFunctionId: allocateFunctionId, storeReferenceFunctionId: storeReferenceFunctionId, collectFunctionId: collectFunctionId, variableLayouts: catalog.variableLayouts, hooks: hooks });
 }
 
 func managedAllocateStub(functionId: int): IRFunction {
