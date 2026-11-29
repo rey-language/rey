@@ -5,7 +5,7 @@ import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::x64::{X64Code, emitProgram};
 import native::image::x64::{buildElfX64};
-import native::bytes::{byteString};
+import native::output::{writeCheckedCompilerOutputBytes};
 
 func require(ok: bool, message: string): void {
     if !ok { eprintln("FAIL " + message); exit(1); }
@@ -23,10 +23,8 @@ func expectedReclamation(name: string): bool {
 }
 
 func writeImage(path: string, bytes: Vec<int>, label: string): void {
-    var encoded = byteString(bytes);
-    require(encoded.isOk(), label + ": byte conversion failed");
-    writeFile(path, encoded.unwrap());
-    require(fileExists(path) && readFile(path) == encoded.unwrap(), label + ": exact image write failed");
+    var written = writeCheckedCompilerOutputBytes(path, bytes);
+    if written.isErr() { eprintln(label + ": " + written.unwrapErr()); exit(1); }
 }
 
 func emitImage(program: IRProgram, path: string, label: string): void {
