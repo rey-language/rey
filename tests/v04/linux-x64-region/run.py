@@ -685,8 +685,15 @@ class RegionGate:
                 require(staged_text.count(marker) == occurrence,
                         "expected pre-failure site changed in " + name)
                 position = staged_text.rfind(marker)
-                checkpoint = 'println("checkpoint: ' + name + '");\n    '
-                staged_text = staged_text[:position] + checkpoint + staged_text[position:]
+                message = ("checkpoint: " + name + "\n").encode()
+                checkpoint = ["{", "var checkpointBytes = __reyRawMap(%d);" % len(message)]
+                checkpoint.extend("__reyRawStoreByte(__reyRawOffset(checkpointBytes, %d), %d);" % pair
+                                  for pair in enumerate(message))
+                checkpoint.append("if hostWrite(1, checkpointBytes, %d) != %d { __reyRawFail(2299); }"
+                                  % (len(message), len(message)))
+                checkpoint.extend(["__reyRawUnmap(checkpointBytes, %d);" % len(message), "}"])
+                staged_text = staged_text[:position] + "\n    ".join(checkpoint) + "\n    " + staged_text[position:]
+                staged_text = "import host::{hostWrite};\n" + staged_text
             (staged / src.name).write_text(staged_text)
         for name in RECLAMATION_CASES:
             src = self.source / "tests/v04/region-runtime-reclamation/fixtures" / (name + ".rey")
