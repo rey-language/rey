@@ -298,24 +298,9 @@ func emitStoreF64X87(emitter: Emitter, indexes: IdIndex, valueId: int): void {
     emitByte(emitter, 221); emitByte(emitter, 152 + 5); emitI32(emitter, displacement);
 }
 
-func valueType(function: IRFunction, valueId: int): IRType {
-    var index = 0;
-    while index < function.parameters.len() { if function.parameters[index].id == valueId { return function.parameters[index].ty; } index += 1; }
-    var blockIndex = 0;
-    while blockIndex < function.blocks.len() {
-        var block = function.blocks[blockIndex];
-        index = 0;
-        while index < block.params.len() { if block.params[index].id == valueId { return block.params[index].ty; } index += 1; }
-        index = 0;
-        while index < block.instructions.len() { if block.instructions[index].resultId == valueId { return block.instructions[index].ty; } index += 1; }
-        blockIndex += 1;
-    }
-    return IRType { kind: IRTypeKind::Void };
-}
-
-func findFunction(program: IRProgram, functionId: int): IRFunction {
-    var index = 0;
-    while index < program.functions.len() { if program.functions[index].id == functionId { return program.functions[index]; } index += 1; }
+func findFunction(program: IRProgram, functionsById: IdIndex, functionId: int): IRFunction {
+    var index = idIndexGet(functionsById, functionId);
+    if index >= 0 { return program.functions[index]; }
     return program.functions[0];
 }
 
@@ -347,25 +332,6 @@ func sysvStackArgumentCount(function: IRFunction): int {
     var index = 0;
     while index < function.signature.parameterTypes.len() {
         var ty = function.signature.parameterTypes[index];
-        if ty.kind == IRTypeKind::F64 {
-            if floatRegisters < 8 { floatRegisters += 1; }
-            else { stackArguments += 1; }
-        } else {
-            if integerRegisters < 6 { integerRegisters += 1; }
-            else { stackArguments += 1; }
-        }
-        index += 1;
-    }
-    return stackArguments;
-}
-
-func sysvCallStackArgumentCount(caller: IRFunction, callee: IRFunction, instruction: Instruction): int {
-    var integerRegisters = 0;
-    var floatRegisters = 0;
-    var stackArguments = 0;
-    var index = 0;
-    while index < instruction.operands.len() && index < callee.signature.parameterTypes.len() {
-        var ty = valueType(caller, instruction.operands[index]);
         if ty.kind == IRTypeKind::F64 {
             if floatRegisters < 8 { floatRegisters += 1; }
             else { stackArguments += 1; }
@@ -825,6 +791,21 @@ func blockOffset(offsets: IdIndex, blockId: int): int {
     return idIndexGet(offsets, blockId);
 }
 
+func functionIndexes(functions: Vec<IRFunction>): IdIndex {
+    var maximumId = -1;
+    var i = 0;
+    while i < functions.len() {
+        if functions[i].id > maximumId { maximumId = functions[i].id; }
+        i += 1;
+    }
+    var indexes = idIndexCreate(maximumId, functions.len());
+    while i > 0 {
+        i -= 1;
+        idIndexSet(indexes, functions[i].id, i);
+    }
+    return indexes;
+}
+
 func functionOffsets(functions: Vec<X64FunctionOffset>): IdIndex {
     var maximumId = -1;
     var i = 0;
@@ -908,7 +889,7 @@ func maxCallArguments(function: IRFunction, windows: bool): int {
     return maximum;
 }
 
-func maxSysvCallStackArguments(function: IRFunction, program: IRProgram): int {
+func maxSysvCallStackArguments(function: IRFunction, program: IRProgram, functionsById: IdIndex): int {
     var maximum = 0;
     var blockIndex = 0;
     while blockIndex < function.blocks.len() {
@@ -917,8 +898,9 @@ func maxSysvCallStackArguments(function: IRFunction, program: IRProgram): int {
         while instructionIndex < block.instructions.len() {
             var instruction = block.instructions[instructionIndex];
             if instruction.kind == InstructionKind::Call {
-                var callee = findFunction(program, instruction.functionId);
-                var stackCount = sysvCallStackArgumentCount(function, callee, instruction);
+                var callee = findFunction(program, functionsById, instruction.functionId);
+                // IR verification matches call operands against this signature.
+                var stackCount = sysvStackArgumentCount(callee);
                 if stackCount > maximum { maximum = stackCount; }
             }
             instructionIndex += 1;
@@ -1018,7 +1000,7 @@ func instructionPreservesRcx(instruction: Instruction): bool {
     return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::RawNull || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg;
 }
 
-func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram, instruction: Instruction, indexes: IdIndex, overflowOffset: int, cachedRaxValueId: int, cachedRcxValueId: int, windowsSelector: int): void {
+func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram, functionsById: IdIndex, instruction: Instruction, indexes: IdIndex, overflowOffset: int, cachedRaxValueId: int, cachedRcxValueId: int, windowsSelector: int): void {
     if instruction.kind == InstructionKind::ConstI64 || instruction.kind == InstructionKind::ConstBool {
         var value = instruction.immediate;
         emitMovImmediate(emitter, 0, value);
@@ -1203,7 +1185,7 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
     }
     if instruction.kind == InstructionKind::Call {
         var count = instruction.operands.len();
-        var callee = findFunction(program, instruction.functionId);
+        var callee = findFunction(program, functionsById, instruction.functionId);
         var argumentRegisters: Vec<int> = [7, 6, 2, 1, 8, 9];
         var integerRegister = 0;
         var floatRegister = 0;
@@ -1456,7 +1438,7 @@ func emitTerminator(emitter: Emitter, function: IRFunction, indexes: IdIndex, bl
     }
     if terminator.kind == TerminatorKind::Return {
         if terminator.valueId >= 0 {
-            if valueType(function, terminator.valueId).kind == IRTypeKind::F64 { emitLoadF64Xmm(emitter, indexes, 0, terminator.valueId); }
+            if function.signature.returnType.kind == IRTypeKind::F64 { emitLoadF64Xmm(emitter, indexes, 0, terminator.valueId); }
             else { emitLoadValue(emitter, indexes, 0, terminator.valueId); }
         }
         emitJmp(emitter, 1, -1, -1, -1);
@@ -1492,7 +1474,7 @@ func resolveLocalFixups(emitter: Emitter, fixupStart: int, blockOffsets: IdIndex
     }
 }
 
-func emitFunction(emitter: Emitter, program: IRProgram, function: IRFunction, overflowOffset: int, layout: FunctionSlots, reuse: bool, registers: FunctionRegisterPlan): void {
+func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, function: IRFunction, overflowOffset: int, layout: FunctionSlots, reuse: bool, registers: FunctionRegisterPlan): void {
     if function.parameters.len() > 16 {
         emitter.error = "native x64: functions with more than sixteen scalar arguments are unsupported";
         return;
@@ -1541,7 +1523,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, function: IRFunction, ov
         if requiredOutgoingBytes < 0 { requiredOutgoingBytes = 0; }
         requiredOutgoingBytes = requiredOutgoingBytes + 32;
     } else {
-        requiredOutgoingBytes = maxSysvCallStackArguments(function, program) * 8;
+        requiredOutgoingBytes = maxSysvCallStackArguments(function, program, functionsById) * 8;
     }
     if requiredOutgoingBytes > outgoingBytes { outgoingBytes = requiredOutgoingBytes; }
     var savedCount = 0;
@@ -1613,7 +1595,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, function: IRFunction, ov
             var instruction = block.instructions[instructionIndex];
             var windowsSelector = -1;
             if instruction.kind == InstructionKind::RawHostSyscall { windowsSelector = functionConstantI64(function, instruction.operands[0]); }
-            emitInstruction(emitter, function, program, instruction, slotIndexes, overflowOffset, cachedRaxValueId, cachedRcxValueId, windowsSelector);
+            emitInstruction(emitter, function, program, functionsById, instruction, slotIndexes, overflowOffset, cachedRaxValueId, cachedRcxValueId, windowsSelector);
             cachedRaxValueId = -1;
             if keepsResultInRax(instruction) { cachedRaxValueId = instruction.resultId; }
             if instructionSetsRcx(instruction) && instruction.operands.len() > 1 { cachedRcxValueId = instruction.operands[1]; }
@@ -1782,6 +1764,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
     appendEntryStub(emitter, entryFunction, exitNumber, programUsesRawArgs(program));
     if emitter.error != "" { return Result.Err(emitter.error); }
     var overflowOffset = -1;
+    var functionsById = functionIndexes(program.functions);
     i = 0;
     loop {
         if i >= program.functions.len() { break; }
@@ -1792,7 +1775,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
         }
         var registers = FunctionRegisterPlan { functionId: -1, locations: [], savedRegisters: [], spillCount: 0, rawArgumentsReserved: false, edges: [] };
         if registerPlan.functions.len() == program.functions.len() { registers = registerPlan.functions[i]; }
-        emitFunction(emitter, program, program.functions[i], -1, layout, reuse, registers);
+        emitFunction(emitter, program, functionsById, program.functions[i], -1, layout, reuse, registers);
         if emitter.error != "" { return Result.Err(emitter.error); }
         i = i + 1;
     }
