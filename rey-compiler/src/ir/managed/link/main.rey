@@ -11,7 +11,7 @@ import ir::verify::{verifyProgram};
 import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
 import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSources};
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
-import typecheck::{CheckedProgram};
+import typecheck::{CheckedProgram, ResolvedSymbol};
 
 pub struct LinkedManagedProgram {
     pub module: ManagedProgram,
@@ -471,13 +471,26 @@ pub func requiresManagedLowering(checked: CheckedProgram): bool {
         if checked.nominalLayouts[index].kind == "Struct" || checked.nominalLayouts[index].kind == "Enum" { return true; }
         index += 1;
     }
+    var hasFloat = false;
+    var hasRuntimeBuiltin = false;
     index = 0;
     while index < checked.expressions.len() {
-        var kind = checked.expressions[index].ty.kind;
-        if kind == "Struct" || kind == "Nullable" || kind == "String" || kind == "Char" || kind == "Float" || kind == "Tuple" || kind == "Enum" || kind == "Option" || kind == "Result" || kind == "Array" || kind == "Vec" || kind == "HashMap" || kind == "Map" || kind == "Dict" { return true; }
+        var expression = checked.expressions[index];
+        var kind = expression.ty.kind;
+        if kind == "Float" { hasFloat = true; }
+        var candidate = expression.symbol;
+        if candidate != null {
+            var symbol: ResolvedSymbol = candidate;
+            if symbol.kind == "Builtin" {
+                var name = symbol.intrinsicId;
+                if name == "print" || name == "println" || name == "eprint" || name == "eprintln" || name == "assert" || name == "exit" { hasRuntimeBuiltin = true; }
+            }
+        }
+        if kind == "Struct" || kind == "Nullable" || kind == "String" || kind == "Char" || kind == "Tuple" || kind == "Enum" || kind == "Option" || kind == "Result" || kind == "Array" || kind == "Vec" || kind == "HashMap" || kind == "Map" || kind == "Dict" { return true; }
         index += 1;
     }
-    return false;
+    // Native scalar f64 calls use their full machine arity without region parameters.
+    return hasFloat && hasRuntimeBuiltin;
 }
 
 pub func buildManagedProgram(checked: CheckedProgram, runtimeRoot: string, stdRoot: string, stress: bool, regions: bool): Result<IRProgram, string> {
