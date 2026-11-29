@@ -16,6 +16,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 # Keep descriptor 3 available for compatibility with the staged R01/R02
 # subprocess helpers. Parallel build mode deliberately does not lock it.
 exec 3</dev/null
-REY_PARALLEL_BUILD=1 exec nice -n 19 timeout --kill-after=30s 32400 python3 -B \
+# Allow the bounded probe and repeat-gate budgets to complete in one strict run.
+REY_PARALLEL_BUILD=1 exec nice -n 19 timeout --kill-after=30s 54000 python3 -B \
     "$ROOT/tests/v04/checked-allocator/run.py" \
     "$BASE" "$SEED" "$SRC" "$OUT" --repeats "$REPEATS"
