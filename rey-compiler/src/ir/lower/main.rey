@@ -1611,18 +1611,15 @@ func lowerManagedStringLiteral(lowerer: FunctionLowerer, expression: Expr, liter
     var lengthAddress = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawOffset(lengthAddress.id, object.id, lengthOffset.id, source));
     appendInstruction(lowerer, ir.rawStoreI64(lengthAddress.id, lengthValue.id, source));
-    var byteText = emptyString;
     var packedIndex = 0;
     loop {
         if textLength - packedIndex < 8 { break; }
-        var highByteText = literal.text.slice(packedIndex + 7, packedIndex + 8);
-        var packedValue = highByteText.hash();
+        var packedValue = int(literal.text[packedIndex + 7]);
         if packedValue >= 128 { packedValue = packedValue - 256; }
         var byteIndex = packedIndex + 6;
         loop {
             if byteIndex < packedIndex { break; }
-            byteText = literal.text.slice(byteIndex, byteIndex + 1);
-            packedValue = packedValue * 256 + byteText.hash();
+            packedValue = packedValue * 256 + int(literal.text[byteIndex]);
             byteIndex = byteIndex - 1;
         }
         var storedWord = managedI64Constant(lowerer, packedValue, source);
@@ -1635,8 +1632,7 @@ func lowerManagedStringLiteral(lowerer: FunctionLowerer, expression: Expr, liter
     var index = packedIndex;
     loop {
         if index >= textLength { break; }
-        byteText = literal.text.slice(index, index + 1);
-        var byteValue = byteText.hash();
+        var byteValue = int(literal.text[index]);
         var storedByte = managedI64Constant(lowerer, byteValue, source);
         var byteOffset = managedI64Constant(lowerer, 24 + index, source);
         var byteAddress = allocateValue(lowerer, ir.irRawAddress());
