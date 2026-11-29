@@ -1,11 +1,29 @@
 import ir;
-import ir::{IRTypeKind};
+import ir::{Escape, Fact, IRFunction, IRProgram, IRType, IRTypeKind, IRValue, Instruction, SourceRef};
 import ir::managed::{ManagedField, ManagedLayout, ManagedProgram, ManagedVariableLayout};
 import ir::managed::regions::{RegionBindings, lowerManagedRegions};
 import ir::managed::placement::{ManagedPlacement};
 
 func require(ok: bool, message: string): void {
     if !ok { eprintln("FAIL " + message); exit(1); }
+}
+
+func source(): SourceRef { return ir.sourceRef("layout-negative.rey", 0, 1); }
+
+func fixtureBinding(id: int, name: string, types: Vec<IRType>, resultType: IRType): IRFunction {
+    var parameters: Vec<IRValue> = [];
+    var escapes: Vec<Escape> = [];
+    var i = 0;
+    loop { if i >= types.len() { break; } parameters.push(ir.irValue(100 + i, types[i])); escapes.push(Escape::Unknown); i = i + 1; }
+    var instructions: Vec<Instruction> = [];
+    var resultId = -1;
+    if resultType.kind == IRTypeKind::RawAddress { instructions.push(ir.rawNull(0, source())); resultId = 0; }
+    else if resultType.kind == IRTypeKind::I64 { instructions.push(ir.constI64(0, 0, source())); resultId = 0; }
+    var terminator = ir.returnVoid(source());
+    if resultId >= 0 { terminator = ir.returnValue(resultId, source()); }
+    var summary = ir.effectSummary(Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::No, escapes, Escape::Unknown);
+    var block = ir.basicBlock(0, [], instructions, terminator);
+    return ir.irFunction(id, ir.functionKey("layout-negative", "", name), ir.functionSignature(types, resultType), parameters, [block], summary);
 }
 
 func bindings(): RegionBindings {
@@ -18,9 +36,30 @@ func bindings(): RegionBindings {
     };
 }
 
+func fixtureProgram(): IRProgram {
+    var emptySummary = ir.effectSummary(Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::No, [], Escape::Unknown);
+    var entry = ir.irFunction(1, ir.functionKey("layout-negative", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [], ir.returnVoid(source()))], emptySummary);
+    var functions: Vec<IRFunction> = [entry];
+    functions.push(fixtureBinding(100, "create", [ir.irRawAddress()], ir.irRawAddress()));
+    functions.push(fixtureBinding(101, "destroy", [ir.irRawAddress()], ir.irVoid()));
+    functions.push(fixtureBinding(102, "storeReference", [ir.irRawAddress(), ir.irRawAddress(), ir.irI64(), ir.irRawAddress()], ir.irVoid()));
+    functions.push(fixtureBinding(103, "regionCreate", [ir.irRawAddress()], ir.irRawAddress()));
+    functions.push(fixtureBinding(104, "regionEnd", [ir.irRawAddress(), ir.irRawAddress()], ir.irVoid()));
+    functions.push(fixtureBinding(105, "regionAllocate", [ir.irRawAddress(), ir.irRawAddress(), ir.irI64(), ir.irI64()], ir.irRawAddress()));
+    functions.push(fixtureBinding(106, "allocateDestination", [ir.irRawAddress(), ir.irRawAddress(), ir.irI64(), ir.irI64()], ir.irRawAddress()));
+    functions.push(fixtureBinding(107, "allocateProgram", [ir.irRawAddress(), ir.irI64(), ir.irI64()], ir.irRawAddress()));
+    functions.push(fixtureBinding(108, "promoteReference", [ir.irRawAddress(), ir.irRawAddress(), ir.irRawAddress()], ir.irRawAddress()));
+    functions.push(fixtureBinding(109, "promotionCount", [ir.irRawAddress()], ir.irI64()));
+    functions.push(fixtureBinding(110, "layoutCreate", [ir.irI64()], ir.irRawAddress()));
+    functions.push(fixtureBinding(111, "layoutRegister", [ir.irRawAddress(), ir.irI64(), ir.irRawAddress(), ir.irI64()], ir.irI64()));
+    functions.push(fixtureBinding(112, "layoutRegisterVariable", [ir.irRawAddress(), ir.irI64(), ir.irRawAddress(), ir.irI64(), ir.irI64()], ir.irI64()));
+    functions.push(fixtureBinding(113, "layoutRelease", [ir.irRawAddress()], ir.irVoid()));
+    return ir.irProgram(1, functions);
+}
+
 func malformedModule(layouts: Vec<ManagedLayout>, variableLayouts: Vec<ManagedVariableLayout>): ManagedProgram {
     return ManagedProgram {
-        program: ir.irProgram(1, []), layouts: layouts, functions: [], allocations: [],
+        program: fixtureProgram(), layouts: layouts, functions: [], allocations: [],
         derived: [], allocateFunctionId: 20, storeReferenceFunctionId: 21,
         collectFunctionId: 22, variableLayouts: variableLayouts, hooks: []
     };
