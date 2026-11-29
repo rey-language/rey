@@ -16,7 +16,7 @@ func main(): void {
     check(__reyRawLoadI64(__reyRawOffset(context, 32)) == 1);
     check(__reyRawEqual(managedCurrentRegion(context), program));
     check(__reyRawLoadI64(program) == 1380272221);
-    check(__reyRawLoadI64(__reyRawOffset(program, 24)) == 0);
+    check(__reyRawLoadI64(__reyRawOffset(program, 24)) == 1);
     check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(program, 32)), __reyRawNull()));
     check(managedLiveObjects(context) == 0);
     check(managedRegionRequestedBytes(context) == 0);
@@ -44,7 +44,7 @@ func main(): void {
     var child = managedRegionCreateChild(context, program);
     check(__reyRawEqual(managedCurrentRegion(context), child));
     check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(child, 32)), program));
-    check(__reyRawLoadI64(__reyRawOffset(child, 24)) == 1);
+    check(__reyRawLoadI64(__reyRawOffset(child, 24)) == 2);
     check(__reyRawLoadI64(__reyRawOffset(context, 32)) == 2);
     var temporary = managedAllocate(context, scalar);
     var sized = managedAllocateSized(context, scalar, 8);

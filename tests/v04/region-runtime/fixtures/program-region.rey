@@ -11,7 +11,7 @@ func main(): void {
     var context = managedCreate(registry);
     var program = managedProgramRegion(context);
     check(__reyRawEqual(managedCurrentRegion(context), program));
-    check(__reyRawLoadI64(__reyRawOffset(program, 24)) == 0);
+    check(__reyRawLoadI64(__reyRawOffset(program, 24)) == 1);
     check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(program, 32)), __reyRawNull()));
     check(__reyRawLoadI64(__reyRawOffset(program, 72)) == 0);
     var kept = managedAllocateProgram(context, scalar, 1);

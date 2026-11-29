@@ -51,10 +51,11 @@ struct LowerEnv {
 
 var activeFunctionIndices: HashMap<string, int> = HashMap.new();
 
-func activateFunctionIndices(program: IRProgram) {
-    activeFunctionIndices = HashMap.new();
+func activateFunctionIndices(program: IRProgram): HashMap<string, int> {
+    var functionIndices: HashMap<string, int> = HashMap.new();
     var index = 0;
-    loop { if index >= program.functions.len() { break; } var key = program.functions[index].id.toString(); if !activeFunctionIndices.has(key) { activeFunctionIndices.set(key, index); } index += 1; }
+    loop { if index >= program.functions.len() { break; } var key = program.functions[index].id.toString(); if !functionIndices.has(key) { functionIndices.set(key, index); } index += 1; }
+    return functionIndices;
 }
 
 func functionIndex(program: IRProgram, id: int): int {
@@ -1217,7 +1218,7 @@ func emitWrapper(program: IRProgram, module: ManagedProgram, bindings: RegionBin
 }
 
 pub func lowerManagedRegionsWithPromotionStress(module: ManagedProgram, bindings: RegionBindings, placements: ManagedPlacement, promotionStress: bool): Result<IRProgram, string> {
-    activateFunctionIndices(module.program);
+    activeFunctionIndices = activateFunctionIndices(module.program);
     activeManagedIndices = HashMap.new();
     var managedAt = 0;
     loop { if managedAt >= module.functions.len() { break; } var key = module.functions[managedAt].functionId.toString(); if !activeManagedIndices.has(key) { activeManagedIndices.set(key, managedAt); } managedAt += 1; }
@@ -1305,7 +1306,7 @@ pub func lowerManagedRegions(module: ManagedProgram, bindings: RegionBindings, p
 }
 
 pub func lowerManagedRegionsCompleted(module: ManagedProgram, bindings: RegionBindings, completion: MemoryCompletion, promotionStress: bool): Result<IRProgram, string> {
-    activateFunctionIndices(module.program);
+    activeFunctionIndices = activateFunctionIndices(module.program);
     activeManagedIndices = HashMap.new();
     var managedAt = 0;
     loop { if managedAt >= module.functions.len() { break; } var key = module.functions[managedAt].functionId.toString(); if !activeManagedIndices.has(key) { activeManagedIndices.set(key, managedAt); } managedAt += 1; }
