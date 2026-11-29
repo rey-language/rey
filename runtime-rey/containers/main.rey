@@ -1,5 +1,5 @@
 import host::{hostAccess, hostArg, hostArgCount, hostArgRelease, hostClose, hostExit, hostFchmod, hostFstat, hostGetdirentries, hostLseek, hostOpen, hostOpenat, hostOutputSafetySupported, hostRead, hostRenameat2, hostUnlink, hostUnlinkat, hostWrite};
-import layout::{layoutPayloadBytes, layoutPayloadSizeValid, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
+import layout::{layoutDescriptorForPayload, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
 import managed::{managedAllocateSized, managedLiveObjects, managedStoreReference};
 import float::{floatFormatF64ToBuffer, floatParseF64String};
 
@@ -115,47 +115,44 @@ func containersLayoutDescriptor(registry: __rey_raw_address, layoutId: int): __r
     return __reyRawLoadAddress(containersAddressAt(registry, 64 + (layoutId - 1) * 8));
 }
 
-func containersHeapLayout(context: __rey_raw_address, object: __rey_raw_address): int {
-    if __reyRawEqual(object, __reyRawNull()) { containersFail(2205); return 0; }
+func containersHeapDescriptor(registry: __rey_raw_address, object: __rey_raw_address): __rey_raw_address {
+    if __reyRawEqual(object, __reyRawNull()) { containersFail(2205); return __reyRawNull(); }
     var header = __reyRawLoadI64(object);
-    var layoutId = 0;
-    if header >= 8589934592 {
-        layoutId = header - 8589934592;
-        if layoutId < 1 || layoutId > 4294967295 { containersFail(2205); return 0; }
-    } else {
-        if header < 1 || header > 8589934591 { containersFail(2205); return 0; }
-        var mark = header / 4294967296;
-        if mark < 0 || mark > 1 { containersFail(2205); return 0; }
-        layoutId = header - mark * 4294967296;
-    }
-    var registry = containersRegistry(context);
+    if header < 1 || header > 12884901887 { containersFail(2205); return __reyRawNull(); }
+    var layoutId = header;
+    if header >= 8589934592 { layoutId = header - 8589934592; }
+    else if header >= 4294967296 { layoutId = header - 4294967296; }
+    if layoutId < 1 { containersFail(2205); return __reyRawNull(); }
     var payloadBytes = __reyRawLoadI64(containersAddressAt(object, 8));
-    if layoutId < 1 || !layoutPayloadSizeValid(registry, layoutId, payloadBytes) { containersFail(2205); return 0; }
-    var descriptor = containersLayoutDescriptor(registry, layoutId);
+    var descriptor = layoutDescriptorForPayload(registry, layoutId, payloadBytes);
+    if __reyRawEqual(descriptor, __reyRawNull()) { containersFail(2205); return __reyRawNull(); }
     var tailMagic = __reyRawLoadI64(containersAddressAt(descriptor, 16));
     if tailMagic == 1380273302 {
         var capacity = (payloadBytes - __reyRawLoadI64(descriptor)) / 8;
         var initialized = __reyRawLoadI64(containersAddressAt(object, 16));
-        if initialized < 0 || initialized > capacity { containersFail(2205); return 0; }
+        if initialized < 0 || initialized > capacity { containersFail(2205); return __reyRawNull(); }
     }
-    return layoutId;
+    return descriptor;
 }
 
-func containersStringLayout(context: __rey_raw_address, value: __rey_raw_address): int {
-    var layoutId = containersHeapLayout(context, value);
-    var registry = containersRegistry(context);
-    var descriptor = containersLayoutDescriptor(registry, layoutId);
+func containersHeapLayout(context: __rey_raw_address, object: __rey_raw_address): int {
+    var descriptor = containersHeapDescriptor(containersRegistry(context), object);
+    if __reyRawEqual(descriptor, __reyRawNull()) { return 0; }
+    return __reyRawLoadI64(object) % 4294967296;
+}
+
+func containersStringLayout(context: __rey_raw_address, value: __rey_raw_address): void {
+    var descriptor = containersHeapDescriptor(containersRegistry(context), value);
     if __reyRawLoadI64(containersAddressAt(descriptor, 16)) != 1380273301 || __reyRawLoadI64(descriptor) != 8 || __reyRawLoadI64(containersAddressAt(descriptor, 8)) != 0 {
         containersFail(2205);
-        return 0;
+        return;
     }
     var payloadBytes = __reyRawLoadI64(containersAddressAt(value, 8));
     var length = __reyRawLoadI64(containersAddressAt(value, 16));
     if length < 0 || length >= payloadBytes - 8 || __reyRawLoadByte(containersAddressAt(value, 24 + length)) != 0 {
         containersFail(2205);
-        return 0;
+        return;
     }
-    return layoutId;
 }
 
 func containersNewString(context: __rey_raw_address, stringLayoutId: int, length: int): __rey_raw_address {
@@ -1848,24 +1845,15 @@ pub func managedStringPad(context: __rey_raw_address, stringLayoutId: int, value
     return result;
 }
 
-func containersVecHeader(context: __rey_raw_address, vector: __rey_raw_address): int {
-    var layoutId = containersHeapLayout(context, vector);
-    var registry = containersRegistry(context);
-    var descriptor = containersLayoutDescriptor(registry, layoutId);
-    if __reyRawLoadI64(containersAddressAt(descriptor, 16)) != 0 || __reyRawLoadI64(descriptor) != 8 || __reyRawLoadI64(containersAddressAt(descriptor, 8)) != 1 || __reyRawLoadI64(containersAddressAt(descriptor, 32)) != 0 {
-        containersFail(2205);
-        return 0;
-    }
-    return layoutId;
-}
-
 func containersVecBacking(context: __rey_raw_address, vector: __rey_raw_address, expected: int): __rey_raw_address {
-    containersVecHeader(context, vector);
-    var backing = __reyRawLoadAddress(containersAddressAt(vector, 16));
-    if __reyRawEqual(backing, __reyRawNull()) { containersFail(2205); return __reyRawNull(); }
-    var layoutId = containersHeapLayout(context, backing);
     var registry = containersRegistry(context);
-    var descriptor = containersLayoutDescriptor(registry, layoutId);
+    var header = containersHeapDescriptor(registry, vector);
+    if __reyRawLoadI64(containersAddressAt(header, 16)) != 0 || __reyRawLoadI64(header) != 8 || __reyRawLoadI64(containersAddressAt(header, 8)) != 1 || __reyRawLoadI64(containersAddressAt(header, 32)) != 0 {
+        containersFail(2205);
+        return __reyRawNull();
+    }
+    var backing = __reyRawLoadAddress(containersAddressAt(vector, 16));
+    var descriptor = containersHeapDescriptor(registry, backing);
     var tailMagic = __reyRawLoadI64(containersAddressAt(descriptor, 16));
     if (tailMagic != 1380273301 && tailMagic != 1380273302) || __reyRawLoadI64(descriptor) != 8 || __reyRawLoadI64(containersAddressAt(descriptor, 8)) != 0 || (__reyRawLoadI64(containersAddressAt(backing, 8)) - 8) % 8 != 0 {
         containersFail(2205);

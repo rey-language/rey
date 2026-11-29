@@ -323,17 +323,24 @@ pub func layoutTailKind(registry: __rey_raw_address, id: int): int {
     return 0;
 }
 
-pub func layoutPayloadSizeValid(registry: __rey_raw_address, id: int, actualPayloadBytes: int): bool {
-    if !layoutRegistryFastHeaderValid(registry) { return false; }
+pub func layoutDescriptorForPayload(registry: __rey_raw_address, id: int, actualPayloadBytes: int): __rey_raw_address {
+    if !layoutRegistryFastHeaderValid(registry) { return __reyRawNull(); }
     var count = __reyRawLoadI64(layoutAddressAt(registry, 16));
-    if id < 1 || id > count || actualPayloadBytes < 0 { return false; }
+    if id < 1 || id > count || actualPayloadBytes < 0 { return __reyRawNull(); }
     var descriptor = layoutDescriptorFor(registry, id);
     var minimumPayloadBytes = __reyRawLoadI64(layoutAddressAt(descriptor, 0));
     var magic = __reyRawLoadI64(layoutAddressAt(descriptor, 16));
-    if magic == 0 { return actualPayloadBytes == minimumPayloadBytes; }
-    if actualPayloadBytes < minimumPayloadBytes { return false; }
-    if magic == 1380273302 && (actualPayloadBytes - minimumPayloadBytes) % 8 != 0 { return false; }
-    return true;
+    if magic == 0 {
+        if actualPayloadBytes == minimumPayloadBytes { return descriptor; }
+        return __reyRawNull();
+    }
+    if actualPayloadBytes < minimumPayloadBytes { return __reyRawNull(); }
+    if magic == 1380273302 && (actualPayloadBytes - minimumPayloadBytes) % 8 != 0 { return __reyRawNull(); }
+    return descriptor;
+}
+
+pub func layoutPayloadSizeValid(registry: __rey_raw_address, id: int, actualPayloadBytes: int): bool {
+    return !__reyRawEqual(layoutDescriptorForPayload(registry, id, actualPayloadBytes), __reyRawNull());
 }
 
 pub func layoutReferenceCount(registry: __rey_raw_address, id: int): int {

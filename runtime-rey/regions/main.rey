@@ -1,4 +1,4 @@
-import layout::{layoutCount, layoutCountFast, layoutNextRegionSerial, layoutPayloadBytes, layoutPayloadSizeValid, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
+import layout::{layoutCount, layoutCountFast, layoutDescriptorForPayload, layoutNextRegionSerial, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
 
 func regionAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
@@ -1307,7 +1307,7 @@ func regionAllocate(context: __rey_raw_address, region: __rey_raw_address, layou
     if !allowVariable && tailKind != 0 { regionFail(2203); return __reyRawNull(); }
     var payload = requestedPayload;
     if declared { payload = layoutPayloadBytes(registry, layoutId); }
-    if !layoutPayloadSizeValid(registry, layoutId, payload) || payload < 0 || payload > 9223372036854775704 { regionFail(2201); return __reyRawNull(); }
+    if __reyRawEqual(layoutDescriptorForPayload(registry, layoutId, payload), __reyRawNull()) || payload < 0 || payload > 9223372036854775704 { regionFail(2201); return __reyRawNull(); }
     var referenceCount = layoutReferenceCount(registry, layoutId);
     var fieldIndex = 0;
     while fieldIndex < referenceCount {
