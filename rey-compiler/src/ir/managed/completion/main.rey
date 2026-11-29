@@ -1,4 +1,4 @@
-import ir::{IRFunction, IRProgram, IRTypeKind, InstructionKind, TerminatorKind};
+import ir::{BasicBlock, IRFunction, IRProgram, IRTypeKind, InstructionKind, TerminatorKind};
 import ir::analysis::container::{containerEffect};
 import ir::managed::{ManagedAllocation, ManagedProgram};
 import ir::managed::lifetime::{destinationPlacementRejection, localAmbientSafeFunctions, localRegionPlacementRejection, managedBlockInCycle, managedCarriers, regionAllocationNeedsHeapFallback, stackPlacementRejection, verifyManagedRegionPlan};
@@ -285,17 +285,37 @@ func hasUntrackedAddress(function: IRFunction, carriers: Vec<int>): bool {
     return false;
 }
 
-func cohortBlockHasAmbientEffects(module: ManagedProgram, function: IRFunction, blockId: int): bool {
-    var found = blockIndex(function, blockId);
-    if found < 0 { return true; }
+func blockHasAmbientEffects(block: BasicBlock, allocateFunctionId: int): bool {
     var index = 0;
-    while index < function.blocks[found].instructions.len() {
-        var instruction = function.blocks[found].instructions[index];
-        if instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId { return true; }
+    while index < block.instructions.len() {
+        var instruction = block.instructions[index];
+        if instruction.kind == InstructionKind::Call && instruction.functionId != allocateFunctionId { return true; }
         if instruction.kind == InstructionKind::RawMap || instruction.kind == InstructionKind::RawUnmap || instruction.kind == InstructionKind::RawSyscall || instruction.kind == InstructionKind::RawHostSyscall || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawToInt { return true; }
         index = index + 1;
     }
     return false;
+}
+
+func cohortBlockHasAmbientEffects(module: ManagedProgram, function: IRFunction, blockId: int): bool {
+    var found = blockIndex(function, blockId);
+    return found < 0 || blockHasAmbientEffects(function.blocks[found], module.allocateFunctionId);
+}
+
+func cohortBlockEligible(module: ManagedProgram, function: IRFunction, functionKey: string, blockId: int, cache: HashMap<string, HashMap<string, bool>>): bool {
+    if !cache.has(functionKey) {
+        var eligible: HashMap<string, bool> = HashMap.new();
+        var index = 0;
+        while index < function.blocks.len() {
+            var block = function.blocks[index];
+            var key = block.id.toString();
+            if !eligible.has(key) { eligible.set(key, !blockHasAmbientEffects(block, module.allocateFunctionId)); }
+            index += 1;
+        }
+        cache.set(functionKey, eligible);
+    }
+    var blocks = cache.get(functionKey);
+    var key = blockId.toString();
+    return blocks.has(key) && blocks.get(key);
 }
 
 pub func iterationProof(module: ManagedProgram, function: IRFunction, allocation: ManagedAllocation, carriers: Vec<int>): string {
@@ -504,6 +524,7 @@ pub func completeManagedMemory(module: ManagedProgram): Result<MemoryCompletion,
         var cohorts: Vec<CohortSite> = [];
         var regionFunctions: Vec<int> = [];
         var stackBytes: HashMap<string, int> = HashMap.new();
+        var cohortBlocks: HashMap<string, HashMap<string, bool>> = HashMap.new();
         var ambientSafe = localAmbientSafeFunctions(module);
         var summaryCandidates: HashMap<string, bool> = HashMap.new();
         var callCandidates: HashMap<string, bool> = HashMap.new();
@@ -549,7 +570,9 @@ pub func completeManagedMemory(module: ManagedProgram): Result<MemoryCompletion,
             if storage == ManagedStorage::Region && functionIndices.has(functionKey) && hasInt(regionFunctions, allocation.functionId) {
                 var function = module.program.functions[functionIndices.get(functionKey)];
                 var payload = layoutPayload(module, allocation.layoutId);
-                if fixedLayout(module, allocation.layoutId) && payload <= 65536 && localRegionPlacementRejection(module, function, allocation, ambientSafe) == "" {
+                if fixedLayout(module, allocation.layoutId) && payload <= 65536 &&
+                    cohortBlockEligible(module, function, functionKey, allocation.blockId, cohortBlocks) &&
+                    localRegionPlacementRejection(module, function, allocation, ambientSafe) == "" {
                     var carriers = managedCarriers(function, allocation.resultId);
                     if phaseProof(module, function, allocation, carriers) == "" && cohortBudgetAvailable(cohorts, allocation.functionId, allocation.blockId, payload) {
                         cohorts.push(CohortSite { functionId: allocation.functionId, blockId: allocation.blockId, resultId: allocation.resultId, kind: 2, scratchBudget: payload, reason: "bounded large-program phase cohort" });
@@ -559,7 +582,8 @@ pub func completeManagedMemory(module: ManagedProgram): Result<MemoryCompletion,
                 if storage == ManagedStorage::Heap && functionIndices.has(functionKey) {
                     var function = module.program.functions[functionIndices.get(functionKey)];
                     var payload = layoutPayload(module, allocation.layoutId);
-                    if fixedLayout(module, allocation.layoutId) && payload <= 65536 {
+                    if fixedLayout(module, allocation.layoutId) && payload <= 65536 &&
+                        cohortBlockEligible(module, function, functionKey, allocation.blockId, cohortBlocks) {
                         var carriers = managedCarriers(function, allocation.resultId);
                         if iterationProof(module, function, allocation, carriers) == "" && cohortBudgetAvailable(cohorts, allocation.functionId, allocation.blockId, payload) {
                             cohorts.push(CohortSite { functionId: allocation.functionId, blockId: allocation.blockId, resultId: allocation.resultId, kind: 1, scratchBudget: payload, reason: "bounded large-program iteration scratch" });
