@@ -9,37 +9,59 @@ pub func regionTestSameAddress(left: __rey_raw_address, right: __rey_raw_address
 }
 
 func regionTestChunkFor(object: __rey_raw_address): __rey_raw_address {
-    var data = regionAddressAt(object, -72);
-    var record = regionAddressAt(data, 0);
+    var record = __reyRawLoadAddress(regionPointerBefore(object, 8));
     var group = __reyRawLoadAddress(regionAddressAt(record, 8));
-    return __reyRawLoadAddress(regionAddressAt(group, 32));
+    var chunk = __reyRawLoadAddress(regionAddressAt(group, 32));
+    var remaining = __reyRawLoadI64(regionAddressAt(group, 40));
+    while !__reyRawEqual(chunk, __reyRawNull()) && remaining > 0 {
+        var data = __reyRawToInt(__reyRawLoadAddress(regionAddressAt(chunk, 16)));
+        var offset = __reyRawToInt(record) - data;
+        if offset >= 0 && offset < __reyRawLoadI64(regionAddressAt(chunk, 24)) { return chunk; }
+        chunk = __reyRawLoadAddress(regionAddressAt(chunk, 8));
+        remaining -= 1;
+    }
+    regionFail(2299);
+    return __reyRawNull();
 }
 
-func regionTestPrintMap(kind: string, base: __rey_raw_address, extent: int): void {
-    println("owned-map " + kind + " " + __reyRawToInt(base).toString() + " " + extent.toString());
+// Write a fixed-width record using the caller's buffer, including before a trap.
+pub func regionTestRecord(log: __rey_raw_address, kind: int, first: int, second: int): void {
+    __reyRawStoreI64(log, kind);
+    __reyRawStoreI64(regionAddressAt(log, 8), first);
+    __reyRawStoreI64(regionAddressAt(log, 16), second);
+    var written = __reyRawHostSyscall(1, __reyRawFromInt(1), log, __reyRawFromInt(24), __reyRawNull(), __reyRawNull(), __reyRawNull());
+    if __reyRawToInt(written) != 24 { regionFail(2299); }
 }
 
-pub func regionTestPrintDirectObject(object: __rey_raw_address): void {
+pub func regionTestPrintDirectObject(log: __rey_raw_address, object: __rey_raw_address): void {
     var chunk = regionTestChunkFor(object);
-    regionTestPrintMap("direct", __reyRawLoadAddress(regionAddressAt(chunk, 16)), __reyRawLoadI64(regionAddressAt(chunk, 24)));
+    regionTestRecord(log, 4, __reyRawToInt(__reyRawLoadAddress(regionAddressAt(chunk, 16))), __reyRawLoadI64(regionAddressAt(chunk, 24)));
 }
 
-pub func regionTestPrintContextMaps(context: __rey_raw_address): void {
-    regionTestPrintMap("context", context, 336);
-    regionTestPrintMap("program", __reyRawLoadAddress(regionAddressAt(context, 16)), 128);
+pub func regionTestPrintContextMaps(log: __rey_raw_address, context: __rey_raw_address, includeRegistry: bool): void {
+    regionTestRecord(log, 1, __reyRawToInt(context), 336);
+    regionTestRecord(log, 2, __reyRawToInt(__reyRawLoadAddress(regionAddressAt(context, 16))), 128);
+    if includeRegistry {
+        var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
+        regionTestRecord(log, 11, __reyRawToInt(registry), __reyRawLoadI64(regionAddressAt(registry, 24)));
+        if __reyRawLoadI64(regionAddressAt(registry, 16)) == 1 {
+            var descriptor = __reyRawLoadAddress(regionAddressAt(registry, 64));
+            regionTestRecord(log, 12, __reyRawToInt(descriptor), 32 + __reyRawLoadI64(regionAddressAt(descriptor, 8)) * 8);
+        }
+    }
     var slab = __reyRawLoadAddress(regionAddressAt(context, 208));
     var slabCount = __reyRawLoadI64(regionAddressAt(context, 216));
     var steps = 0;
     while !__reyRawEqual(slab, __reyRawNull()) {
         if steps >= slabCount { regionFail(2299); return; }
-        regionTestPrintMap("slab", slab, 262144);
+        regionTestRecord(log, 3, __reyRawToInt(slab), 262144);
         slab = __reyRawLoadAddress(regionAddressAt(slab, 0));
         steps = steps + 1;
     }
     if steps != slabCount { regionFail(2299); }
 }
 
-pub func regionTestCorrupt(context: __rey_raw_address, firstObject: __rey_raw_address, secondObject: __rey_raw_address, mode: int): void {
+pub func regionTestCorrupt(log: __rey_raw_address, context: __rey_raw_address, firstObject: __rey_raw_address, secondObject: __rey_raw_address, mode: int): void {
     var chunk = regionTestChunkFor(firstObject);
     if mode == 1 {
         __reyRawStoreI64(regionAddressAt(chunk, 32), 9223372036854770000);
@@ -51,7 +73,7 @@ pub func regionTestCorrupt(context: __rey_raw_address, firstObject: __rey_raw_ad
     } else if mode == 4 {
         var wrongBase = __reyRawMap(8192);
         if __reyRawEqual(wrongBase, __reyRawNull()) { regionFail(2299); return; }
-        println("unowned-map wrong-base " + __reyRawToInt(wrongBase).toString() + " 8192");
+        regionTestRecord(log, 5, __reyRawToInt(wrongBase), 8192);
         __reyRawStoreAddress(regionAddressAt(chunk, 16), wrongBase);
     } else if mode == 5 {
         var secondChunk = regionTestChunkFor(secondObject);

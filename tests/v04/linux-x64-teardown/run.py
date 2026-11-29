@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -341,6 +342,41 @@ class Runner:
         self.save()
 
     @staticmethod
+    def decode_records(case, data):
+        require(len(data) % 24 == 0, case + " wrote a partial teardown record")
+        maps = {1: "context", 2: "program", 3: "slab", 4: "direct", 11: "registry", 12: "layout"}
+        walks = {
+            "direct-mapping-metrics": "regions=2 groups=1 chunks=2 direct=2",
+            "opaque-handle-reuse": "regions=1 groups=0 chunks=0 direct=0",
+            "active-context-destroy": "rounds=128 regions=3 groups=3 chunks=3 direct-per-context=2",
+            "teardown-many-direct-chunks": "regions=1 groups=1 chunks=512 direct=512",
+        }
+        lines = []
+        for kind, first, second in struct.iter_unpack("<qqq", data):
+            if kind in maps:
+                lines.append(f"owned-map {maps[kind]} {first} {second}")
+            elif kind == 5:
+                lines.append(f"unowned-map wrong-base {first} {second}")
+            elif kind == 6:
+                if case == "reclaim-three-slabs":
+                    details = f"regions=1 groups=1 chunks=127 direct=0 slabs-before={first} slabs-after-region-end={second}"
+                elif case in NEGATIVE:
+                    details = f"regions={first} groups=1 chunks={second} direct={second}"
+                else:
+                    details = walks[case]
+                lines.append(f"walk {case} {details}")
+            elif kind == 7:
+                checkpoint = "expected-rejection-" + case if case in NEGATIVE else case + "-live-caller"
+                lines.append("checkpoint: " + checkpoint)
+            elif kind == 8:
+                lines.append(f"walk {case}-total rounds={first} direct=256 requested-bytes={second}")
+            elif kind == 10:
+                lines.append("unexpected destroy success: " + case)
+            else:
+                raise Failure(f"{case} emitted record {kind} with values {first}, {second}")
+        return ("\n".join(lines) + "\n").encode() if lines else b""
+
+    @staticmethod
     def parse_inventory(stdout):
         inventory = []
         walks = []
@@ -351,7 +387,7 @@ class Runner:
                 kind = fields[1]
                 address = int(fields[2])
                 extent = int(fields[3])
-                require(kind in ("context", "program", "slab", "direct"),
+                require(kind in ("context", "program", "slab", "direct", "registry", "layout"),
                         "unknown owned mapping kind: " + kind)
                 inventory.append({"kind": kind, "address": address, "extent": extent})
             elif line.startswith("unowned-map "):
@@ -389,12 +425,15 @@ class Runner:
     def run_case(self, case, expected_status):
         trace = self.logs / (case + ".munmap")
         timing = self.logs / (case + ".time")
+        case_arg = chr(ord("A") + (POSITIVE + NEGATIVE).index(case))
         command = ["/usr/bin/time", "-v", "-o", str(timing), "strace", "-f",
                    "-e", "trace=munmap", "-o", str(trace), "--",
-                   str(self.fixture_image), case]
+                   str(self.fixture_image), case_arg]
         stdout, stderr, elapsed, slug = self.invoke(
             "run-" + case, command, 300, expected_status=expected_status)
         require(stderr == b"", case + " wrote unexpected stderr: " + repr(stderr))
+        stdout = self.decode_records(case, stdout)
+        (self.logs / (slug + ".decoded.stdout")).write_bytes(stdout)
         text = stdout.decode("utf-8", "replace")
         inventory, walks = self.parse_inventory(stdout)
         attempts = self.parse_unmap_attempts(trace)
