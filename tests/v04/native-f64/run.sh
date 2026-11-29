@@ -25,9 +25,9 @@ build() {
     source=$2
     target=$3
     shift 3
-    if /usr/bin/time -v timeout --kill-after=30s 600 "$REY" build "$SCRIPT_DIR/$source" \
-        -o "$OUT/$label" --target "$target" "$@" >"$OUT/$label.stdout" 2>"$OUT/$label.time"; then
-        [ -x "$OUT/$label" ] || { echo "FAIL f64: compiler did not publish an executable image: $OUT/$label" >&2; exit 1; }
+    if /usr/bin/time -v -o "$OUT/$label.time" timeout --kill-after=30s 600 "$REY" build "$SCRIPT_DIR/$source" \
+        -o "$OUT/$label" --target "$target" "$@" >"$OUT/$label.stdout" 2>"$OUT/$label.stderr"; then
+        [ -x "$OUT/$label" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/$label" >&2; exit 1; }
     else
         return $?
     fi
@@ -37,13 +37,15 @@ expect_build_failure() {
     label=$1
     pattern=$2
     shift 2
-    if build "$label" "$@"; then
+    status=0
+    build "$label" "$@" || status=$?
+    if [ "$status" -eq 0 ]; then
         echo "FAIL f64 core: unsupported case unexpectedly built: $label" >&2
         exit 1
     fi
-    if ! grep -Eiq "$pattern" "$OUT/$label.time"; then
+    if [ "$status" -ne 1 ] || ! grep -Eiq "$pattern" "$OUT/$label.stderr"; then
         echo "FAIL f64 core: unsupported case failed without a visible diagnostic: $label" >&2
-        cat "$OUT/$label.time" >&2
+        cat "$OUT/$label.stderr" >&2
         exit 1
     fi
 }
@@ -67,7 +69,7 @@ run_status() {
 run_format_suite() {
     if /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$SCRIPT_DIR/format.rey" \
         -o "$OUT/format" --target linux-x64 --managed --regions >"$OUT/format.stdout" 2>"$OUT/format.time"; then
-        [ -x "$OUT/format" ] || { echo "FAIL f64: compiler did not publish an executable image: $OUT/format" >&2; exit 1; }
+        [ -x "$OUT/format" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/format" >&2; exit 1; }
     else
         echo 'FAIL f64 format: format fixture did not build' >&2
         cat "$OUT/format.time" >&2
@@ -86,7 +88,7 @@ run_format_suite() {
 
     if /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$SCRIPT_DIR/../../../examples/basic/variables.rey" \
         -o "$OUT/variables" --target linux-x64 --managed --regions >"$OUT/variables.stdout" 2>"$OUT/variables.time"; then
-        [ -x "$OUT/variables" ] || { echo "FAIL f64: compiler did not publish an executable image: $OUT/variables" >&2; exit 1; }
+        [ -x "$OUT/variables" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/variables" >&2; exit 1; }
     else
         echo 'FAIL f64 format: variables fixture did not build' >&2
         cat "$OUT/variables.time" >&2
@@ -106,7 +108,7 @@ run_format_suite() {
     for case_name in invalid-float-string float-overflow-string float-underflow-string; do
         if /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$SCRIPT_DIR/$case_name.rey" \
             -o "$OUT/$case_name" --target linux-x64 --managed --regions >"$OUT/$case_name.stdout" 2>"$OUT/$case_name.time"; then
-            [ -x "$OUT/$case_name" ] || { echo "FAIL f64: compiler did not publish an executable image: $OUT/$case_name" >&2; exit 1; }
+            [ -x "$OUT/$case_name" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/$case_name" >&2; exit 1; }
         else
             echo "FAIL f64 format: conversion failure fixture did not build: $case_name" >&2
             cat "$OUT/$case_name.time" >&2
@@ -138,7 +140,7 @@ cp -R "$SCRIPT_DIR/../../../rey-compiler/src/." "$OUT/evaluator-src/"
 cp "$SCRIPT_DIR/evaluator.rey" "$OUT/evaluator-src/main.rey"
 /usr/bin/time -v timeout --kill-after=30s 7200 "$REY" build "$OUT/evaluator-src/main.rey" \
     -o "$OUT/evaluator" --target linux-x64 --managed --regions >"$OUT/evaluator-build.stdout" 2>"$OUT/evaluator-build.time"
-[ -x "$OUT/evaluator" ] || { echo "FAIL f64: compiler did not publish an executable image: $OUT/evaluator" >&2; exit 1; }
+[ -x "$OUT/evaluator" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/evaluator" >&2; exit 1; }
 run_status evaluator "$OUT/evaluator" 0
 
 build integer-abi integer-abi.rey linux-x64
