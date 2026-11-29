@@ -156,14 +156,7 @@ struct ExprSpanEntry {
     pub spanStart: int,
     pub spanEnd: int,
     pub kindCode: int,
-    pub nodeId: int,
-    pub infoIndex: int,
-}
-
-struct ExprFileRange {
-    pub path: string,
-    pub start: int,
-    pub count: int,
+    pub next: int,
 }
 
 struct CachedNominalKey {
@@ -467,17 +460,17 @@ var unsupportedCache: HashMap<string, HashMap<string, string>> = HashMap.new();
 var backingKeys: HashMap<string, string> = HashMap.new();
 var bucketKeys: HashMap<string, string> = HashMap.new();
 var nodeKeys: HashMap<string, string> = HashMap.new();
-var activeExprFlat: Vec<ExprSpanEntry> = [];
-var activeExprRanges: Vec<ExprFileRange> = [];
-var activeExprReady: bool = false;
+var activeExprEntries: Vec<ExprSpanEntry> = [];
+var activeExprHeads: Vec<Vec<int>> = [];
+var activeExprRawGroups: HashMap<string, int> = HashMap.new();
+var activeExprPathGroups: HashMap<string, Vec<int>> = HashMap.new();
 var activeExprRoot: string = emptyString;
 var activeExprQueryReady: bool = false;
 var activeExprQueryRaw: string = emptyString;
 var activeExprQueryKey: string = emptyString;
-var activeExprRangeKey: string = emptyString;
-var activeExprRangeIndex: int = -1;
-var activeExprWindowStart: int = 0;
-var activeExprWindowCount: int = 0;
+var activeExprPreferredKey: string = emptyString;
+var activeExprPreferredGroup: int = -1;
+var activeExprPreferredGroups: Vec<int> = [];
 var activeGlobalSlots: Vec<GlobalSlot> = [];
 var activeGlobalGetId: int = -1;
 var activeGlobalSetId: int = -1;
@@ -1099,52 +1092,6 @@ func exprKindCode(expression: Expr): int {
     }
 }
 
-func exprEntryLess(left: ExprSpanEntry, right: ExprSpanEntry): bool {
-    if left.spanStart != right.spanStart { return left.spanStart < right.spanStart; }
-    if left.spanEnd != right.spanEnd { return left.spanEnd < right.spanEnd; }
-    if left.kindCode != right.kindCode { return left.kindCode < right.kindCode; }
-    return left.infoIndex < right.infoIndex;
-}
-
-func siftExprEntries(entries: Vec<ExprSpanEntry>, start: int, count: int): Vec<ExprSpanEntry> {
-    var root = start;
-    var sorted = entries;
-    loop {
-        var child = root * 2 + 1;
-        if child >= count { break; }
-        if child + 1 < count && exprEntryLess(sorted[child], sorted[child + 1]) { child = child + 1; }
-        if exprEntryLess(sorted[root], sorted[child]) {
-            var swapped = sorted[root];
-            sorted.set(root, sorted[child]);
-            sorted.set(child, swapped);
-            root = child;
-        } else { break; }
-    }
-    return sorted;
-}
-
-func sortExprEntries(entries: Vec<ExprSpanEntry>): Vec<ExprSpanEntry> {
-    var sorted = entries;
-    var count = sorted.len();
-    if count < 2 { return sorted; }
-    var start = count / 2 - 1;
-    loop {
-        sorted = siftExprEntries(sorted, start, count);
-        if start == 0 { break; }
-        start = start - 1;
-    }
-    var end = count - 1;
-    loop {
-        if end <= 0 { break; }
-        var swapped = sorted[0];
-        sorted.set(0, sorted[end]);
-        sorted.set(end, swapped);
-        sorted = siftExprEntries(sorted, 0, end);
-        end = end - 1;
-    }
-    return sorted;
-}
-
 func addExprPathPart(parts: Vec<string>, part: string, absolute: bool): Vec<string> {
     if part == "" || part == "." { return parts; }
     if part == ".." {
@@ -1211,39 +1158,10 @@ func collapsedExprQuery(path: string): string {
     return key;
 }
 
-func lowerBoundActive(spanStart: int): int {
-    var low = activeExprWindowStart;
-    var high = activeExprWindowStart + activeExprWindowCount;
-    loop {
-        if low >= high { break; }
-        var mid = low + (high - low) / 2;
-        if activeExprFlat[mid].spanStart < spanStart { low = mid + 1; }
-        else { high = mid; }
-    }
-    return low;
-}
-
-func prepareExprRange(key: string): bool {
-    if activeExprRangeIndex >= 0 && activeExprRangeKey == key {
-        var cached = activeExprRanges[activeExprRangeIndex];
-        activeExprWindowStart = cached.start;
-        activeExprWindowCount = cached.count;
-        return true;
-    }
-    var rangeIndex = 0;
-    loop {
-        if rangeIndex >= activeExprRanges.len() { return false; }
-        var range = activeExprRanges[rangeIndex];
-        if range.path == key {
-            activeExprRangeKey = key;
-            activeExprRangeIndex = rangeIndex;
-            activeExprWindowStart = range.start;
-            activeExprWindowCount = range.count;
-            return true;
-        }
-        rangeIndex = rangeIndex + 1;
-    }
-    return false;
+func exprBucket(spanStart: int, bucketCount: int): int {
+    var slot = spanStart % bucketCount;
+    if slot < 0 { return slot + bucketCount; }
+    return slot;
 }
 
 func sameExprModule(info: CheckedExprInfo, sourcePath: string, moduleId: string, key: string): bool {
@@ -1252,152 +1170,157 @@ func sameExprModule(info: CheckedExprInfo, sourcePath: string, moduleId: string,
     return collapseExprPath(info.sourcePath) == key || collapseExprPath(info.moduleId) == collapseExprPath(moduleId);
 }
 
-func searchActiveWindow(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr, key: string): CheckedExprInfo? {
-    var span = exprSpan(expression);
-    var kindCode = exprKindCode(expression);
-    var end = activeExprWindowStart + activeExprWindowCount;
-    var cursor = lowerBoundActive(span.start);
+func searchExprGroup(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr, key: string, group: int, span: Span, kindCode: int): CheckedExprInfo? {
+    var heads = activeExprHeads[group];
+    var head = heads[exprBucket(span.start, heads.len())];
+    var cursor = head;
     var onlyIndex = -1;
     var matchCount = 0;
-    loop {
-        if cursor >= end { break; }
-        var entry = activeExprFlat[cursor];
-        if entry.spanStart != span.start { break; }
-        if entry.spanEnd == span.end && entry.kindCode == kindCode {
-            onlyIndex = entry.infoIndex;
+    var count = checked.expressions.len();
+    while cursor > 0 {
+        var entry = activeExprEntries[cursor - 1];
+        if entry.spanStart == span.start && entry.spanEnd == span.end && entry.kindCode == kindCode {
+            onlyIndex = count - cursor;
             matchCount = matchCount + 1;
+            if matchCount == 2 { break; }
         }
-        cursor = cursor + 1;
-    }
-    if matchCount == 0 {
-        var scan = activeExprWindowStart;
-        loop {
-            if scan >= end { break; }
-            var scanned = activeExprFlat[scan];
-            if scanned.spanStart == span.start && scanned.spanEnd == span.end && scanned.kindCode == kindCode {
-                onlyIndex = scanned.infoIndex;
-                matchCount = matchCount + 1;
-                if matchCount > 1 { break; }
-            }
-            scan = scan + 1;
-        }
+        cursor = entry.next;
     }
     if matchCount == 1 {
         var only = checked.expressions[onlyIndex];
         if sameExprModule(only, sourcePath, moduleId, key) { return only; }
         if only.expression == expression { return only; }
-        return null;
-    }
-    if matchCount > 1 {
-        var again = lowerBoundActive(span.start);
-        loop {
-            if again >= end { break; }
-            var candidateEntry = activeExprFlat[again];
-            if candidateEntry.spanStart != span.start { break; }
-            if candidateEntry.spanEnd == span.end && candidateEntry.kindCode == kindCode {
-                var candidate = checked.expressions[candidateEntry.infoIndex];
+    } else if matchCount > 1 {
+        cursor = head;
+        while cursor > 0 {
+            var entry = activeExprEntries[cursor - 1];
+            if entry.spanStart == span.start && entry.spanEnd == span.end && entry.kindCode == kindCode {
+                var candidate = checked.expressions[count - cursor];
                 if sameExprModule(candidate, sourcePath, moduleId, key) && candidate.expression == expression { return candidate; }
             }
-            again = again + 1;
+            cursor = entry.next;
         }
     }
     return null;
 }
 
-func searchExprKey(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr, key: string): CheckedExprInfo? {
-    if !prepareExprRange(key) { return null; }
-    var hit = searchActiveWindow(checked, sourcePath, moduleId, expression, key);
+func searchExprKey(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr, key: string, span: Span, kindCode: int): CheckedExprInfo? {
+    if activeExprPreferredGroup < 0 || activeExprPreferredKey != key {
+        if !activeExprPathGroups.has(key) { return null; }
+        activeExprPreferredGroups = activeExprPathGroups.get(key);
+        activeExprPreferredKey = key;
+        activeExprPreferredGroup = activeExprPreferredGroups[0];
+    }
+    var preferred = activeExprPreferredGroup;
+    var groups = activeExprPreferredGroups;
+    var hit = searchExprGroup(checked, sourcePath, moduleId, expression, key, preferred, span, kindCode);
     if hit != null { return hit; }
-    var rangeIndex = 0;
-    loop {
-        if rangeIndex >= activeExprRanges.len() { break; }
-        if rangeIndex != activeExprRangeIndex && activeExprRanges[rangeIndex].path == key {
-            var range = activeExprRanges[rangeIndex];
-            activeExprWindowStart = range.start;
-            activeExprWindowCount = range.count;
-            var extra = searchActiveWindow(checked, sourcePath, moduleId, expression, key);
+    var index = 0;
+    while index < groups.len() {
+        var group = groups[index];
+        if group != preferred {
+            var extra = searchExprGroup(checked, sourcePath, moduleId, expression, key, group, span, kindCode);
             if extra != null {
-                activeExprRangeKey = key;
-                activeExprRangeIndex = rangeIndex;
+                activeExprPreferredGroup = group;
                 return extra;
             }
         }
-        rangeIndex = rangeIndex + 1;
+        index = index + 1;
     }
     return null;
 }
 
 func buildExprIndex(checked: CheckedProgram) {
-    activeExprFlat = [];
-    activeExprRanges = [];
+    activeExprEntries = [];
+    activeExprHeads = [];
+    activeExprRawGroups = HashMap.new();
+    activeExprPathGroups = HashMap.new();
     activeExprRoot = exprDirname(collapseExprPath(checked.entryPath));
     activeExprQueryReady = false;
-    activeExprQueryRaw = emptyString;
-    activeExprQueryKey = emptyString;
-    activeExprRangeKey = emptyString;
-    activeExprRangeIndex = -1;
-    activeExprWindowStart = 0;
-    activeExprWindowCount = 0;
-    activeExprReady = false;
-    var paths: Vec<string> = [];
-    var groups: Vec<Vec<ExprSpanEntry>> = [];
-    var pathGroups: HashMap<string, int> = HashMap.new();
+    activeExprPreferredKey = emptyString;
+    activeExprPreferredGroup = -1;
+    activeExprPreferredGroups = [];
+    var counts: Vec<int> = [];
+    var group = -1;
+    var currentPath = emptyString;
+    var count = checked.expressions.len();
     var index = 0;
-    loop {
-        if index >= checked.expressions.len() { break; }
-        var info = checked.expressions[index];
-        var found = -1;
-        if pathGroups.has(info.sourcePath) { found = pathGroups.get(info.sourcePath); }
-        var span = exprSpan(info.expression);
-        var entry = ExprSpanEntry { spanStart: span.start, spanEnd: span.end, kindCode: exprKindCode(info.expression), nodeId: info.nodeId, infoIndex: index };
-        if found < 0 {
-            paths.push(info.sourcePath);
-            var fresh: Vec<ExprSpanEntry> = [entry];
-            groups.push(fresh);
-            pathGroups.set(info.sourcePath, groups.len() - 1);
-        } else {
-            var group = groups[found];
-            group.push(entry);
-            groups.set(found, group);
+    while index < count {
+        var path = checked.expressions[index].sourcePath;
+        if group < 0 || path != currentPath {
+            currentPath = path;
+            if activeExprRawGroups.has(path) {
+                group = activeExprRawGroups.get(path);
+            } else {
+                group = counts.len();
+                counts.push(0);
+                activeExprRawGroups.set(path, group);
+                var key = collapseExprPath(path);
+                if !activeExprPathGroups.has(key) { activeExprPathGroups.set(key, []); }
+                var groups = activeExprPathGroups.get(key);
+                groups.push(group);
+            }
         }
+        counts.set(group, counts[group] + 1);
         index = index + 1;
     }
-    var groupIndex = 0;
-    loop {
-        if groupIndex >= groups.len() { break; }
-        var sorted = sortExprEntries(groups[groupIndex]);
-        var rangeStart = activeExprFlat.len();
-        var entryIndex = 0;
-        loop {
-            if entryIndex >= sorted.len() { break; }
-            activeExprFlat.push(sorted[entryIndex]);
-            entryIndex = entryIndex + 1;
+    group = 0;
+    while group < counts.len() {
+        var heads: Vec<int> = [];
+        var bucketCount = counts[group] * 2 + 1;
+        var slot = 0;
+        while slot < bucketCount {
+            heads.push(0);
+            slot = slot + 1;
         }
-        activeExprRanges.push(ExprFileRange { path: collapseExprPath(paths[groupIndex]), start: rangeStart, count: sorted.len() });
-        groupIndex = groupIndex + 1;
+        activeExprHeads.push(heads);
+        group = group + 1;
     }
-    activeExprReady = true;
+    // Prepending in reverse keeps duplicate span matches in checked order.
+    index = count - 1;
+    group = -1;
+    var heads: Vec<int> = [];
+    var bucketCount = 0;
+    while index >= 0 {
+        var info = checked.expressions[index];
+        if group < 0 || info.sourcePath != currentPath {
+            currentPath = info.sourcePath;
+            group = activeExprRawGroups.get(currentPath);
+            heads = activeExprHeads[group];
+            bucketCount = heads.len();
+        }
+        var span = exprSpan(info.expression);
+        var slot = exprBucket(span.start, bucketCount);
+        activeExprEntries.push(ExprSpanEntry { spanStart: span.start, spanEnd: span.end, kindCode: exprKindCode(info.expression), next: heads[slot] });
+        heads.set(slot, count - index);
+        index = index - 1;
+    }
 }
 
 func findExprInfo(checked: CheckedProgram, sourcePath: string, moduleId: string, expression: Expr): CheckedExprInfo? {
-    if activeExprReady {
-        var key = collapsedExprQuery(sourcePath);
-        var hit = searchExprKey(checked, sourcePath, moduleId, expression, key);
-        if hit != null { return hit; }
-        if !key.startsWith("/") && activeExprRoot != "" && activeExprRoot != "." {
-            var rooted = collapseExprPath(activeExprRoot + "/" + key);
-            if rooted != key {
-                var rootedHit = searchExprKey(checked, sourcePath, moduleId, expression, rooted);
-                if rootedHit != null { return rootedHit; }
-            }
+    var span = exprSpan(expression);
+    var kindCode = exprKindCode(expression);
+    var key = collapsedExprQuery(sourcePath);
+    var hit = searchExprKey(checked, sourcePath, moduleId, expression, key, span, kindCode);
+    if hit != null { return hit; }
+    if !key.startsWith("/") && activeExprRoot != "" && activeExprRoot != "." {
+        var rooted = collapseExprPath(activeExprRoot + "/" + key);
+        if rooted != key {
+            var rootedHit = searchExprKey(checked, sourcePath, moduleId, expression, rooted, span, kindCode);
+            if rootedHit != null { return rootedHit; }
         }
     }
-    var i = 0;
-    loop {
-        if i >= checked.expressions.len() { break; }
-        var info = checked.expressions[i];
-        if info.sourcePath == sourcePath && info.moduleId == moduleId && info.expression == expression { return info; }
-        i = i + 1;
+    if !activeExprRawGroups.has(sourcePath) { return null; }
+    var heads = activeExprHeads[activeExprRawGroups.get(sourcePath)];
+    var cursor = heads[exprBucket(span.start, heads.len())];
+    var count = checked.expressions.len();
+    while cursor > 0 {
+        var entry = activeExprEntries[cursor - 1];
+        if entry.spanStart == span.start && entry.spanEnd == span.end && entry.kindCode == kindCode {
+            var info = checked.expressions[count - cursor];
+            if info.sourcePath == sourcePath && info.moduleId == moduleId && info.expression == expression { return info; }
+        }
+        cursor = entry.next;
     }
     return null;
 }
