@@ -52,7 +52,7 @@ pub func copyEffects(effects: EffectSummary): EffectSummary {
 }
 
 pub func copyInstruction(instructionValue: Instruction): Instruction {
-    return Instruction { kind: instructionValue.kind, resultId: instructionValue.resultId, ty: copyType(instructionValue.ty), operands: copyIds(instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, source: copySource(instructionValue.source) };
+    return Instruction { kind: instructionValue.kind, resultId: instructionValue.resultId, ty: copyType(instructionValue.ty), operands: copyIds(instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, indirectSignature: instructionValue.indirectSignature, source: copySource(instructionValue.source) };
 }
 
 pub func copyTerminator(term: Terminator): Terminator {
@@ -187,7 +187,7 @@ pub func mapIds(pairs: Vec<IdPair>, ids: Vec<int>): Vec<int> {
 func rewriteInstructionIds(instructionValue: Instruction, pairs: Vec<IdPair>, replaceResult: bool): Instruction {
     var resultId = instructionValue.resultId;
     if replaceResult && resultId >= 0 { resultId = mapId(pairs, resultId); }
-    return Instruction { kind: instructionValue.kind, resultId: resultId, ty: copyType(instructionValue.ty), operands: mapIds(pairs, instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, source: copySource(instructionValue.source) };
+    return Instruction { kind: instructionValue.kind, resultId: resultId, ty: copyType(instructionValue.ty), operands: mapIds(pairs, instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, indirectSignature: instructionValue.indirectSignature, source: copySource(instructionValue.source) };
 }
 
 func rewriteTerminatorIds(term: Terminator, pairs: Vec<IdPair>): Terminator {

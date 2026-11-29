@@ -255,7 +255,8 @@ pub func deleteUnreferenced(program: IRProgram): IRProgram {
             var instructions = program.functions[index].blocks[blockCursor].instructions;
             loop {
                 if instructionIndex >= instructions.len() { break; }
-                if instructions[instructionIndex].kind == InstructionKind::Call { pushId(used, instructions[instructionIndex].functionId); }
+                if instructions[instructionIndex].kind == InstructionKind::Call || instructions[instructionIndex].kind == InstructionKind::FunctionRef { pushId(used, instructions[instructionIndex].functionId); }
+                else if instructions[instructionIndex].kind == InstructionKind::CallIndirect { var targetIndex = 0; while targetIndex < program.functions.len() { pushId(used, program.functions[targetIndex].id); targetIndex += 1; } }
                 instructionIndex = instructionIndex + 1;
             }
             blockCursor = blockCursor + 1;

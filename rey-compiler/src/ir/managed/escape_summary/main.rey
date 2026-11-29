@@ -202,6 +202,14 @@ func union(parent: Vec<int>, rank: Vec<int>, left: int, right: int) {
 }
 
 func addCallAliasLinks(module: ManagedProgram, instruction: Instruction, summaries: Vec<FunctionEscapeSummary>, summaryIndices: HashMap<string, int>, nodeIndices: HashMap<string, int>, links: Vec<AliasLink>, freshSeeds: Vec<int>, unknownSeeds: Vec<int>, persistentSeeds: Vec<int>, storeLinks: Vec<StoreLink>, result: FunctionEscapeSummary, budget: Vec<int>): FunctionEscapeSummary {
+    if instruction.kind == InstructionKind::CallIndirect {
+        result.hasUnknownAmbientEffect = true;
+        result.hasUnknownMemoryEffect = true;
+        result.complete = false;
+        var operandIndex = 1;
+        while operandIndex < instruction.operands.len() { addSeed(persistentSeeds, nodeFor(nodeIndices, instruction.operands[operandIndex])); operandIndex += 1; }
+        return result;
+    }
     if instruction.kind != InstructionKind::Call { return result; }
     if instruction.functionId == module.allocateFunctionId {
         addSeed(freshSeeds, nodeFor(nodeIndices, instruction.resultId));
@@ -372,7 +380,7 @@ func analyzeFunction(module: ManagedProgram, managed: ManagedFunction, summaries
             if instructionAt >= block.instructions.len() { break; }
             if !charge(budget) { return AnalysisResult { summary: topSummary(managed.functionId, function.parameters.len(), module.allocations), exhausted: true }; }
             var instruction = block.instructions[instructionAt];
-            if instruction.kind == InstructionKind::Call {
+            if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect {
                 summary = addCallAliasLinks(module, instruction, summaries, summaryIndices, nodeIndices, links, freshSeeds, unknownSeeds, persistentSeeds, stores, summary, budget);
                 if !summary.complete || budget[0] < 0 { return AnalysisResult { summary: topSummary(managed.functionId, function.parameters.len(), module.allocations), exhausted: true }; }
             } else if instruction.kind == InstructionKind::RawOffset && instruction.operands.len() >= 1 {
@@ -535,7 +543,7 @@ func analyzeFunction(module: ManagedProgram, managed: ManagedFunction, summaries
         loop {
             if instructionAt >= block.instructions.len() { break; }
             var instruction = block.instructions[instructionAt];
-            if instruction.kind == InstructionKind::Call && instruction.ty.kind == IRTypeKind::RawAddress && instruction.resultId >= 0 {
+            if (instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect) && instruction.ty.kind == IRTypeKind::RawAddress && instruction.resultId >= 0 {
                 var callRoot = findRoot(parent, nodeFor(nodeIndices, instruction.resultId));
                 if callRoot >= 0 && (fresh[callRoot] || unknown[callRoot]) {
                     summary.callResults.push(CallResultEscape { blockId: block.id, instructionIndex: instructionAt, resultId: instruction.resultId, escapesProgram: persistent[callRoot], returned: returnedRoots[callRoot], storedInParameter: storesInParameter(storeRoots, parameterSources, callRoot), unknown: unknown[callRoot] });
@@ -625,7 +633,7 @@ func buildCallGraph(module: ManagedProgram, summaryIndices: HashMap<string, int>
                     if instructionAt >= function.blocks[blockAt].instructions.len() { break; }
                     if !charge(budget) { return graph; }
                     var instruction = function.blocks[blockAt].instructions[instructionAt];
-                    if instruction.kind == InstructionKind::Call {
+                    if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect {
                         var targetKey = instruction.functionId.toString();
                         if summaryIndices.has(targetKey) { graph[index].push(summaryIndices.get(targetKey)); }
                     }

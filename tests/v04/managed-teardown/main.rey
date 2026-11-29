@@ -56,7 +56,7 @@ func copyInstruction(value: Instruction): Instruction {
     var index = 0;
     while index < value.operands.len() { operands.push(value.operands[index]); index = index + 1; }
     return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: operands,
-        immediate: value.immediate, comparison: value.comparison, functionId: value.functionId,
+        immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, indirectSignature: value.indirectSignature,
         source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
 }
 

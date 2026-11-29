@@ -6,7 +6,7 @@
 // abi linux-x64 syscall-exit 60 convention sysv shadow 0 stack-align 16 red-zone 128 loader none
 // abi windows-x64 syscall-exit -1 convention win64 shadow 32 stack-align 16 red-zone 0 loader kernel32.dll symbol ExitProcess
 // abi darwin-x64 syscall-exit 33554433 convention sysv shadow 0 stack-align 16 red-zone 128 loader /usr/lib/dyld symbol direct-syscall
-import ir::{IRProgram, IRFunction, BasicBlock, Instruction, InstructionKind, TerminatorKind, IRType, IRTypeKind, IRValue, CompareI64Predicate};
+import ir::{IRProgram, IRFunction, BasicBlock, Instruction, InstructionKind, TerminatorKind, IRType, IRTypeKind, IRValue, FunctionSignature, CompareI64Predicate};
 import ir::verify::{verifyProgram};
 import ir::storage::{FunctionSlots, ProgramSlots, planSlots};
 import ir::storage::registers::{FunctionRegisterPlan, ProgramRegisterPlan, RegisterLocationKind, planRegistersFromSlots};
@@ -332,6 +332,25 @@ func sysvStackArgumentCount(function: IRFunction): int {
     var index = 0;
     while index < function.signature.parameterTypes.len() {
         var ty = function.signature.parameterTypes[index];
+        if ty.kind == IRTypeKind::F64 {
+            if floatRegisters < 8 { floatRegisters += 1; }
+            else { stackArguments += 1; }
+        } else {
+            if integerRegisters < 6 { integerRegisters += 1; }
+            else { stackArguments += 1; }
+        }
+        index += 1;
+    }
+    return stackArguments;
+}
+
+func sysvCallStackArgumentCount(signature: FunctionSignature): int {
+    var integerRegisters = 0;
+    var floatRegisters = 0;
+    var stackArguments = 0;
+    var index = 0;
+    while index < signature.parameterTypes.len() {
+        var ty = signature.parameterTypes[index];
         if ty.kind == IRTypeKind::F64 {
             if floatRegisters < 8 { floatRegisters += 1; }
             else { stackArguments += 1; }
@@ -877,6 +896,7 @@ func maxCallArguments(function: IRFunction, windows: bool): int {
             if n >= function.blocks[b].instructions.len() { break; }
             var instruction = function.blocks[b].instructions[n];
             if instruction.kind == InstructionKind::Call && instruction.operands.len() > maximum { maximum = instruction.operands.len(); }
+            else if instruction.kind == InstructionKind::CallIndirect && instruction.indirectSignature.parameterTypes.len() > maximum { maximum = instruction.indirectSignature.parameterTypes.len(); }
             else if windows && instruction.kind == InstructionKind::RawHostSyscall {
                 var selector = functionConstantI64(function, instruction.operands[0]);
                 var apiArguments = windowsHostCallArgumentCount(selector);
@@ -901,6 +921,8 @@ func maxSysvCallStackArguments(function: IRFunction, program: IRProgram, functio
                 var callee = findFunction(program, functionsById, instruction.functionId);
                 // IR verification matches call operands against this signature.
                 var stackCount = sysvStackArgumentCount(callee);
+            } else if instruction.kind == InstructionKind.CallIndirect {
+                var stackCount = sysvCallStackArgumentCount(instruction.indirectSignature);
                 if stackCount > maximum { maximum = stackCount; }
             }
             instructionIndex += 1;
@@ -983,11 +1005,46 @@ func emitSecondOperand(emitter: Emitter, indexes: IdIndex, valueId: int, cachedV
     if slotOffset(indexes, valueId) == 2147483647 { emitter.error = "native x64: SSA value has no stack slot"; }
 }
 
+func emitIndirectCall(emitter: Emitter, indexes: IdIndex, instruction: Instruction): void {
+    var signature = instruction.indirectSignature;
+    var count = signature.parameterTypes.len();
+    emitLoadValue(emitter, indexes, 11, instruction.operands[0]);
+    if emitter.convention == "win64" {
+        var winRegisters: Vec<int> = [1, 2, 8, 9];
+        var index = 0;
+        while index < count {
+            var argument = instruction.operands[index + 1];
+            if index < 4 {
+                if signature.parameterTypes[index].kind == IRTypeKind::F64 { emitLoadF64Xmm(emitter, indexes, index, argument); }
+                else { emitLoadValue(emitter, indexes, winRegisters[index], argument); }
+            } else { emitLoadValue(emitter, indexes, 0, argument); emitStoreRsp(emitter, 0, 32 + (index - 4) * 8); }
+            index += 1;
+        }
+    } else {
+        var integerRegisters: Vec<int> = [7, 6, 2, 1, 8, 9];
+        var integerIndex = 0;
+        var floatIndex = 0;
+        var stackIndex = 0;
+        var index = 0;
+        while index < count {
+            var argument = instruction.operands[index + 1];
+            if signature.parameterTypes[index].kind == IRTypeKind::F64 {
+                if floatIndex < 8 { emitLoadF64Xmm(emitter, indexes, floatIndex, argument); floatIndex += 1; }
+                else { emitLoadValue(emitter, indexes, 0, argument); emitStoreRsp(emitter, 0, stackIndex * 8); stackIndex += 1; }
+            } else if integerIndex < 6 { emitLoadValue(emitter, indexes, integerRegisters[integerIndex], argument); integerIndex += 1; }
+            else { emitLoadValue(emitter, indexes, 0, argument); emitStoreRsp(emitter, 0, stackIndex * 8); stackIndex += 1; }
+            index += 1;
+        }
+    }
+    emitByte(emitter, 65); emitByte(emitter, 255); emitByte(emitter, 211);
+    if instruction.resultId >= 0 { if instruction.ty.kind == IRTypeKind::F64 { emitStoreF64Xmm(emitter, indexes, 0, instruction.resultId); } else { emitStoreValue(emitter, indexes, 0, instruction.resultId); } }
+}
+
 func keepsResultInRax(instruction: Instruction): bool {
     if instruction.resultId < 0 { return false; }
     var kind = instruction.kind;
     if kind == InstructionKind::Call || kind == InstructionKind::RawNull || kind == InstructionKind::RawMap || kind == InstructionKind::RawOffset || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawEqual || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg { return true; }
-    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::AddCheckedI64 || kind == InstructionKind::SubCheckedI64 || kind == InstructionKind::MulCheckedI64 || kind == InstructionKind::DivCheckedI64 || kind == InstructionKind::RemCheckedI64 || kind == InstructionKind::CompareI64 || kind == InstructionKind::CompareBool;
+    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::FunctionRef || kind == InstructionKind::CallIndirect || kind == InstructionKind::AddCheckedI64 || kind == InstructionKind::SubCheckedI64 || kind == InstructionKind::MulCheckedI64 || kind == InstructionKind::DivCheckedI64 || kind == InstructionKind::RemCheckedI64 || kind == InstructionKind::CompareI64 || kind == InstructionKind::CompareBool;
 }
 
 func instructionSetsRcx(instruction: Instruction): bool {
@@ -997,10 +1054,18 @@ func instructionSetsRcx(instruction: Instruction): bool {
 
 func instructionPreservesRcx(instruction: Instruction): bool {
     var kind = instruction.kind;
-    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::RawNull || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg;
+    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::FunctionRef || kind == InstructionKind::RawNull || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg;
 }
 
 func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram, functionsById: IdIndex, instruction: Instruction, indexes: IdIndex, overflowOffset: int, cachedRaxValueId: int, cachedRcxValueId: int, windowsSelector: int): void {
+    if instruction.kind == InstructionKind::FunctionRef {
+        emitByte(emitter, 72); emitByte(emitter, 141); emitByte(emitter, 5);
+        var addressFixup = emitterLength(emitter);
+        emitI32(emitter, 0);
+        emitFixup(emitter, Fixup { offset: addressFixup, kind: 3, targetFunctionId: instruction.functionId, targetBlockId: -1, targetOffset: -1 });
+        emitStoreValue(emitter, indexes, 0, instruction.resultId);
+        return;
+    }
     if instruction.kind == InstructionKind::ConstI64 || instruction.kind == InstructionKind::ConstBool {
         var value = instruction.immediate;
         emitMovImmediate(emitter, 0, value);
@@ -1160,6 +1225,7 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
         emitStoreValue(emitter, indexes, 0, instruction.resultId);
         return;
     }
+    if instruction.kind == InstructionKind::CallIndirect { emitIndirectCall(emitter, indexes, instruction); return; }
     if instruction.kind == InstructionKind::Call && emitter.convention == "win64" {
         var count = instruction.operands.len();
         var i = 4;
@@ -1716,7 +1782,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
             loop {
                 if n >= program.functions[i].blocks[b].instructions.len() { break; }
                 var instruction = program.functions[i].blocks[b].instructions[n];
-                if instruction.kind == InstructionKind::Call && instruction.operands.len() > 16 {
+                if instruction.kind == InstructionKind::Call && instruction.operands.len() > 16 || instruction.kind == InstructionKind::CallIndirect && instruction.indirectSignature.parameterTypes.len() > 16 {
                     return Result.Err("native x64: calls with more than sixteen scalar arguments are unsupported");
                 }
                 n = n + 1;

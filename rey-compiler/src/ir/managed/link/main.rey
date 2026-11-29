@@ -202,11 +202,11 @@ func copyFunction(value: IRFunction, shift: int): IRFunction {
         while instructionIndex < block.instructions.len() {
             var item = block.instructions[instructionIndex];
             var target = item.functionId;
-            if item.kind == InstructionKind::Call { target += shift; }
+            if item.kind == InstructionKind::Call || item.kind == InstructionKind::FunctionRef { target += shift; }
             instructions.push(Instruction {
                 kind: item.kind, resultId: item.resultId, ty: IRType { kind: item.ty.kind },
                 operands: copyInts(item.operands), immediate: item.immediate,
-                comparison: item.comparison, functionId: target, source: copySource(item.source),
+                comparison: item.comparison, functionId: target, indirectSignature: item.indirectSignature, source: copySource(item.source),
             });
             instructionIndex += 1;
         }

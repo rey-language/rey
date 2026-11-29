@@ -2,8 +2,8 @@
 import ir;
 import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock};
 import ir::managed::{ManagedField, ManagedLayout, ManagedVariableLayout, ManagedHook, ManagedFunction, ManagedAllocation, ManagedDerived, ManagedProgram};
-import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, Type};
-import parser::ast::{Program, Stmt, Expr, FuncDeclStmt, FuncParam, VarDeclStmt, ConstDeclStmt, AssignStmt, IfStmt, WhileStmt, ForStmt, LoopStmt, ReturnStmt, BlockStmt, ExprStmt, BinaryExpr, UnaryExpr, Literal, LiteralExpr, IdentExpr, CallExpr, FieldAccessExpr, StructLiteralExpr, StructInitField, EnumVariantExpr, TupleExpr, ArrayExpr, DictExpr, DictEntry, IndexExpr, MatchStmt, MatchStmtArm, Pattern, WildcardPattern, VariablePattern, LiteralPattern, EnumVariantPattern, StructPattern, RangePattern, OrPattern, PatternField, LiteralKind, StmtKind, ExprKind, PatternKind, stmtSpan, exprSpan, patternSpan};
+import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, CallShape, Type};
+import parser::ast::{Program, Stmt, Expr, FuncDeclStmt, FuncParam, LambdaExpr, VarDeclStmt, ConstDeclStmt, AssignStmt, IfStmt, WhileStmt, ForStmt, LoopStmt, ReturnStmt, BlockStmt, ExprStmt, BinaryExpr, UnaryExpr, Literal, LiteralExpr, IdentExpr, CallExpr, FieldAccessExpr, StructLiteralExpr, StructInitField, EnumVariantExpr, TupleExpr, ArrayExpr, DictExpr, DictEntry, IndexExpr, MatchStmt, MatchStmtArm, Pattern, WildcardPattern, VariablePattern, LiteralPattern, EnumVariantPattern, StructPattern, RangePattern, OrPattern, PatternField, LiteralKind, StmtKind, ExprKind, PatternKind, stmtSpan, exprSpan, patternSpan};
 import lexer::{Span};
 
 struct FunctionPlan {
@@ -12,6 +12,7 @@ struct FunctionPlan {
     pub moduleId: string,
     pub sourceName: string,
     pub declarationIndex: int,
+    pub lambdaNodeId: int,
     pub declaration: FuncDeclStmt,
     pub symbol: ResolvedSymbol,
     pub parameterTypes: Vec<IRType>,
@@ -69,6 +70,7 @@ var kindBool: string = "Bool";
 var kindInt: string = "Int";
 var kindUnknown: string = "Unknown";
 var kindRawAddress: string = "RawAddress";
+var kindFunction: string = "Function";
 var sharedTypeParams: Vec<Type> = [];
 var sharedUnknownType: Type = Type { kind: kindUnknown, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: sharedTypeParams, ret: null };
 
@@ -226,7 +228,7 @@ func spanRef(path: string, span: Span): SourceRef {
 }
 
 func checkedTypeIsValue(ty: Type): bool {
-    return ty.kind == kindInt || ty.kind == kindBool || ty.kind == "Float" || ty.kind == kindRawAddress;
+    return ty.kind == kindInt || ty.kind == kindBool || ty.kind == "Float" || ty.kind == kindRawAddress || ty.kind == kindFunction;
 }
 
 func checkedTypeIsSupported(ty: Type): bool {
@@ -245,7 +247,6 @@ var kindDict: string = "Dict";
 var kindTuple: string = "Tuple";
 var kindStruct: string = "Struct";
 var kindEnum: string = "Enum";
-var kindFunction: string = "Function";
 var kindOption: string = "Option";
 var kindResult: string = "Result";
 var kindNullable: string = "Nullable";
@@ -624,7 +625,7 @@ func managedLayoutId(catalog: ManagedCatalog, ty: Type): int {
 }
 
 func managedTypeIsSupported(catalog: ManagedCatalog, ty: Type, allowNull: bool): bool {
-    if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid { return true; }
+    if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid || ty.kind == kindFunction { return true; }
     if ty.kind == kindNull { return allowNull; }
     if allowNull && ty.kind == kindNullable {
         var maybeInner = ty.inner;
@@ -971,6 +972,7 @@ func buildManagedLayouts(checked: CheckedProgram): Result<ManagedCatalog, string
 }
 
 func toIRType(ty: Type): IRType {
+    if ty.kind == kindFunction { return irI64(); }
     if ty.kind == kindInt { return irI64(); }
     if ty.kind == kindBool { return irBool(); }
     if ty.kind == kindFloat { return ir.irF64(); }
@@ -1055,6 +1057,7 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
         moduleId: moduleId,
         sourceName: symbol.sourceName,
         declarationIndex: declarationIndex,
+        lambdaNodeId: -1,
         declaration: declaration,
         symbol: symbol,
         parameterTypes: parameterTypes,
@@ -1064,6 +1067,46 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
     });
     }
     return Result.Err(lowerError(sourcePath, declaration.span.start, "checked function has no matching resolved symbol"));
+}
+
+func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, managed: bool, layouts: Vec<ManagedLayout>): Result<FunctionPlan, string> {
+    var lambda = LambdaExpr { params: [], body: [], paramTypeExprs: [], bodyExpr: null, span: exprSpan(info.expression) };
+    match info.expression { Expr::Lambda(value) => { lambda = value; }, _ => { return Result.Err(lowerError(info.sourcePath, exprSpan(info.expression).start, "lambda plan received a non-lambda expression")); } }
+    var name = "__rey_lambda_" + info.nodeId.toString();
+    var params: Vec<FuncParam> = [];
+    var parameterTypes: Vec<IRType> = [];
+    var parameterLayouts: Vec<int> = [];
+    var index = 0;
+    loop {
+        if index >= lambda.params.len() { break; }
+        var typeExpr = lambda.paramTypeExprs[index];
+        var placeholder: Expr = info.expression;
+        params.push(FuncParam { name: lambda.params[index], typeTag: "", typeExpr: typeExpr, default: placeholder, hasDefault: false, variadic: false });
+        var checkedType = info.ty.params[index];
+        if managed && !managedTypeIsSupported(checked, layouts, checkedType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda parameter has unsupported managed type " + checkedType.kind)); }
+        if !managed && !checkedTypeIsValue(checkedType) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda parameter has unsupported type " + checkedType.kind)); }
+        var parameterIRType = toIRType(checkedType);
+        var parameterLayout = 0;
+        if managed { parameterIRType = managedIRType(layouts, checkedType); parameterLayout = managedLayoutId(layouts, checkedType); }
+        parameterTypes.push(parameterIRType);
+        parameterLayouts.push(parameterLayout);
+        index = index + 1;
+    }
+    var body = lambda.body;
+    var maybeBodyExpr = lambda.bodyExpr;
+    if maybeBodyExpr != null {
+        var value: Expr = maybeBodyExpr;
+        body.push(Stmt::Return(ReturnStmt { value: value, span: lambda.span }));
+    }
+    var declaration = FuncDeclStmt { name: name, params: params, returnType: "", returnTypeExpr: null, isPub: false, body: body, span: lambda.span };
+    var resultType = functionTypeResult(info.ty);
+    if managed && !managedTypeIsSupported(checked, layouts, resultType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda result has unsupported managed type " + resultType.kind)); }
+    if !managed && !checkedTypeIsSupported(resultType) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda result has unsupported type " + resultType.kind)); }
+    var irResult = toIRType(resultType);
+    var returnLayout = 0;
+    if managed { irResult = managedIRType(layouts, resultType); returnLayout = managedLayoutId(layouts, resultType); }
+    var symbol = ResolvedSymbol { sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, llvmName: name, kind: kindFunction, intrinsicId: "", isPub: false, signature: info.ty, callShape: CallShape { requiredCount: params.len(), fixedCount: params.len(), variadicIndex: -1 }, declarationIndex: -1, receiverType: managedUnknownType(), receiverPassing: "None" };
+    return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
 }
 
 func exprKindCode(expression: Expr): int {
@@ -3374,6 +3417,16 @@ func lowerTypeOfExpr(lowerer: FunctionLowerer, expression: Expr): IRType? {
         }
         return toIRType(info.ty);
     }
+    match expression {
+        Expr::Identifier(identifier) => {
+            var maybeLocal = findLocal(lowerer, identifier.name);
+            if maybeLocal != null {
+                var local: IRValue = maybeLocal;
+                return local.ty;
+            }
+        },
+        _ => {},
+    }
     if lowerer.managed {
         var contextualAggregateLiteral = false;
         match expression {
@@ -4149,6 +4202,34 @@ func lowerPackedSegmentsFallback(lowerer: FunctionLowerer, expression: Expr, cal
     return managedCallHook(lowerer, litManagedWritePackedSegments, irBool(), [path.id, header.id, body.id, bodyLayout.id, dataLayout.id], source);
 }
 
+func lowerIndirectCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr, signature: Type): LowerValue {
+    var callee = lowerExpr(lowerer, callExpr.callee);
+    if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+    if callee.id < 0 || callee.ty.kind != IRTypeKind::I64 { return failExpression(lowerer, callExpr.callee, "callable target did not lower to a function pointer"); }
+    var arguments: Vec<int> = [];
+    var parameterTypes: Vec<IRType> = [];
+    var index = 0;
+    while index < signature.params.len() && index < callExpr.args.len() {
+        var argument = lowerExprExpected(lowerer, callExpr.args[index], signature.params[index]);
+        if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+        var expected = toIRType(signature.params[index]);
+        if lowerer.managed { expected = managedIRType(lowerer.managedLayouts, signature.params[index]); }
+        if argument.id < 0 || argument.ty.kind != expected.kind { return failExpression(lowerer, callExpr.args[index], "indirect call argument type differs from the checked signature"); }
+        arguments.push(argument.id);
+        parameterTypes.push(expected);
+        index = index + 1;
+    }
+    if index != signature.params.len() || index != callExpr.args.len() { return failExpression(lowerer, expression, "indirect call arity differs from the checked signature"); }
+    var resultType = functionTypeResult(signature);
+    var returnIRType = toIRType(resultType);
+    if lowerer.managed { returnIRType = managedIRType(lowerer.managedLayouts, resultType); }
+    var resultId = -1;
+    if returnIRType.kind != IRTypeKind::Void { resultId = allocateValue(lowerer, returnIRType).id; }
+    var source = spanRef(lowerer.sourcePath, exprSpan(expression));
+    appendInstruction(lowerer, ir.callIndirect(resultId, functionSignature(parameterTypes, returnIRType), callee.id, arguments, source));
+    return LowerValue { id: resultId, ty: returnIRType };
+}
+
 func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): LowerValue {
     var maybeInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
     if maybeInfo != null {
@@ -4178,6 +4259,9 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
     }
     if !lowerer.managed && symbol.kind == litBuiltin && (symbol.intrinsicId == litInt || symbol.intrinsicId == litFloat || symbol.intrinsicId == litToInt || symbol.intrinsicId == "toFloat") {
         return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, symbol.intrinsicId);
+    }
+    if symbol.kind == "Local" && symbol.signature.kind == kindFunction {
+        return lowerIndirectCall(lowerer, expression, callExpr, symbol.signature);
     }
     if symbol.kind != kindFunction || symbol.receiverPassing != litNone || symbol.intrinsicId != emptyString {
         return failExpression(lowerer, expression, "only calls to top-level source functions are supported");
@@ -4498,6 +4582,26 @@ func lowerUnary(lowerer: FunctionLowerer, expression: Expr, unary: UnaryExpr, re
     return failExpression(lowerer, expression, "unary operator '" + unary.op + "' is unsupported by scalar IR lowering");
 }
 
+func findLambdaPlan(plans: Vec<FunctionPlan>, sourcePath: string, moduleId: string, nodeId: int): int {
+    var index = 0;
+    loop { if index >= plans.len() { break; } if plans[index].lambdaNodeId == nodeId && plans[index].sourcePath == sourcePath && plans[index].moduleId == moduleId { return index; } index = index + 1; }
+    return -1;
+}
+
+func findNamedFunctionPlan(plans: Vec<FunctionPlan>, name: string, moduleId: string): int {
+    var fallback = -1;
+    var index = 0;
+    loop {
+        if index >= plans.len() { break; }
+        if plans[index].lambdaNodeId < 0 && plans[index].sourceName == name {
+            if fallback < 0 { fallback = index; }
+            if plans[index].moduleId == moduleId { return index; }
+        }
+        index = index + 1;
+    }
+    return fallback;
+}
+
 func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
     if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
     var maybeIRType = lowerTypeOfExpr(lowerer, expression);
@@ -4548,6 +4652,16 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
                 var loaded = emitGlobalLoad(lowerer, lowerer.globalSlots[globalIndex], spanRef(lowerer.sourcePath, exprSpan(expression)));
                 if loaded.id < 0 || loaded.ty.kind != resultType.kind { return failExpression(lowerer, expression, "global value does not match its checked type"); }
                 return loaded;
+            }
+            var maybeFunctionInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
+            if maybeFunctionInfo != null && requiredCheckedExprInfo(maybeFunctionInfo, lowerer.checked.expressions[0]).ty.kind == kindFunction {
+                var functionIndex = findNamedFunctionPlan(lowerer.plans, identifier.name, lowerer.moduleId);
+                if functionIndex >= 0 {
+                    var functionValue = allocateValue(lowerer, irI64());
+                    var targetPlan = lowerer.plans[functionIndex];
+                    appendInstruction(lowerer, ir.functionRef(functionValue.id, targetPlan.id, functionSignature(targetPlan.parameterTypes, targetPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
+                    return LowerValue { id: functionValue.id, ty: functionValue.ty };
+                }
             }
             return failExpression(lowerer, expression, "identifier '" + identifier.name + "' is not a local scalar binding");
         },
@@ -4688,8 +4802,29 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
             return failExpression(lowerer, expression, "binary operator '" + binary.op + "' is unsupported by scalar IR lowering");
         },
         Expr::Unary(unary) => { return lowerUnary(lowerer, expression, unary, resultType); },
+        Expr::Lambda(_) => {
+            var maybeLambdaInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
+            if maybeLambdaInfo == null { return failExpression(lowerer, expression, "lambda has no checked callable type"); }
+            var lambdaInfo = requiredCheckedExprInfo(maybeLambdaInfo, lowerer.checked.expressions[0]);
+            var lambdaIndex = findLambdaPlan(lowerer.plans, lowerer.sourcePath, lowerer.moduleId, lambdaInfo.nodeId);
+            if lambdaIndex < 0 { return failExpression(lowerer, expression, "capture-free lambda has no lifted function plan"); }
+            var functionValue = allocateValue(lowerer, irI64());
+            var lambdaPlan = lowerer.plans[lambdaIndex];
+            appendInstruction(lowerer, ir.functionRef(functionValue.id, lambdaPlan.id, functionSignature(lambdaPlan.parameterTypes, lambdaPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
+            return LowerValue { id: functionValue.id, ty: functionValue.ty };
+        },
         Expr::Call(callExpr) => { return lowerCall(lowerer, expression, callExpr); },
         Expr::FieldAccess(access) => {
+            var maybeCallable = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
+            if maybeCallable != null && requiredCheckedExprInfo(maybeCallable, lowerer.checked.expressions[0]).ty.kind == kindFunction {
+                var targetIndex = findNamedFunctionPlan(lowerer.plans, access.name, lowerer.moduleId);
+                if targetIndex >= 0 {
+                    var functionValue = allocateValue(lowerer, irI64());
+                    var targetPlan = lowerer.plans[targetIndex];
+                    appendInstruction(lowerer, ir.functionRef(functionValue.id, targetPlan.id, functionSignature(targetPlan.parameterTypes, targetPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
+                    return LowerValue { id: functionValue.id, ty: functionValue.ty };
+                }
+            }
             if lowerer.managed {
                 var maybeFieldInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
                 if maybeFieldInfo != null {
@@ -5464,7 +5599,7 @@ func planGlobalSlot(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<i
     var binding = requiredCheckedBindingInfo(maybeBinding, checked.bindings[0]);
     var supported = binding.ty.kind == kindInt || binding.ty.kind == kindBool || binding.ty.kind == kindChar;
     if !supported && managed {
-        supported = binding.ty.kind != kindFloat && binding.ty.kind != kindVoid && binding.ty.kind != kindFunction && binding.ty.kind != kindUnknown && binding.ty.kind != kindAny;
+        supported = binding.ty.kind != kindFloat && binding.ty.kind != kindVoid && binding.ty.kind != kindUnknown && binding.ty.kind != kindAny;
     }
     if !supported { return Result.Err(lowerError(sourcePath, span.start, "top-level value '" + name + "' has unsupported type " + binding.ty.kind)); }
     var layoutId = 0;
@@ -5684,6 +5819,19 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
             statementIndex = statementIndex + 1;
         }
         unitIndex = unitIndex + 1;
+    }
+    var expressionIndex = 0;
+    loop {
+        if expressionIndex >= checked.expressions.len() { break; }
+        var info = checked.expressions[expressionIndex];
+        var isLambda = false;
+        match info.expression { Expr::Lambda(_) => { isLambda = true; }, _ => {} }
+        if isLambda {
+            var plannedLambda = preflightLambda(checked, info, plans.len(), managed, catalog.layouts);
+            if plannedLambda.isErr() { return Result.Err(plannedLambda.unwrapErr()); }
+            plans.push(plannedLambda.unwrap());
+        }
+        expressionIndex = expressionIndex + 1;
     }
     if plans.len() == 0 {
         var family = "scalar";

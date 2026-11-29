@@ -1,4 +1,4 @@
-import ir::{BasicBlock, CompareI64Predicate, EffectSummary, Escape, Fact, FunctionKey, FunctionSignature, IRFunction, IRProgram, IRType, IRTypeKind, IRValue, Instruction, InstructionKind, SourceRef, Terminator, TerminatorKind, constI64, functionKey, functionSignature, irI64, irRawAddress, irVoid, rawMap, rawNull, rawOffset, rawStoreI64, rawUnmap, returnVoid, sourceRef};
+import ir::{BasicBlock, CompareI64Predicate, EffectSummary, Escape, Fact, FunctionKey, FunctionSignature, IRFunction, IRProgram, IRType, IRTypeKind, IRValue, Instruction, InstructionKind, SourceRef, Terminator, TerminatorKind, callIndirect, constI64, functionKey, functionSignature, irI64, irRawAddress, irVoid, rawMap, rawNull, rawOffset, rawStoreI64, rawUnmap, returnVoid, sourceRef};
 import ir::managed::{ManagedFunction, ManagedHook, ManagedLayout, ManagedProgram, ManagedVariableLayout};
 import ir::managed::lifetime::{managedBlockInCycle, verifyManagedRegionPlan};
 import ir::managed::placement::{ManagedPlacement, ManagedStorage, resolvedContainerEffect};
@@ -140,7 +140,7 @@ func copyIRValues(values: Vec<IRValue>): Vec<IRValue> {
 }
 
 func copyInstruction(value: Instruction): Instruction {
-    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyInts(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
+    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyInts(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, indirectSignature: value.indirectSignature, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
 }
 
 func copyTerminator(value: Terminator): Terminator {
@@ -658,7 +658,7 @@ func rawAddressValueIndex(program: IRProgram): HashMap<string, int> {
 
 func emitCall(instructions: Vec<Instruction>, next: Vec<int>, resultType: IRType, resultId: int, target: int, args: Vec<int>, source: SourceRef): bool {
     if resultType.kind != IRTypeKind::Void && resultId < 0 { return false; }
-    instructions.push(Instruction { kind: InstructionKind::Call, resultId: resultId, ty: resultType, operands: args, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, source: source });
+    instructions.push(Instruction { kind: InstructionKind::Call, resultId: resultId, ty: resultType, operands: args, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, indirectSignature: functionSignature([], irVoid()), source: source });
     if resultId >= next[0] { next.set(0, resultId + 1); }
     return true;
 }
@@ -748,6 +748,7 @@ func functionAllocatesContainer(module: ManagedProgram, function: IRFunction): b
         loop {
             if instructionAt >= function.blocks[blockAt].instructions.len() { break; }
             var instruction = function.blocks[blockAt].instructions[instructionAt];
+            if instruction.kind == InstructionKind::CallIndirect { return true; }
             if instruction.kind == InstructionKind::Call {
                 var hookAt = managedHookIndex(module.hooks, instruction.functionId);
                 if hookAt >= 0 && containerHookAllocates(module.hooks[hookAt].runtimeName) { return true; }
@@ -792,6 +793,7 @@ func resultStaysInBlock(module: ManagedProgram, block: BasicBlock, valueId: int)
         var operandAt = 0;
         loop {
             if operandAt >= instruction.operands.len() { break; }
+            if instruction.operands[operandAt] == valueId && instruction.kind == InstructionKind::CallIndirect { return false; }
             if instruction.operands[operandAt] == valueId && instruction.kind == InstructionKind::Call {
                 var hookAt = managedHookIndex(module.hooks, instruction.functionId);
                 var userCall = managedIndex(module.functions, instruction.functionId) >= 0;
@@ -819,6 +821,7 @@ func blockWantsIterationCohort(module: ManagedProgram, function: IRFunction, blo
     loop {
         if instructionAt >= block.instructions.len() { break; }
         var instruction = block.instructions[instructionAt];
+        if instruction.kind == InstructionKind::CallIndirect { saw = true; }
         if instruction.kind == InstructionKind::Call {
             var hookAt = managedHookIndex(module.hooks, instruction.functionId);
             var userCall = managedIndex(module.functions, instruction.functionId) >= 0;
@@ -972,7 +975,7 @@ func lowerUserFunction(env: LowerEnv, managed: ManagedFunction): Result<IRFuncti
             var managedHook = -1;
             if instruction.kind == InstructionKind::Call && hookIndices.has(instruction.functionId.toString()) { managedHook = hookIndices.get(instruction.functionId.toString()); }
             var isManagedHook = managedHook >= 0;
-            var isUnknownCall = instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook;
+            var isUnknownCall = instruction.kind == InstructionKind::CallIndirect || (instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook);
             if isUnknownCall {
                 if instruction.ty.kind == IRTypeKind::RawAddress { return Result.Err("managed regions: unclassified runtime helper returns a canonical reference"); }
                 var operandAt = 0;
@@ -1075,6 +1078,22 @@ func lowerUserFunction(env: LowerEnv, managed: ManagedFunction): Result<IRFuncti
                 if destination < 0 { return Result.Err("managed regions: call destination is unavailable"); }
                 args.push(destination);
                 if !emitCall(instructions, next, instruction.ty, instruction.resultId, instruction.functionId, args, instruction.source) { return Result.Err("managed regions: failed to emit user call"); }
+            } else if instruction.kind == InstructionKind::FunctionRef {
+                var refTypes = copyTypes(instruction.indirectSignature.parameterTypes);
+                refTypes.push(irRawAddress());
+                refTypes.push(irRawAddress());
+                instruction.indirectSignature = functionSignature(refTypes, instruction.indirectSignature.returnType);
+                instructions.push(instruction);
+            } else if instruction.kind == InstructionKind::CallIndirect {
+                var callTypes = copyTypes(instruction.indirectSignature.parameterTypes);
+                callTypes.push(irRawAddress());
+                callTypes.push(irRawAddress());
+                var callArgs: Vec<int> = [];
+                var callArgAt = 1;
+                loop { if callArgAt >= instruction.operands.len() { break; } callArgs.push(instruction.operands[callArgAt]); callArgAt += 1; }
+                callArgs.push(contextId);
+                callArgs.push(nullId);
+                instructions.push(callIndirect(instruction.resultId, functionSignature(callTypes, instruction.indirectSignature.returnType), instruction.operands[0], callArgs, instruction.source));
             } else if isManagedHook {
                 var bindingIndex = hookBindingIndex(bindings.hooks, module.hooks[managedHook].functionId);
                 if bindingIndex < 0 { return Result.Err("managed regions: managed hook runtime binding disappeared after validation"); }

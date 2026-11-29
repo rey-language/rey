@@ -348,7 +348,8 @@ pub func localAmbientSafeFunctions(module: ManagedProgram): HashMap<string, bool
                 loop {
                     if instructionAt >= function.blocks[blockAt].instructions.len() { break; }
                     var instruction = function.blocks[blockAt].instructions[instructionAt];
-                    if instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId {
+                    if instruction.kind == InstructionKind::CallIndirect { bad = true; }
+                    else if instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId {
                         var callee = instruction.functionId.toString();
                         if managed.has(callee) {
                             var incoming = callers[managed.get(callee)];
@@ -425,7 +426,7 @@ pub func localRegionPlacementRejection(module: ManagedProgram, function: IRFunct
             if instructionAt >= current.instructions.len() { break; }
             var instruction = current.instructions[instructionAt];
             // Any other call can allocate into the ambient current region.
-            if instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId && !ambientSafe.has(instruction.functionId.toString()) { return "call may use the current region"; }
+            if instruction.kind == InstructionKind::CallIndirect || instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId && !ambientSafe.has(instruction.functionId.toString()) { return "call may use the current region"; }
             var operandAt = 0;
             loop {
                 if operandAt >= instruction.operands.len() { break; }
@@ -644,7 +645,7 @@ func stackEscape(function: IRFunction, carriers: Vec<int>, storeFunctionId: int)
                 if hasInt(carriers, instruction.operands[operandAt]) {
                     if instruction.kind == InstructionKind::RawStoreAddress { return "stack allocation escapes through raw store"; }
                     if instruction.kind == InstructionKind::Call && instruction.functionId == storeFunctionId { return "stack allocation escapes through store"; }
-                    if instruction.kind == InstructionKind::Call { return "stack allocation escapes through call"; }
+                    if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect { return "stack allocation escapes through call"; }
                 }
                 operandAt = operandAt + 1;
             }
@@ -871,7 +872,7 @@ func destinationOutsideReturn(module: ManagedProgram, function: IRFunction, carr
                     if instruction.kind == InstructionKind::RawEqual { allowed = true; }
                     if instruction.kind == InstructionKind::RawStoreAddress {
                         allowed = false;
-                    } else if instruction.kind != InstructionKind::Call {
+                    } else if instruction.kind != InstructionKind::Call && instruction.kind != InstructionKind::CallIndirect {
                         // Raw offset/load/store on the object does not publish the
                         // reference; RawStoreAddress is rejected by rawStoreBypass.
                         allowed = true;
@@ -964,6 +965,9 @@ func regionUseSurvivalAnalysis(module: ManagedProgram, placement: ManagedPlaceme
                 if hasInt(carriers, instruction.operands[operandAt]) {
                     if instruction.kind == InstructionKind::RawStoreAddress {
                         return RegionSurvivalAnalysis { rejection: lifetimeUseError("direct raw store bypasses the reference store hook", function.id, block.id, instructionAt, instruction.source), unprovenReturn: false };
+                    }
+                    if instruction.kind == InstructionKind::CallIndirect {
+                        return RegionSurvivalAnalysis { rejection: lifetimeError("region allocation escapes through an unknown indirect call", allocation.functionId, allocation.resultId, block.id, instruction.source), unprovenReturn: false };
                     }
                     if instruction.kind == InstructionKind::Call {
                         var userCall = managedIndex(module.functions, instruction.functionId) >= 0;

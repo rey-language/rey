@@ -1,0 +1,34 @@
+import ir;
+import ir::analysis::{inferEffects};
+import ir::managed::reachability::{pruneUnreachableImageFunctions};
+import ir::verify::{verifyProgram};
+
+func main(): void {
+    var source = ir.sourceRef("callables", 0, 0);
+    var signature = ir.functionSignature([ir.irI64()], ir.irI64());
+    var targetBlock = ir.basicBlock(0, [], [], ir.returnValue(0, source));
+    var target = ir.irFunction(1, ir.functionKey("test", "", "target"), signature, [ir.irValue(0, ir.irI64())], [targetBlock], ir.noEffects());
+    var reference = ir.functionRef(1, 1, signature, source);
+    var referenceEntry = ir.irFunction(0, ir.functionKey("test", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [reference], ir.returnVoid(source))], ir.noEffects());
+    var retained = pruneUnreachableImageFunctions(ir.irProgram(0, [referenceEntry, target]));
+    assert(retained.isOk() && retained.unwrap().functions.len() == 2, "function reachable only by value remains emitted");
+
+    var instructions = [ir.constI64(0, 7, source), reference, ir.callIndirect(2, signature, 1, [0], source)];
+    var entry = ir.irFunction(0, ir.functionKey("test", "", "invoke"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], instructions, ir.returnVoid(source))], ir.noEffects());
+    var inferred = inferEffects(ir.irProgram(0, [entry, target]));
+    assert(inferred.functions[0].effects.readsMemory == ir.factUnknown(), "unknown indirect reads stay conservative");
+    assert(inferred.functions[0].effects.writesMemory == ir.factUnknown(), "unknown indirect writes stay conservative");
+    assert(inferred.functions[0].effects.allocates == ir.factUnknown(), "unknown indirect allocation stays conservative");
+    assert(inferred.functions[0].effects.mayBlock == ir.factUnknown(), "unknown indirect blocking stays conservative");
+    assert(inferred.functions[0].effects.synchronizes == ir.factUnknown(), "unknown indirect synchronization stays conservative");
+    assert(inferred.functions[0].effects.unresolvedCallees == ir.factUnknown(), "unknown indirect callees stay conservative");
+
+    var wrongSignature = ir.functionSignature([ir.irBool()], ir.irI64());
+    var wrongReference = ir.functionRef(1, 1, wrongSignature, source);
+    var invalidSignature = ir.irProgram(0, [ir.irFunction(0, ir.functionKey("test", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [wrongReference], ir.returnVoid(source))], ir.noEffects()), target]);
+    assert(!verifyProgram(invalidSignature).ok, "function.ref rejects a mismatched target signature");
+
+    var missingReference = ir.functionRef(1, 404, signature, source);
+    var missingTarget = ir.irProgram(0, [ir.irFunction(0, ir.functionKey("test", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [missingReference], ir.returnVoid(source))], ir.noEffects())]);
+    assert(!verifyProgram(missingTarget).ok, "function.ref rejects a missing target");
+}

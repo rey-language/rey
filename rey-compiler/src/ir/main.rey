@@ -26,6 +26,8 @@ pub enum InstructionKind {
     AddCheckedI64,
     CompareI64,
     Call,
+    FunctionRef,
+    CallIndirect,
     SubCheckedI64,
     MulCheckedI64,
     DivCheckedI64,
@@ -126,6 +128,7 @@ pub struct Instruction {
     pub immediate: int,
     pub comparison: CompareI64Predicate,
     pub functionId: int,
+    pub indirectSignature: FunctionSignature,
     pub source: SourceRef,
 }
 
@@ -278,7 +281,7 @@ pub func noEffects(): EffectSummary {
 
 func emptyInstruction(kind: InstructionKind, resultId: int, ty: IRType, source: SourceRef): Instruction {
     var operands: Vec<int> = [];
-    return Instruction { kind: kind, resultId: resultId, ty: ty, operands: operands, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: -1, source: source };
+    return Instruction { kind: kind, resultId: resultId, ty: ty, operands: operands, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: -1, indirectSignature: functionSignature([], irVoid()), source: source };
 }
 
 pub func constI64(resultId: int, value: int, source: SourceRef): Instruction {
@@ -406,6 +409,22 @@ pub func call(resultId: int, returnType: IRType, targetFunctionId: int, argument
     var instruction = emptyInstruction(InstructionKind::Call, resultId, returnType, source);
     instruction.operands = arguments;
     instruction.functionId = targetFunctionId;
+    return instruction;
+}
+
+pub func functionRef(resultId: int, targetFunctionId: int, signature: FunctionSignature, source: SourceRef): Instruction {
+    var instruction = emptyInstruction(InstructionKind::FunctionRef, resultId, irI64(), source);
+    instruction.functionId = targetFunctionId;
+    instruction.indirectSignature = signature;
+    return instruction;
+}
+
+pub func callIndirect(resultId: int, signature: FunctionSignature, calleeId: int, arguments: Vec<int>, source: SourceRef): Instruction {
+    var instruction = emptyInstruction(InstructionKind::CallIndirect, resultId, signature.returnType, source);
+    instruction.operands.push(calleeId);
+    var index = 0;
+    loop { if index >= arguments.len() { break; } instruction.operands.push(arguments[index]); index = index + 1; }
+    instruction.indirectSignature = signature;
     return instruction;
 }
 
@@ -650,6 +669,8 @@ func instructionText(instruction: Instruction): string {
     }
     var rawName = rawInstructionName(instruction.kind);
     if rawName != "" { return prefix + rawName + "(" + args + ") " + sourceText(instruction.source); }
+    if instruction.kind == InstructionKind::FunctionRef { return prefix + "function.ref %f" + instruction.functionId.toString() + " " + sourceText(instruction.source); }
+    if instruction.kind == InstructionKind::CallIndirect { return prefix + "call.indirect " + args + " " + sourceText(instruction.source); }
     return prefix + "call %f" + instruction.functionId.toString() + "(" + args + ") " + sourceText(instruction.source);
 }
 

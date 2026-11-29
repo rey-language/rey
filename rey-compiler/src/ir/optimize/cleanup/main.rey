@@ -60,7 +60,7 @@ func memoryKind(kind: InstructionKind): int {
     if kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawStoreI64 { return 1; }
     if kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte { return 2; }
     if kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawStoreAddress { return 3; }
-    if kind == InstructionKind::Call || kind == InstructionKind::RawMap || kind == InstructionKind::RawUnmap || kind == InstructionKind::RawFail || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall { return 4; }
+    if kind == InstructionKind::Call || kind == InstructionKind::CallIndirect || kind == InstructionKind::RawMap || kind == InstructionKind::RawUnmap || kind == InstructionKind::RawFail || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall { return 4; }
     return 0;
 }
 

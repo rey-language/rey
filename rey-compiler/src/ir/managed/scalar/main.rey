@@ -16,7 +16,7 @@ func copyIds(values: Vec<int>): Vec<int> {
 }
 
 func copyInstruction(value: Instruction): Instruction {
-    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyIds(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
+    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyIds(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, indirectSignature: value.indirectSignature, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
 }
 
 func replaceOperand(values: Vec<int>, from: int, to: int): Vec<int> {
@@ -51,7 +51,7 @@ func rewriteUses(function: IRFunction, from: int, to: int): IRFunction {
         loop {
             if instructionAt >= block.instructions.len() { break; }
             var instruction = block.instructions[instructionAt];
-            instructions.push(Instruction { kind: instruction.kind, resultId: instruction.resultId, ty: IRType { kind: instruction.ty.kind }, operands: replaceOperand(instruction.operands, from, to), immediate: instruction.immediate, comparison: instruction.comparison, functionId: instruction.functionId, source: SourceRef { unitId: instruction.source.unitId, start: instruction.source.start, end: instruction.source.end } });
+            instructions.push(Instruction { kind: instruction.kind, resultId: instruction.resultId, ty: IRType { kind: instruction.ty.kind }, operands: replaceOperand(instruction.operands, from, to), immediate: instruction.immediate, comparison: instruction.comparison, functionId: instruction.functionId, indirectSignature: instruction.indirectSignature, source: SourceRef { unitId: instruction.source.unitId, start: instruction.source.start, end: instruction.source.end } });
             instructionAt = instructionAt + 1;
         }
         blocks.push(basicBlock(block.id, block.params, instructions, replaceTerminator(block.terminator, from, to)));

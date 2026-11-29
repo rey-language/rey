@@ -142,7 +142,7 @@ func copyIRValues(values: Vec<IRValue>): Vec<IRValue> {
 }
 
 func copyInstruction(value: Instruction): Instruction {
-    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyInts(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
+    return Instruction { kind: value.kind, resultId: value.resultId, ty: IRType { kind: value.ty.kind }, operands: copyInts(value.operands), immediate: value.immediate, comparison: value.comparison, functionId: value.functionId, indirectSignature: value.indirectSignature, source: SourceRef { unitId: value.source.unitId, start: value.source.start, end: value.source.end } };
 }
 
 func copyTerminator(value: Terminator): Terminator {
@@ -581,13 +581,13 @@ func generatedSource(): SourceRef { return sourceRef("managed-roots", 0, 0); }
 
 func emitCall(instructions: Vec<Instruction>, next: Vec<int>, resultType: IRType, resultId: int, target: int, args: Vec<int>, source: SourceRef): bool {
     if resultType.kind != IRTypeKind::Void && resultId < 0 { return false; }
-    instructions.push(Instruction { kind: InstructionKind::Call, resultId: resultId, ty: resultType, operands: args, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, source: source });
+    instructions.push(Instruction { kind: InstructionKind::Call, resultId: resultId, ty: resultType, operands: args, immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, indirectSignature: functionSignature([], irVoid()), source: source });
     if resultId >= next[0] { next.set(0, resultId + 1); }
     return true;
 }
 
 func rootSetCall(instructions: Vec<Instruction>, contextId: int, indexId: int, objectId: int, target: int, source: SourceRef): void {
-    instructions.push(Instruction { kind: InstructionKind::Call, resultId: -1, ty: irVoid(), operands: [contextId, indexId, objectId], immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, source: source });
+    instructions.push(Instruction { kind: InstructionKind::Call, resultId: -1, ty: irVoid(), operands: [contextId, indexId, objectId], immediate: 0, comparison: CompareI64Predicate::Eq, functionId: target, indirectSignature: functionSignature([], irVoid()), source: source });
 }
 
 func insertPublication(instructions: Vec<Instruction>, slots: Vec<RootSlot>, rootIndices: Vec<int>, liveBefore: Vec<int>, contextId: int, nullId: int, rootSetId: int, source: SourceRef): void {
@@ -867,7 +867,7 @@ func lowerUserFunction(module: ManagedProgram, placement: ManagedPlacement, bind
             if instruction.kind == InstructionKind::Call { managedHook = managedHookIndex(module.hooks, instruction.functionId); }
             var isManagedHook = managedHook >= 0;
             var isCollectingHook = isManagedHook && module.hooks[managedHook].mayCollect;
-            var isUnknownCall = instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook;
+            var isUnknownCall = instruction.kind == InstructionKind::CallIndirect || (instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook);
             if isUnknownCall {
                 if instruction.ty.kind == IRTypeKind::RawAddress { return Result.Err("managed roots: unclassified runtime helper returns a canonical reference"); }
                 var operandIndex = 0;

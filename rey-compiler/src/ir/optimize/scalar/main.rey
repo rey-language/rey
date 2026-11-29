@@ -156,7 +156,7 @@ func copyValues(source: Vec<IRValue>): Vec<IRValue> {
 }
 
 func copyInstruction(instructionValue: Instruction): Instruction {
-    return Instruction { kind: instructionValue.kind, resultId: instructionValue.resultId, ty: copyType(instructionValue.ty), operands: copyIds(instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, source: copySource(instructionValue.source) };
+    return Instruction { kind: instructionValue.kind, resultId: instructionValue.resultId, ty: copyType(instructionValue.ty), operands: copyIds(instructionValue.operands), immediate: instructionValue.immediate, comparison: instructionValue.comparison, functionId: instructionValue.functionId, indirectSignature: instructionValue.indirectSignature, source: copySource(instructionValue.source) };
 }
 
 func copyTerminator(term: Terminator): Terminator {

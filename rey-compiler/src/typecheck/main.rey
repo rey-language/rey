@@ -1746,6 +1746,9 @@ func lookupIdentifier(ctx: TypecheckContext, env: TypeEnv, name: string, span: i
     }
     var found = lookupEnv(env, name);
     if found.found {
+        if found.crossedLambda && !ctx.globals.symbols.has(name) {
+            addError(ctx, "capture-free lambda cannot capture local value '" + name + "'", span);
+        }
         if found.crossedLambda && typeContainsRawAddress(found.symbol.ty) {
             addError(ctx, "raw addresses cannot be captured by closures", span);
         }
