@@ -190,6 +190,8 @@ class UncappedRegionGate:
         cgroup_path = self.logs / (slug + ".cgroup") if build else None
         status_path = self.logs / (slug + ".build-status") if build else None
         if build:
+            banned = self.module.FORBIDDEN_FLAGS.intersection(command)
+            self.module.require(not banned, "release-disqualifying compiler flags in command: " + ", ".join(sorted(banned)))
             timeout = max(timeout, BUILD_TIMEOUT_SECONDS)
             wrapped_command = [
                 "strace", "-f", "-e", "trace=execve,execveat", "-o", str(trace_path), "--",

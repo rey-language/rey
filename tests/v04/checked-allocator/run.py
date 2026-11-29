@@ -102,6 +102,10 @@ class Runner:
         self.require_lock()
         require(self.workspace.is_dir(), "BASE workspace directory is missing")
         require(self.seed.is_file() and os.access(self.seed, os.X_OK), "SEED must be executable")
+        seed_hash = sha256(self.seed)
+        expected_seed_hash = os.environ.get(
+            "REY_EXPECTED_SEED_SHA256", "64c8bbe4e559a2355b79bfa0d357bd6e81d6dee92bbac73fe520165004883ee6")
+        require(seed_hash == expected_seed_hash, "SEED does not match REY_EXPECTED_SEED_SHA256")
         require((self.source / "runtime-rey/regions/main.rey").is_file(),
                 "SRC is missing the current region runtime")
         require(not self.out.exists() or not any(self.out.iterdir()),
@@ -115,7 +119,7 @@ class Runner:
             "schema": "rey-v04-checked-allocator-v1",
             "workspace": str(self.workspace),
             "seed": str(self.seed),
-            "seed_sha256": sha256(self.seed),
+            "seed_sha256": seed_hash,
             "source": str(self.source),
             "source_revision": self.git_revision(),
             "acceptance_output_root": str(self.acceptance_output_root),
