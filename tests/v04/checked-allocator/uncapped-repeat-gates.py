@@ -77,7 +77,7 @@ def check_exec_trace(path, producer, label):
 
 
 class UncappedRegionGate:
-    def __init__(self, module, engine, source, out):
+    def __init__(self, module, engine, source, out, trusted_driver):
         self.module = module
         self.engine = Path(engine).resolve(strict=True)
         self.source = Path(source).resolve(strict=True)
@@ -103,7 +103,7 @@ class UncappedRegionGate:
         self.ir_driver = None
         self.runtime_evaluator_driver = None
         self.fixture_paths = None
-        self.trusted_driver = None
+        self.trusted_driver = trusted_driver
 
     def __getattr__(self, name):
         member = getattr(self.module.RegionGate, name, None)
@@ -115,11 +115,6 @@ class UncappedRegionGate:
         self.module.require(platform.system() == "Linux" and platform.machine().lower() in ("x86_64", "amd64"),
                             "R01 requires native Linux x64")
         check_lock()
-        driver_path = os.environ.get("REY_CHECKED_ALLOCATOR_DRIVER", "")
-        self.module.require(bool(driver_path), "R03 trusted runtime compiler driver was not provided")
-        self.trusted_driver = Path(driver_path).resolve(strict=True)
-        self.module.require(os.access(self.trusted_driver, os.X_OK),
-                            "R03 trusted runtime compiler driver is not executable")
         self.module.require(self.engine.is_file() and os.access(self.engine, os.X_OK),
                             "engine must be an executable native seed")
         self.module.require(self.source.is_dir() and (self.source / "rey-compiler/src").is_dir(),
@@ -154,15 +149,16 @@ class UncappedRegionGate:
         self.results["harness_hashes"] = {
             str(path.relative_to(self.source)): self.module.digest_file(path) for path in harness_files
         }
-        self.results["trusted_runtime_driver"] = {
-            "path": str(self.trusted_driver), "sha256": self.module.digest_file(self.trusted_driver),
-        }
+        if self.trusted_driver is not None:
+            self.results["trusted_runtime_driver"] = {
+                "path": str(self.trusted_driver), "sha256": self.module.digest_file(self.trusted_driver),
+            }
         self.results["manifests"] = self.module.RegionGate.validate_manifests(self)
         self.save()
 
     def build_executable(self, label, source_file, output, *, runtime_root=None,
                          heavy=True, timeout=600):
-        if label.startswith("build-static-"):
+        if self.trusted_driver is not None and label.startswith("build-static-"):
             compiler_source = Path(source_file).resolve().parent
             runtime = Path(runtime_root or self.runtime).resolve()
             command = [str(self.trusted_driver), str(source_file), str(runtime),
@@ -296,15 +292,15 @@ class UncappedRegionGate:
         print("PASS region gate")
 
 
-def run_r01(seed, source, out):
+def run_r01(seed, source, out, trusted_driver=None):
     path = source / "tests/v04/linux-x64-region/run.py"
     module = load_module("r03_r01", path)
-    gate = UncappedRegionGate(module, seed, source, out)
+    gate = UncappedRegionGate(module, seed, source, out, trusted_driver)
     gate.run()
     return gate.results
 
 
-def run_r02(seed, source, out):
+def run_r02(seed, source, out, trusted_driver=None):
     path = source / "tests/v04/linux-x64-teardown/run.py"
     module = load_module("r03_r02", path)
 
@@ -350,26 +346,6 @@ def run_r02(seed, source, out):
             }
             self.save()
             self.build_fixture()
-
-        def build_fixture(self):
-            driver_path = os.environ.get("REY_CHECKED_ALLOCATOR_DRIVER", "")
-            module.require(bool(driver_path),
-                           "R03 trusted runtime compiler driver was not provided")
-            driver = Path(driver_path).resolve(strict=True)
-            module.require(driver.is_file() and os.access(driver, os.X_OK),
-                           "R03 trusted runtime compiler driver is not executable")
-            self.binary.parent.mkdir(parents=True, exist_ok=True)
-            command = [str(driver), str(self.fixture_source), str(self.runtime), str(self.binary)]
-            self.invoke("build-current-source-teardown-fixture", command, 600, build=True)
-            module.require(self.binary.is_file(), "trusted runtime driver emitted no fixture image")
-            module.require(os.access(self.binary, os.X_OK),
-                           "compiler did not publish an executable fixture")
-            self.results["fixture_sha256"] = module.sha256(self.binary)
-            self.results["trusted_runtime_driver"] = {
-                "path": str(driver), "sha256": module.sha256(driver),
-            }
-            self.fixture_image = self.binary
-            self.save()
 
         def invoke(self, label, argv, timeout, *, build=False, expected_status=0):
             self.counter += 1
@@ -439,6 +415,7 @@ def run_r02(seed, source, out):
             return stdout_bytes, stderr_bytes, round(time.monotonic() - started, 6), slug
 
     runner = UncappedTeardown(seed, source, out)
+    runner.trusted_driver = trusted_driver
     runner.run()
     return runner.results
 
@@ -456,18 +433,28 @@ def main():
     parser.add_argument("seed")
     parser.add_argument("source")
     parser.add_argument("out")
+    parser.add_argument("--suite", choices=("r01", "r02"))
     args = parser.parse_args()
     check_lock()
     seed = Path(args.seed).resolve(strict=True)
     source = Path(args.source).resolve(strict=True)
     out = Path(args.out).resolve()
+    if args.suite:
+        if args.suite == "r01":
+            run_r01(seed, source, out)
+        else:
+            run_r02(seed, source, out)
+        return
+    trusted_driver = Path(os.environ["REY_CHECKED_ALLOCATOR_DRIVER"]).resolve(strict=True)
+    if not trusted_driver.is_file() or not os.access(trusted_driver, os.X_OK):
+        raise RuntimeError("R03 trusted runtime driver is not executable")
     if out.exists() and any(out.iterdir()):
         raise SystemExit("repeat-gates output must be fresh and empty")
     out.mkdir(parents=True, exist_ok=True)
     r01_out = out / "r01"
     r02_out = out / "r02"
-    r01 = run_r01(seed, source, r01_out)
-    r02 = run_r02(seed, source, r02_out)
+    r01 = run_r01(seed, source, r01_out, trusted_driver)
+    r02 = run_r02(seed, source, r02_out, trusted_driver)
     summary = {
         "resource_policy": "uncapped; parallel buildbox; no shared lock; nice -n 19; timeout; peak RSS via /usr/bin/time -v",
         "r01": {"results": str(r01_out / "results.json"), "compiler_builds": r01["compiler_builds"]},

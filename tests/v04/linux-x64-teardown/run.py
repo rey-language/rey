@@ -105,6 +105,7 @@ class Runner:
         self.runtime = self.out / "runtime-rey"
         self.fixture_source = self.runtime / "teardown-fixture.rey"
         self.binary = self.out / "bin/teardown-fixture"
+        self.trusted_driver = None
         self.counter = 0
 
     def prepare(self):
@@ -316,8 +317,22 @@ class Runner:
 
     def build_fixture(self):
         self.binary.parent.mkdir(parents=True, exist_ok=True)
-        command = [str(self.base), "build", str(self.fixture_source), "-o", str(self.binary),
-                   "--target", "linux-x64", "--regions", "--managed", "--runtime-root", str(self.runtime)]
+        if self.trusted_driver is None:
+            stage = self.out / "compiler-src"
+            shutil.copytree(self.source / "rey-compiler/src", stage)
+            entry = stage / "main.rey"
+            shutil.copyfile(self.source / "tests/v04/checked-allocator/driver.rey", entry)
+            driver = self.binary.parent / "trusted-runtime-driver"
+            self.invoke("build-trusted-runtime-driver", [str(self.base), "build", str(entry),
+                        "-o", str(driver), "--target", "linux-x64", "--managed", "--regions",
+                        "--checked-packed-output"], 2400, build=True)
+            require(driver.is_file() and os.access(driver, os.X_OK),
+                    "compiler did not publish an executable trusted runtime driver")
+            self.trusted_driver = driver
+        self.results["trusted_runtime_driver"] = {
+            "path": str(self.trusted_driver), "sha256": sha256(self.trusted_driver),
+        }
+        command = [str(self.trusted_driver), str(self.fixture_source), str(self.runtime), str(self.binary)]
         self.invoke("build-current-source-teardown-fixture", command, 600, build=True)
         require(self.binary.is_file(), "fixture build succeeded without an image")
         require(os.access(self.binary, os.X_OK), "compiler did not publish an executable fixture")
