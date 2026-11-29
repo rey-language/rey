@@ -32,7 +32,11 @@ struct LoweredCore {
 
 struct ManagedCatalog {
     pub layouts: Vec<ManagedLayout>,
+    pub layoutIds: HashMap<string, int>,
+    pub nominalIndices: HashMap<string, int>,
     pub variableLayouts: Vec<ManagedVariableLayout>,
+    pub variableKeys: HashMap<string, bool>,
+    pub stringId: int,
     pub error: string,
 }
 
@@ -162,6 +166,11 @@ struct ExprFileRange {
     pub count: int,
 }
 
+struct CachedNominalKey {
+    pub moduleId: string,
+    pub key: string,
+}
+
 struct CachedTupleKey {
     pub parts: Vec<string>,
     pub cached: string,
@@ -189,7 +198,7 @@ struct FunctionLowerer {
     pub checked: CheckedProgram,
     pub bindingIndex: HashMap<string, Vec<int>>,
     pub managed: bool,
-    pub managedLayouts: Vec<ManagedLayout>,
+    pub catalog: ManagedCatalog,
     pub allocateFunctionId: int,
     pub storeReferenceFunctionId: int,
     pub collectFunctionId: int,
@@ -447,20 +456,17 @@ var litManagedVecContainsString: string = "managedVecContainsString";
 var litManagedVecSetI64: string = "managedVecSetI64";
 var litManagedVecSetReference: string = "managedVecSetReference";
 var litManagedVecTruncate: string = "managedVecTruncate";
-var structCache: HashMap<string, HashMap<string, string>> = HashMap.new();
-var enumCache: HashMap<string, HashMap<string, string>> = HashMap.new();
+var structCache: HashMap<string, HashMap<string, CachedNominalKey>> = HashMap.new();
+var enumCache: HashMap<string, HashMap<string, CachedNominalKey>> = HashMap.new();
 var arrayCache: HashMap<string, string> = HashMap.new();
 var dictCache: HashMap<string, string> = HashMap.new();
 var optionCache: HashMap<string, string> = HashMap.new();
 var resultCache: HashMap<string, HashMap<string, string>> = HashMap.new();
 var tupleCache: Vec<CachedTupleKey> = [];
 var unsupportedCache: HashMap<string, HashMap<string, string>> = HashMap.new();
-var layoutIds: HashMap<string, int> = HashMap.new();
-var backingIds: HashMap<string, int> = HashMap.new();
-var bucketIds: HashMap<string, int> = HashMap.new();
-var nodeIds: HashMap<string, int> = HashMap.new();
-var layoutCacheReady: bool = false;
-var cachedStringLayout: int = -2;
+var backingKeys: HashMap<string, string> = HashMap.new();
+var bucketKeys: HashMap<string, string> = HashMap.new();
+var nodeKeys: HashMap<string, string> = HashMap.new();
 var activeExprFlat: Vec<ExprSpanEntry> = [];
 var activeExprRanges: Vec<ExprFileRange> = [];
 var activeExprReady: bool = false;
@@ -493,45 +499,16 @@ pub func getLowerTargetOS(): string {
     return lowerTargetOS;
 }
 
-func beginLayoutCache() {
-    layoutIds = HashMap.new();
-    backingIds = HashMap.new();
-    bucketIds = HashMap.new();
-    nodeIds = HashMap.new();
-    layoutCacheReady = false;
-    cachedStringLayout = -2;
-}
-
-func finishLayoutCache() {
-    layoutCacheReady = true;
-}
-
-func rememberLayoutId(cache: HashMap<string, int>, key: string, id: int) {
-    if id > 0 || layoutCacheReady { cache.set(key, id); }
-}
-
-func cachedLayoutId(cache: HashMap<string, int>, key: string): int {
-    if cache.has(key) {
-        var cached = cache.get(key);
-        if cached > 0 || layoutCacheReady { return cached; }
+func cachedNominalKey(cache: HashMap<string, HashMap<string, CachedNominalKey>>, ty: Type, prefix: string): string {
+    if !cache.has(ty.sourcePath) { cache.set(ty.sourcePath, HashMap.new()); }
+    var byName = cache.get(ty.sourcePath);
+    if byName.has(ty.name) {
+        var cached = byName.get(ty.name);
+        if cached.moduleId == ty.moduleId { return cached.key; }
     }
-    return -2;
-}
-
-func cachedNominalKey(cache: HashMap<string, HashMap<string, string>>, ty: Type, prefix: string): string {
-    if cache.has(ty.sourcePath) {
-        var byName = cache.get(ty.sourcePath);
-        if byName.has(ty.name) { return byName.get(ty.name); }
-        var built = prefix + ty.sourcePath.len().toString() + prefixColon + ty.sourcePath + ty.moduleId.len().toString() + prefixColon + ty.moduleId + ty.name.len().toString() + prefixColon + ty.name;
-        byName.set(ty.name, built);
-        cache.set(ty.sourcePath, byName);
-        return built;
-    }
-    var created: HashMap<string, string> = HashMap.new();
-    var first = prefix + ty.sourcePath.len().toString() + prefixColon + ty.sourcePath + ty.moduleId.len().toString() + prefixColon + ty.moduleId + ty.name.len().toString() + prefixColon + ty.name;
-    created.set(ty.name, first);
-    cache.set(ty.sourcePath, created);
-    return first;
+    var key = prefix + ty.sourcePath.len().toString() + prefixColon + ty.sourcePath + ty.moduleId.len().toString() + prefixColon + ty.moduleId + ty.name.len().toString() + prefixColon + ty.name;
+    byName.set(ty.name, CachedNominalKey { moduleId: ty.moduleId, key: key });
+    return key;
 }
 
 func cachedWrappedKey(cache: HashMap<string, string>, prefix: string, innerKey: string): string {
@@ -646,22 +623,18 @@ func managedTypeKey(ty: Type): string {
     return firstUnsupported;
 }
 
-func managedLayoutId(layouts: Vec<ManagedLayout>, ty: Type): int {
+func managedLayoutId(catalog: ManagedCatalog, ty: Type): int {
     if ty.kind == kindNullable {
         var inner = ty.inner;
-        if inner != null { return managedLayoutId(layouts, inner); }
+        if inner != null { return managedLayoutId(catalog, inner); }
         return -1;
     }
-    var key = managedTypeKey(ty);
-    var cached = cachedLayoutId(layoutIds, key);
-    if cached != -2 { return cached; }
-    var index = 0;
-    loop { if index >= layouts.len() { break; } if layouts[index].key == key { rememberLayoutId(layoutIds, key, layouts[index].id); return layouts[index].id; } index = index + 1; }
-    rememberLayoutId(layoutIds, key, 0);
-    return 0;
+    if ty.kind == kindString { return catalog.stringId; }
+    if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid || ty.kind == kindNull { return 0; }
+    return findLayoutIdByKey(catalog, managedTypeKey(ty));
 }
 
-func managedTypeIsSupported(checked: CheckedProgram, layouts: Vec<ManagedLayout>, ty: Type, allowNull: bool): bool {
+func managedTypeIsSupported(catalog: ManagedCatalog, ty: Type, allowNull: bool): bool {
     if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid { return true; }
     if ty.kind == kindNull { return allowNull; }
     if allowNull && ty.kind == kindNullable {
@@ -671,11 +644,11 @@ func managedTypeIsSupported(checked: CheckedProgram, layouts: Vec<ManagedLayout>
             if inner.kind == kindInt || inner.kind == kindBool || inner.kind == kindChar || inner.kind == kindFloat { return true; }
         }
     }
-    return managedLayoutId(layouts, ty) > 0;
+    return managedLayoutId(catalog, ty) > 0;
 }
 
-func managedIRType(layouts: Vec<ManagedLayout>, ty: Type): IRType {
-    if managedLayoutId(layouts, ty) > 0 || ty.kind == kindNull || ty.kind == kindAny || ty.kind == kindStruct || ty.kind == kindEnum || ty.kind == kindTuple || ty.kind == kindString || ty.kind == kindArray || ty.kind == kindDict || ty.kind == kindOption || ty.kind == kindResult || ty.kind == kindNullable { return ir.irRawAddress(); }
+func managedIRType(catalog: ManagedCatalog, ty: Type): IRType {
+    if managedLayoutId(catalog, ty) > 0 || ty.kind == kindNull || ty.kind == kindAny || ty.kind == kindStruct || ty.kind == kindEnum || ty.kind == kindTuple || ty.kind == kindString || ty.kind == kindArray || ty.kind == kindDict || ty.kind == kindOption || ty.kind == kindResult || ty.kind == kindNullable { return ir.irRawAddress(); }
     return toIRType(ty);
 }
 
@@ -685,7 +658,7 @@ func managedExpressionType(lowerer: FunctionLowerer, checkedType: Type): Type {
     var expected = requiredType(maybeExpected, checkedType);
     if checkedType.kind == kindNull { return expected; }
     if checkedType.kind == expected.kind && managedTypeContainsAny(checkedType) { return expected; }
-    if managedTypeHasNullLeaf(checkedType) && managedNullSpecializationCompatible(checkedType, expected, lowerer.managedLayouts) { return expected; }
+    if managedTypeHasNullLeaf(checkedType) && managedNullSpecializationCompatible(checkedType, expected, lowerer.catalog) { return expected; }
     return checkedType;
 }
 
@@ -705,22 +678,22 @@ func managedTypeHasNullLeaf(ty: Type): bool {
 // A checked Null leaf is only a temporary type hole when an exact surrounding
 // generic type supplies a managed-reference element. Keep every concrete sibling
 // exact so context never changes an inferred non-null value or guesses a type.
-func managedNullSpecializationCompatible(checkedType: Type, expectedType: Type, layouts: Vec<ManagedLayout>): bool {
+func managedNullSpecializationCompatible(checkedType: Type, expectedType: Type, catalog: ManagedCatalog): bool {
     if checkedType.kind == kindNull {
-        return expectedType.kind != kindNull && expectedType.kind != kindAny && expectedType.kind != kindUnknown && managedLayoutId(layouts, expectedType) > 0 && managedIRType(layouts, expectedType).kind == IRTypeKind::RawAddress;
+        return expectedType.kind != kindNull && expectedType.kind != kindAny && expectedType.kind != kindUnknown && managedLayoutId(catalog, expectedType) > 0 && managedIRType(catalog, expectedType).kind == IRTypeKind::RawAddress;
     }
     if checkedType.kind != expectedType.kind { return false; }
     if checkedType.kind == kindArray || checkedType.kind == kindNullable || checkedType.kind == kindOption {
         var checkedInner = checkedType.inner;
         var expectedInner = expectedType.inner;
         if checkedInner == null || expectedInner == null { return checkedInner == null && expectedInner == null && managedTypeKey(checkedType) == managedTypeKey(expectedType); }
-        return managedNullSpecializationCompatible(requiredType(checkedInner, checkedType), requiredType(expectedInner, expectedType), layouts);
+        return managedNullSpecializationCompatible(requiredType(checkedInner, checkedType), requiredType(expectedInner, expectedType), catalog);
     }
     if checkedType.kind == kindDict {
         var checkedValue = checkedType.value;
         var expectedValue = expectedType.value;
         if checkedValue == null || expectedValue == null { return checkedValue == null && expectedValue == null && managedTypeKey(checkedType) == managedTypeKey(expectedType); }
-        return managedNullSpecializationCompatible(requiredType(checkedValue, checkedType), requiredType(expectedValue, expectedType), layouts);
+        return managedNullSpecializationCompatible(requiredType(checkedValue, checkedType), requiredType(expectedValue, expectedType), catalog);
     }
     if checkedType.kind == kindResult {
         var checkedInnerResult = checkedType.inner;
@@ -728,14 +701,14 @@ func managedNullSpecializationCompatible(checkedType: Type, expectedType: Type, 
         var checkedKeyResult = checkedType.key;
         var expectedKeyResult = expectedType.key;
         if checkedInnerResult == null || expectedInnerResult == null { if (checkedInnerResult == null) != (expectedInnerResult == null) { return false; } }
-        else if !managedNullSpecializationCompatible(requiredType(checkedInnerResult, checkedType), requiredType(expectedInnerResult, expectedType), layouts) { return false; }
+        else if !managedNullSpecializationCompatible(requiredType(checkedInnerResult, checkedType), requiredType(expectedInnerResult, expectedType), catalog) { return false; }
         if checkedKeyResult == null || expectedKeyResult == null { return (checkedKeyResult == null) == (expectedKeyResult == null) && managedTypeKey(checkedType) == managedTypeKey(expectedType); }
-        return managedNullSpecializationCompatible(requiredType(checkedKeyResult, checkedType), requiredType(expectedKeyResult, expectedType), layouts);
+        return managedNullSpecializationCompatible(requiredType(checkedKeyResult, checkedType), requiredType(expectedKeyResult, expectedType), catalog);
     }
     if checkedType.kind == kindTuple {
         if checkedType.params.len() != expectedType.params.len() { return false; }
         var index = 0;
-        loop { if index >= checkedType.params.len() { break; } if !managedNullSpecializationCompatible(checkedType.params[index], expectedType.params[index], layouts) { return false; } index = index + 1; }
+        loop { if index >= checkedType.params.len() { break; } if !managedNullSpecializationCompatible(checkedType.params[index], expectedType.params[index], catalog) { return false; } index = index + 1; }
         return true;
     }
     return managedTypeKey(checkedType) == managedTypeKey(expectedType);
@@ -796,40 +769,42 @@ func managedTypeUsesValueEquality(ty: Type): bool {
     return ty.kind == kindTuple || ty.kind == kindEnum || ty.kind == kindOption || ty.kind == kindResult;
 }
 
-func findLayoutIdByKey(layouts: Vec<ManagedLayout>, key: string): int {
-    var index = 0;
-    loop { if index >= layouts.len() { break; } if layouts[index].key == key { return layouts[index].id; } index = index + 1; }
+func emptyManagedCatalog(): ManagedCatalog {
+    return ManagedCatalog { layouts: [], layoutIds: HashMap.new(), nominalIndices: HashMap.new(), variableLayouts: [], variableKeys: HashMap.new(), stringId: 0, error: emptyString };
+}
+
+func findLayoutIdByKey(catalog: ManagedCatalog, key: string): int {
+    if catalog.layoutIds.has(key) { return catalog.layoutIds.get(key); }
     return 0;
 }
 
 func ensureManagedLayout(catalog: ManagedCatalog, key: string, payloadBytes: int, fields: Vec<ManagedField>): int {
-    var existing = findLayoutIdByKey(catalog.layouts, key);
+    var existing = findLayoutIdByKey(catalog, key);
     if existing > 0 { return existing; }
+    // Publish placeholders before descending into recursive nominal types.
     var id = catalog.layouts.len() + 1;
     catalog.layouts.push(ManagedLayout { id: id, key: key, payloadBytes: payloadBytes, fields: fields });
+    catalog.layoutIds.set(key, id);
     return id;
 }
 
-func ensureVariableLayout(catalog: ManagedCatalog, layoutId: int, tailKind: int) {
-    var index = 0;
-    loop { if index >= catalog.variableLayouts.len() { break; } if catalog.variableLayouts[index].layoutId == layoutId { return; } index = index + 1; }
+func ensureVariableLayout(catalog: ManagedCatalog, layoutId: int, key: string, tailKind: int) {
+    if catalog.variableKeys.has(key) { return; }
     catalog.variableLayouts.push(ManagedVariableLayout { layoutId: layoutId, tailKind: tailKind });
+    catalog.variableKeys.set(key, true);
 }
 
-func managedFieldKind(layouts: Vec<ManagedLayout>, ty: Type): IRTypeKind {
+func managedFieldKind(catalog: ManagedCatalog, ty: Type): IRTypeKind {
     if ty.kind == kindBool { return IRTypeKind::Bool; }
-    if managedLayoutId(layouts, ty) > 0 { return IRTypeKind::RawAddress; }
+    if managedLayoutId(catalog, ty) > 0 { return IRTypeKind::RawAddress; }
     return IRTypeKind::I64;
 }
 
-func nominalLayoutForType(checked: CheckedProgram, ty: Type): CheckedNominalLayout? {
-    var index = 0;
-    loop {
-        if index >= checked.nominalLayouts.len() { break; }
-        var layout = checked.nominalLayouts[index];
-        if layout.kind == ty.kind && layout.name == ty.name && layout.sourcePath == ty.sourcePath && layout.moduleId == ty.moduleId { return layout; }
-        index = index + 1;
-    }
+func nominalLayoutForType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type): CheckedNominalLayout? {
+    var key = managedTypeKey(ty);
+    if !catalog.nominalIndices.has(key) { return null; }
+    var layout = checked.nominalLayouts[catalog.nominalIndices.get(key)];
+    if layout.kind == ty.kind && layout.name == ty.name && layout.sourcePath == ty.sourcePath && layout.moduleId == ty.moduleId { return layout; }
     return null;
 }
 
@@ -838,18 +813,17 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
     if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid || ty.kind == kindNull { return 0; }
     if ty.kind == kindNullable { var inner = ty.inner; if inner != null { return catalogEnsureType(checked, catalog, inner); } catalog.error = "nullable managed type has no checked inner type"; return -1; }
     if ty.kind == kindString {
-        var key = managedTypeKey(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
-        if existing > 0 { ensureVariableLayout(catalog, existing, 1); return existing; }
-        var stringId = ensureManagedLayout(catalog, key, 8, [ManagedField { name: "length", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }]);
-        ensureVariableLayout(catalog, stringId, 1);
+        if catalog.stringId > 0 { return catalog.stringId; }
+        var stringId = ensureManagedLayout(catalog, keyString, 8, [ManagedField { name: "length", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }]);
+        ensureVariableLayout(catalog, stringId, keyString, 1);
+        catalog.stringId = stringId;
         return stringId;
     }
     if ty.kind == kindStruct || ty.kind == kindEnum {
-        var key = managedLayoutKeyFromType(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
+        var key = managedTypeKey(ty);
+        var existing = findLayoutIdByKey(catalog, key);
         if existing > 0 { return existing; }
-        var maybeNominal = nominalLayoutForType(checked, ty);
+        var maybeNominal = nominalLayoutForType(checked, catalog, ty);
         if maybeNominal == null { catalog.error = "managed nominal type has no exact checked source/module layout: " + key; return -1; }
         var nominal = requiredNominalLayout(maybeNominal, checked.nominalLayouts[0]);
         var id = ensureManagedLayout(catalog, key, 0, []);
@@ -862,7 +836,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
                 if checkedField.fieldIndex != fieldIndex { catalog.error = "checked nominal fields are not in exact field-index order"; return -1; }
                 var childId = catalogEnsureType(checked, catalog, checkedField.ty);
                 if childId < 0 { return -1; }
-                var fieldKind = managedFieldKind(catalog.layouts, checkedField.ty);
+                var fieldKind = managedFieldKind(catalog, checkedField.ty);
                 if fieldKind == IRTypeKind::I64 && checkedField.ty.kind != kindInt && checkedField.ty.kind != kindChar {
                     catalog.error = "struct field has an unsupported managed type: " + checkedField.ty.kind; return -1;
                 }
@@ -886,7 +860,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
                 var payloadType = variant.payloadTypes[payloadIndex];
                 var payloadTypeId = catalogEnsureType(checked, catalog, payloadType);
                 if payloadTypeId < 0 { return -1; }
-                var fieldKind = managedFieldKind(catalog.layouts, payloadType);
+                var fieldKind = managedFieldKind(catalog, payloadType);
                 if fieldKind == IRTypeKind::I64 && payloadType.kind != kindInt && payloadType.kind != kindChar { catalog.error = "enum payload has unsupported managed type: " + payloadType.kind; return -1; }
                 payloadFields.push(ManagedField { name: payloadIndex.toString(), offset: payloadIndex * 8, kind: fieldKind, layoutId: payloadTypeId });
                 payloadIndex = payloadIndex + 1;
@@ -899,7 +873,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
     }
     if ty.kind == kindTuple {
         var key = managedTypeKey(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
+        var existing = findLayoutIdByKey(catalog, key);
         if existing > 0 { return existing; }
         var fields: Vec<ManagedField> = [];
         var index = 0;
@@ -908,7 +882,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
             var child = ty.params[index];
             var childId = catalogEnsureType(checked, catalog, child);
             if childId < 0 { return -1; }
-            var kind = managedFieldKind(catalog.layouts, child);
+            var kind = managedFieldKind(catalog, child);
             if kind == IRTypeKind::I64 && child.kind != kindInt && child.kind != kindChar { catalog.error = "tuple element has unsupported managed type: " + child.kind; return -1; }
             fields.push(ManagedField { name: index.toString(), offset: index * 8, kind: kind, layoutId: childId });
             index = index + 1;
@@ -917,7 +891,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
     }
     if ty.kind == kindOption || ty.kind == kindResult {
         var key = managedTypeKey(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
+        var existing = findLayoutIdByKey(catalog, key);
         if existing > 0 { return existing; }
         var id = ensureManagedLayout(catalog, key, 16, [ManagedField { name: "tag", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }, ManagedField { name: "$payload", offset: 8, kind: IRTypeKind::RawAddress, layoutId: -1 }]);
         var variantCount = 2;
@@ -927,11 +901,11 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
             var payloadFields: Vec<ManagedField> = [];
             if ty.kind == kindOption && variantIndex == 0 {
                 var maybeInner = ty.inner;
-                if maybeInner != null { var valueType = requiredType(maybeInner, managedUnknownType()); var payloadId = catalogEnsureType(checked, catalog, valueType); if payloadId < 0 { return -1; } var kind = managedFieldKind(catalog.layouts, valueType); if kind == IRTypeKind::I64 && valueType.kind != kindInt && valueType.kind != kindChar { catalog.error = "Option payload has unsupported managed type: " + valueType.kind; return -1; } payloadFields.push(ManagedField { name: "0", offset: 0, kind: kind, layoutId: payloadId }); }
+                if maybeInner != null { var valueType = requiredType(maybeInner, managedUnknownType()); var payloadId = catalogEnsureType(checked, catalog, valueType); if payloadId < 0 { return -1; } var kind = managedFieldKind(catalog, valueType); if kind == IRTypeKind::I64 && valueType.kind != kindInt && valueType.kind != kindChar { catalog.error = "Option payload has unsupported managed type: " + valueType.kind; return -1; } payloadFields.push(ManagedField { name: "0", offset: 0, kind: kind, layoutId: payloadId }); }
             } else if ty.kind == kindResult {
                 var maybePayload = ty.inner;
                 if variantIndex == 1 { maybePayload = ty.key; }
-                if maybePayload != null { var valueType2 = requiredType(maybePayload, managedUnknownType()); var payloadId2 = catalogEnsureType(checked, catalog, valueType2); if payloadId2 < 0 { return -1; } var kind2 = managedFieldKind(catalog.layouts, valueType2); if kind2 == IRTypeKind::I64 && valueType2.kind != kindInt && valueType2.kind != kindChar { catalog.error = "Result payload has unsupported managed type: " + valueType2.kind; return -1; } payloadFields.push(ManagedField { name: "0", offset: 0, kind: kind2, layoutId: payloadId2 }); }
+                if maybePayload != null { var valueType2 = requiredType(maybePayload, managedUnknownType()); var payloadId2 = catalogEnsureType(checked, catalog, valueType2); if payloadId2 < 0 { return -1; } var kind2 = managedFieldKind(catalog, valueType2); if kind2 == IRTypeKind::I64 && valueType2.kind != kindInt && valueType2.kind != kindChar { catalog.error = "Result payload has unsupported managed type: " + valueType2.kind; return -1; } payloadFields.push(ManagedField { name: "0", offset: 0, kind: kind2, layoutId: payloadId2 }); }
             }
             var payloadKey = key + ":payload:" + variantIndex.toString();
             ensureManagedLayout(catalog, payloadKey, payloadFields.len() * 8, payloadFields);
@@ -941,7 +915,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
     }
     if ty.kind == kindArray {
         var key = managedTypeKey(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
+        var existing = findLayoutIdByKey(catalog, key);
         if existing > 0 { return existing; }
         var maybeInner = ty.inner;
         if maybeInner == null { catalog.error = "Vec type has no checked element type"; return -1; }
@@ -949,16 +923,16 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
         var elementId = catalogEnsureType(checked, catalog, element);
         if elementId < 0 || element.kind == kindAny || element.kind == kindFloat { catalog.error = "Vec element type is unsupported by managed storage: " + element.kind; return -1; }
         var tailKind = 1;
-        if managedLayoutId(catalog.layouts, element) > 0 { tailKind = 2; }
-        var backingKey = "$vec-backing:" + managedTypeKey(element);
+        if managedLayoutId(catalog, element) > 0 { tailKind = 2; }
+        var backingKey = cachedWrappedKey(backingKeys, prefixBacking, managedTypeKey(element));
         var backingFields: Vec<ManagedField> = [ManagedField { name: "length", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }];
         var backingId = ensureManagedLayout(catalog, backingKey, 8, backingFields);
-        ensureVariableLayout(catalog, backingId, tailKind);
+        ensureVariableLayout(catalog, backingId, backingKey, tailKind);
         return ensureManagedLayout(catalog, key, 8, [ManagedField { name: "data", offset: 0, kind: IRTypeKind::RawAddress, layoutId: backingId }]);
     }
     if ty.kind == kindDict {
         var key = managedTypeKey(ty);
-        var existing = findLayoutIdByKey(catalog.layouts, key);
+        var existing = findLayoutIdByKey(catalog, key);
         if existing > 0 { return existing; }
         var maybeValue = ty.value;
         if maybeValue == null { catalog.error = "HashMap type has no checked value type"; return -1; }
@@ -967,26 +941,29 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
         if valueId < 0 || value.kind == kindAny || value.kind == kindFloat { catalog.error = "HashMap value type is unsupported by managed storage: " + value.kind; return -1; }
         var stringType = Type { kind: kindString, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: [], ret: null };
         var stringId = catalogEnsureType(checked, catalog, stringType);
-        var nodeKey = "$map-node:" + managedTypeKey(value);
+        var valueKey = managedTypeKey(value);
+        var nodeKey = cachedWrappedKey(nodeKeys, prefixNode, valueKey);
         var nodeId = ensureManagedLayout(catalog, nodeKey, 0, []);
-        var nodeFields: Vec<ManagedField> = [ManagedField { name: "key", offset: 0, kind: IRTypeKind::RawAddress, layoutId: stringId }, ManagedField { name: "value", offset: 8, kind: managedFieldKind(catalog.layouts, value), layoutId: valueId }, ManagedField { name: "next", offset: 16, kind: IRTypeKind::RawAddress, layoutId: nodeId }];
+        var nodeFields: Vec<ManagedField> = [ManagedField { name: "key", offset: 0, kind: IRTypeKind::RawAddress, layoutId: stringId }, ManagedField { name: "value", offset: 8, kind: managedFieldKind(catalog, value), layoutId: valueId }, ManagedField { name: "next", offset: 16, kind: IRTypeKind::RawAddress, layoutId: nodeId }];
         if nodeFields[1].kind == IRTypeKind::I64 && value.kind != kindInt && value.kind != kindChar { catalog.error = "HashMap value has unsupported managed type: " + value.kind; return -1; }
         catalog.layouts.set(nodeId - 1, ManagedLayout { id: nodeId, key: nodeKey, payloadBytes: 24, fields: nodeFields });
-        var bucketKey = "$map-buckets:" + managedTypeKey(value);
+        var bucketKey = cachedWrappedKey(bucketKeys, prefixBuckets, valueKey);
         var bucketId = ensureManagedLayout(catalog, bucketKey, 8, [ManagedField { name: "initialized", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }]);
-        ensureVariableLayout(catalog, bucketId, 2);
+        ensureVariableLayout(catalog, bucketId, bucketKey, 2);
         return ensureManagedLayout(catalog, key, 16, [ManagedField { name: "buckets", offset: 0, kind: IRTypeKind::RawAddress, layoutId: bucketId }, ManagedField { name: "length", offset: 8, kind: IRTypeKind::I64, layoutId: 0 }]);
     }
     catalog.error = "managed lowering does not support type family " + ty.kind + " (" + managedTypeKey(ty) + ") at " + ty.sourcePath + " name=" + ty.name;
     return -1;
 }
 
-func managedLayoutKeyFromType(ty: Type): string {
-    return managedTypeKey(ty);
-}
-
 func buildManagedLayouts(checked: CheckedProgram): Result<ManagedCatalog, string> {
-    var catalog = ManagedCatalog { layouts: [], variableLayouts: [], error: emptyString };
+    var catalog = emptyManagedCatalog();
+    var nominalIndex = 0;
+    while nominalIndex < checked.nominalLayouts.len() {
+        var key = managedLayoutKey(checked.nominalLayouts[nominalIndex]);
+        if !catalog.nominalIndices.has(key) { catalog.nominalIndices.set(key, nominalIndex); }
+        nominalIndex = nominalIndex + 1;
+    }
     var builtinStringType = Type { kind: kindString, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: [], ret: null };
     catalogEnsureType(checked, catalog, builtinStringType);
     if catalog.error != emptyString { return Result.Err(lowerError(checked.entryPath, 0, catalog.error)); }
@@ -1033,7 +1010,7 @@ func buildFunctionSymbolIndex(checked: CheckedProgram): HashMap<string, int> {
     return index;
 }
 
-func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int>, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, managedLayouts: Vec<ManagedLayout>): Result<FunctionPlan, string> {
+func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int>, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, catalog: ManagedCatalog): Result<FunctionPlan, string> {
     var key = bindingLookupKey(sourcePath, moduleId, declarationIndex.toString(), "");
     if symbolIndex.has(key) {
     var symbol = checked.symbols[symbolIndex.get(key)];
@@ -1054,11 +1031,11 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
         }
         var checkedParameterType = symbol.signature.params[parameterIndex];
         if managed {
-            if !managedTypeIsSupported(checked, managedLayouts, checkedParameterType, false) {
+            if !managedTypeIsSupported(catalog, checkedParameterType, false) {
                 return Result.Err(lowerError(sourcePath, declaration.span.start, "parameter '" + parameter.name + "' has unsupported managed type " + checkedParameterType.kind));
             }
-            parameterTypes.push(managedIRType(managedLayouts, checkedParameterType));
-            parameterLayouts.push(managedLayoutId(managedLayouts, checkedParameterType));
+            parameterTypes.push(managedIRType(catalog, checkedParameterType));
+            parameterLayouts.push(managedLayoutId(catalog, checkedParameterType));
         } else {
             if !checkedTypeIsValue(checkedParameterType) {
                 return Result.Err(lowerError(sourcePath, declaration.span.start, "parameter '" + parameter.name + "' has unsupported type " + checkedParameterType.kind));
@@ -1071,15 +1048,15 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
     var resultType = functionTypeResult(symbol.signature);
     var returnLayout = 0;
     if managed {
-        if !managedTypeIsSupported(checked, managedLayouts, resultType, false) {
+        if !managedTypeIsSupported(catalog, resultType, false) {
             return Result.Err(lowerError(sourcePath, declaration.span.start, "function result has unsupported managed type " + resultType.kind));
         }
-        returnLayout = managedLayoutId(managedLayouts, resultType);
+        returnLayout = managedLayoutId(catalog, resultType);
     } else if !checkedTypeIsSupported(resultType) {
         return Result.Err(lowerError(sourcePath, declaration.span.start, "function result has unsupported type " + resultType.kind));
     }
     var irResult = toIRType(resultType);
-    if managed { irResult = managedIRType(managedLayouts, resultType); }
+    if managed { irResult = managedIRType(catalog, resultType); }
     if isEntrySource && declaration.name == litMain && (declaration.params.len() != 0 || irResult.kind != IRTypeKind::Void) {
         return Result.Err(lowerError(sourcePath, declaration.span.start, "IR entry main must take no parameters and return void"));
     }
@@ -1471,25 +1448,25 @@ func managedFieldForAccess(lowerer: FunctionLowerer, expression: Expr, access: F
     if maybeInfo == null { lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked field access metadata is missing"); return null; }
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
     if info.receiverType.kind == kindTuple {
-        var tupleLayoutId = managedLayoutId(lowerer.managedLayouts, info.receiverType);
-        var maybeTupleLayout = findManagedLayout(lowerer.managedLayouts, tupleLayoutId);
+        var tupleLayoutId = managedLayoutId(lowerer.catalog, info.receiverType);
+        var maybeTupleLayout = findManagedLayout(lowerer.catalog.layouts, tupleLayoutId);
         if maybeTupleLayout == null { lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "tuple receiver has no exact managed layout"); return null; }
-        var tupleLayout = requiredManagedLayout(maybeTupleLayout, lowerer.managedLayouts[0]);
+        var tupleLayout = requiredManagedLayout(maybeTupleLayout, lowerer.catalog.layouts[0]);
         if info.fieldIndex < 0 || info.fieldIndex >= tupleLayout.fields.len() || tupleLayout.fields[info.fieldIndex].name != info.fieldIndex.toString() {
             lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked tuple member index is outside its exact layout");
             return null;
         }
         var tupleField = tupleLayout.fields[info.fieldIndex];
-        if tupleField.kind != managedIRType(lowerer.managedLayouts, info.ty).kind || tupleField.layoutId != managedLayoutId(lowerer.managedLayouts, info.ty) {
+        if tupleField.kind != managedIRType(lowerer.catalog, info.ty).kind || tupleField.layoutId != managedLayoutId(lowerer.catalog, info.ty) {
             lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked tuple member type differs from its exact layout");
             return null;
         }
         return tupleField;
     }
-    var layoutId = managedLayoutId(lowerer.managedLayouts, info.receiverType);
-    var maybeLayout = findManagedLayout(lowerer.managedLayouts, layoutId);
+    var layoutId = managedLayoutId(lowerer.catalog, info.receiverType);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
     if maybeLayout == null { lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "field receiver has no owner-matched managed layout"); return null; }
-    var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
     if info.fieldIndex < 0 || info.fieldIndex >= layout.fields.len() {
         lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked field index is outside its managed layout");
         return null;
@@ -1499,8 +1476,8 @@ func managedFieldForAccess(lowerer: FunctionLowerer, expression: Expr, access: F
         lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked field index does not identify the source field");
         return null;
     }
-    var checkedFieldLayout = managedLayoutId(lowerer.managedLayouts, info.ty);
-    if checkedFieldLayout != field.layoutId || managedIRType(lowerer.managedLayouts, info.ty).kind != field.kind {
+    var checkedFieldLayout = managedLayoutId(lowerer.catalog, info.ty);
+    if checkedFieldLayout != field.layoutId || managedIRType(lowerer.catalog, info.ty).kind != field.kind {
         lowerer.error = lowerError(lowerer.sourcePath, access.span.start, "checked field type does not match its nominal layout metadata");
         return null;
     }
@@ -1588,17 +1565,9 @@ func managedI64Constant(lowerer: FunctionLowerer, value: int, source: SourceRef)
     return constant;
 }
 
-func managedStringLayoutId(lowerer: FunctionLowerer): int {
-    if layoutCacheReady && cachedStringLayout >= -1 { return cachedStringLayout; }
-    var stringType = Type { kind: kindString, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: [], ret: null };
-    var id = managedLayoutId(lowerer.managedLayouts, stringType);
-    if layoutCacheReady { cachedStringLayout = id; }
-    return id;
-}
-
 func lowerManagedStringLiteral(lowerer: FunctionLowerer, expression: Expr, literal: LiteralExpr): LowerValue {
     var source = spanRef(lowerer.sourcePath, literal.span);
-    var layoutId = managedStringLayoutId(lowerer);
+    var layoutId = lowerer.catalog.stringId;
     if layoutId <= 0 { return failExpression(lowerer, expression, "managed string layout is missing from the checked catalog"); }
     var layoutValue = managedI64Constant(lowerer, layoutId, source);
     var textLength = literal.text.len();
@@ -1653,10 +1622,10 @@ func lowerManagedTupleLiteral(lowerer: FunctionLowerer, expression: Expr, tuple:
     if maybeInfo == null { return failExpression(lowerer, expression, "checked tuple expression type is missing"); }
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
     var tupleType = managedExpressionType(lowerer, info.ty);
-    var layoutId = managedLayoutId(lowerer.managedLayouts, tupleType);
-    var maybeLayout = findManagedLayout(lowerer.managedLayouts, layoutId);
+    var layoutId = managedLayoutId(lowerer.catalog, tupleType);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
     if tupleType.kind != kindTuple || maybeLayout == null { return failExpression(lowerer, expression, "tuple expression has no exact checked tuple layout"); }
-    var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
     var source = spanRef(lowerer.sourcePath, tuple.span);
     var layoutValue = managedI64Constant(lowerer, layoutId, source);
     var object = allocateValue(lowerer, ir.irRawAddress());
@@ -1682,24 +1651,16 @@ func managedArrayElementType(ty: Type): Type {
     return Type { kind: kindUnknown, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: [], ret: null };
 }
 
-func cachedDerivedLayoutId(cache: HashMap<string, int>, layouts: Vec<ManagedLayout>, prefix: string, typeKey: string): int {
-    var cached = cachedLayoutId(cache, typeKey);
-    if cached != -2 { return cached; }
-    var id = findLayoutIdByKey(layouts, prefix + typeKey);
-    rememberLayoutId(cache, typeKey, id);
-    return id;
-}
-
 func managedArrayBackingLayoutId(lowerer: FunctionLowerer, elementType: Type): int {
-    return cachedDerivedLayoutId(backingIds, lowerer.managedLayouts, prefixBacking, managedTypeKey(elementType));
+    return findLayoutIdByKey(lowerer.catalog, cachedWrappedKey(backingKeys, prefixBacking, managedTypeKey(elementType)));
 }
 
 func managedMapBucketsLayoutId(lowerer: FunctionLowerer, valueType: Type): int {
-    return cachedDerivedLayoutId(bucketIds, lowerer.managedLayouts, prefixBuckets, managedTypeKey(valueType));
+    return findLayoutIdByKey(lowerer.catalog, cachedWrappedKey(bucketKeys, prefixBuckets, managedTypeKey(valueType)));
 }
 
 func managedMapNodeLayoutId(lowerer: FunctionLowerer, valueType: Type): int {
-    return cachedDerivedLayoutId(nodeIds, lowerer.managedLayouts, prefixNode, managedTypeKey(valueType));
+    return findLayoutIdByKey(lowerer.catalog, cachedWrappedKey(nodeKeys, prefixNode, managedTypeKey(valueType)));
 }
 
 func lowerManagedArrayLiteral(lowerer: FunctionLowerer, expression: Expr, array: ArrayExpr): LowerValue {
@@ -1710,7 +1671,7 @@ func lowerManagedArrayLiteral(lowerer: FunctionLowerer, expression: Expr, array:
     if vectorType.kind != kindArray { return failExpression(lowerer, expression, "array literal does not have a checked Vec type"); }
     var elementType = managedArrayElementType(vectorType);
     if elementType.kind == kindUnknown || elementType.kind == kindAny || elementType.kind == kindFloat { return failExpression(lowerer, expression, "Vec literal requires a supported concrete checked element type"); }
-    var vectorLayout = managedLayoutId(lowerer.managedLayouts, vectorType);
+    var vectorLayout = managedLayoutId(lowerer.catalog, vectorType);
     var backingLayout = managedArrayBackingLayoutId(lowerer, elementType);
     if vectorLayout <= 0 || backingLayout <= 0 { return failExpression(lowerer, expression, "Vec literal has no exact header/backing layouts"); }
     var source = spanRef(lowerer.sourcePath, array.span);
@@ -1753,7 +1714,7 @@ func lowerManagedDictLiteral(lowerer: FunctionLowerer, expression: Expr, diction
     if mapType.kind != kindDict || mapType.value == null { return failExpression(lowerer, expression, "HashMap literal requires a concrete checked value type"); }
     var valueType = requiredType(mapType.value, managedUnknownType());
     if valueType.kind == kindAny || valueType.kind == kindFloat { return failExpression(lowerer, expression, "HashMap literal requires a supported concrete value type"); }
-    var mapLayout = managedLayoutId(lowerer.managedLayouts, mapType);
+    var mapLayout = managedLayoutId(lowerer.catalog, mapType);
     var bucketsLayout = managedMapBucketsLayoutId(lowerer, valueType);
     var nodeLayout = managedMapNodeLayoutId(lowerer, valueType);
     if mapLayout <= 0 || bucketsLayout <= 0 || nodeLayout <= 0 { return failExpression(lowerer, expression, "HashMap literal has no exact descriptor layouts"); }
@@ -1803,7 +1764,7 @@ func lowerManagedIndex(lowerer: FunctionLowerer, expression: Expr, indexExpr: In
     if targetType.kind == kindArray {
         var elementType = managedArrayElementType(targetType);
         if elementType.kind == kindAny || elementType.kind == kindUnknown || elementType.kind == kindFloat { return failExpression(lowerer, expression, "Vec index requires a concrete supported element type"); }
-        if managedLayoutId(lowerer.managedLayouts, elementType) > 0 {
+        if managedLayoutId(lowerer.catalog, elementType) > 0 {
             return managedCallHook(lowerer, "managedVecGetReference", ir.irRawAddress(), [owner.id, indexValue.id], source);
         }
         var stored = managedCallHook(lowerer, "managedVecGetI64", irI64(), [owner.id, indexValue.id], source);
@@ -1815,7 +1776,7 @@ func lowerManagedIndex(lowerer: FunctionLowerer, expression: Expr, indexExpr: In
         if valueType == null { return failExpression(lowerer, expression, "HashMap index has no concrete checked value type"); }
     var resolvedValueType = requiredType(valueType, managedUnknownType());
         if resolvedValueType.kind == kindAny || resolvedValueType.kind == kindFloat { return failExpression(lowerer, expression, "HashMap index requires a concrete supported value type"); }
-        if managedLayoutId(lowerer.managedLayouts, resolvedValueType) > 0 {
+        if managedLayoutId(lowerer.catalog, resolvedValueType) > 0 {
             return managedCallHook(lowerer, "managedMapGetReference", ir.irRawAddress(), [owner.id, indexValue.id], source);
         }
         var mapStored = managedCallHook(lowerer, "managedMapGetI64", irI64(), [owner.id, indexValue.id], source);
@@ -1858,22 +1819,22 @@ func lowerManagedTaggedTag(lowerer: FunctionLowerer, owner: LowerValue, span: So
 }
 
 func lowerManagedTaggedPayload(lowerer: FunctionLowerer, owner: LowerValue, receiverType: Type, variantIndex: int, payloadType: Type, span: SourceRef): LowerValue {
-    var outerId = managedLayoutId(lowerer.managedLayouts, receiverType);
-    var maybeOuter = findManagedLayout(lowerer.managedLayouts, outerId);
+    var outerId = managedLayoutId(lowerer.catalog, receiverType);
+    var maybeOuter = findManagedLayout(lowerer.catalog.layouts, outerId);
     if maybeOuter == null { lowerer.error = lowerError(lowerer.sourcePath, span.start, "tagged payload owner has no exact outer descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var outer = requiredManagedLayout(maybeOuter, lowerer.managedLayouts[0]);
+    var outer = requiredManagedLayout(maybeOuter, lowerer.catalog.layouts[0]);
     var payloadReferenceOffset = managedI64Constant(lowerer, 24, span);
     var payloadReferenceAddress = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawOffset(payloadReferenceAddress.id, owner.id, payloadReferenceOffset.id, span));
     var payloadOwner = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawLoadAddress(payloadOwner.id, payloadReferenceAddress.id, span));
-    var payloadLayoutId = findLayoutIdByKey(lowerer.managedLayouts, managedTaggedPayloadKey(outer, variantIndex, receiverType));
-    var maybePayloadLayout = findManagedLayout(lowerer.managedLayouts, payloadLayoutId);
+    var payloadLayoutId = findLayoutIdByKey(lowerer.catalog, managedTaggedPayloadKey(outer, variantIndex, receiverType));
+    var maybePayloadLayout = findManagedLayout(lowerer.catalog.layouts, payloadLayoutId);
     if maybePayloadLayout == null { lowerer.error = lowerError(lowerer.sourcePath, span.start, "tagged payload has no exact variant descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.managedLayouts[0]);
+    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.catalog.layouts[0]);
     if payloadLayout.fields.len() != 1 { lowerer.error = lowerError(lowerer.sourcePath, span.start, "unwrap helper requires a single-field checked payload"); return LowerValue { id: -1, ty: irVoid() }; }
     var field = payloadLayout.fields[0];
-    if field.kind != managedIRType(lowerer.managedLayouts, payloadType).kind || field.layoutId != managedLayoutId(lowerer.managedLayouts, payloadType) {
+    if field.kind != managedIRType(lowerer.catalog, payloadType).kind || field.layoutId != managedLayoutId(lowerer.catalog, payloadType) {
         lowerer.error = lowerError(lowerer.sourcePath, span.start, "unwrap payload type differs from its exact checked descriptor");
         return LowerValue { id: -1, ty: irVoid() };
     }
@@ -1924,11 +1885,11 @@ func lowerManagedTaggedMethod(lowerer: FunctionLowerer, expression: Expr, receiv
     var resolvedPayloadType = requiredType(payloadType, managedUnknownType());
     if resolvedPayloadType.kind == kindAny || resolvedPayloadType.kind == kindUnknown || resolvedPayloadType.kind == kindVoid || resolvedPayloadType.kind == kindFloat { return failExpression(lowerer, expression, "Option/Result unwrap payload is not a supported concrete type"); }
     if method == litUnwrapOr {
-        if args.len() != 1 || args[0].ty.kind != managedIRType(lowerer.managedLayouts, resolvedPayloadType).kind { return failExpression(lowerer, expression, "unwrapOr fallback does not match its checked payload type"); }
+        if args.len() != 1 || args[0].ty.kind != managedIRType(lowerer.catalog, resolvedPayloadType).kind { return failExpression(lowerer, expression, "unwrapOr fallback does not match its checked payload type"); }
         var expectedTag = managedI64Constant(lowerer, successTag, source);
         var isPayload = allocateValue(lowerer, irBool());
         appendInstruction(lowerer, compareI64(isPayload.id, ir.compareEq(), tag.id, expectedTag.id, source));
-        var resultType = managedIRType(lowerer.managedLayouts, resolvedPayloadType);
+        var resultType = managedIRType(lowerer.catalog, resolvedPayloadType);
         var resultParam = allocateValue(lowerer, resultType);
         var mergeId = reserveBlock(lowerer, [resultParam]);
         var payloadBlock = reserveBlock(lowerer, []);
@@ -2010,9 +1971,9 @@ func lowerManagedFieldValue(lowerer: FunctionLowerer, owner: LowerValue, field: 
     return LowerValue { id: word.id, ty: word.ty };
 }
 
-func managedTaggedPayloadTypes(checked: CheckedProgram, ty: Type, variantIndex: int): Vec<Type> {
+func managedTaggedPayloadTypes(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type, variantIndex: int): Vec<Type> {
     if ty.kind == kindEnum {
-        var maybeNominal = nominalLayoutForType(checked, ty);
+        var maybeNominal = nominalLayoutForType(checked, catalog, ty);
         if maybeNominal != null { var nominal = requiredNominalLayout(maybeNominal, checked.nominalLayouts[0]); if variantIndex >= 0 && variantIndex < nominal.variants.len() { return nominal.variants[variantIndex].payloadTypes; } }
         return [];
     }
@@ -2042,10 +2003,10 @@ func managedEqualityPathWith(path: Vec<string>, key: string): Vec<string> {
 
 func lowerManagedTaggedFieldsEqual(lowerer: FunctionLowerer, left: LowerValue, right: LowerValue, ty: Type, variantIndex: int, payloadTypes: Vec<Type>, source: SourceRef, equalityPath: Vec<string>): LowerValue {
     if payloadTypes.len() == 0 { var yes = allocateValue(lowerer, irBool()); appendInstruction(lowerer, constBool(yes.id, true, source)); return LowerValue { id: yes.id, ty: yes.ty }; }
-    var outerId = managedLayoutId(lowerer.managedLayouts, ty);
-    var maybeOuter = findManagedLayout(lowerer.managedLayouts, outerId);
+    var outerId = managedLayoutId(lowerer.catalog, ty);
+    var maybeOuter = findManagedLayout(lowerer.catalog.layouts, outerId);
     if maybeOuter == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "tagged equality has no exact outer descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var outer = requiredManagedLayout(maybeOuter, lowerer.managedLayouts[0]);
+    var outer = requiredManagedLayout(maybeOuter, lowerer.catalog.layouts[0]);
     var leftPayloadOffset = managedI64Constant(lowerer, 24, source);
     var leftPayloadAddress = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawOffset(leftPayloadAddress.id, left.id, leftPayloadOffset.id, source));
@@ -2057,10 +2018,10 @@ func lowerManagedTaggedFieldsEqual(lowerer: FunctionLowerer, left: LowerValue, r
     var rightPayload = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawLoadAddress(rightPayload.id, rightPayloadAddress.id, source));
     var payloadKey = managedTaggedPayloadKey(outer, variantIndex, ty);
-    var payloadLayoutId = findLayoutIdByKey(lowerer.managedLayouts, payloadKey);
-    var maybePayloadLayout = findManagedLayout(lowerer.managedLayouts, payloadLayoutId);
+    var payloadLayoutId = findLayoutIdByKey(lowerer.catalog, payloadKey);
+    var maybePayloadLayout = findManagedLayout(lowerer.catalog.layouts, payloadLayoutId);
     if maybePayloadLayout == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "tagged equality has no exact payload descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.managedLayouts[0]);
+    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.catalog.layouts[0]);
     if payloadLayout.fields.len() != payloadTypes.len() { lowerer.error = lowerError(lowerer.sourcePath, source.start, "tagged equality payload shape does not match checked metadata"); return LowerValue { id: -1, ty: irVoid() }; }
     var equalValue = allocateValue(lowerer, irBool());
     appendInstruction(lowerer, constBool(equalValue.id, true, source));
@@ -2082,7 +2043,7 @@ func lowerManagedTaggedFieldsEqual(lowerer: FunctionLowerer, left: LowerValue, r
 func lowerManagedTaggedEqual(lowerer: FunctionLowerer, left: LowerValue, right: LowerValue, ty: Type, source: SourceRef, equalityPath: Vec<string>): LowerValue {
     var variantCount = 0;
     if ty.kind == kindEnum {
-        var maybeNominal = nominalLayoutForType(lowerer.checked, ty);
+        var maybeNominal = nominalLayoutForType(lowerer.checked, lowerer.catalog, ty);
         if maybeNominal == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "enum equality has no exact nominal layout"); return LowerValue { id: -1, ty: irVoid() }; }
         var nominal = requiredNominalLayout(maybeNominal, lowerer.checked.nominalLayouts[0]);
         variantCount = nominal.variants.len();
@@ -2112,7 +2073,7 @@ func lowerManagedTaggedEqual(lowerer: FunctionLowerer, left: LowerValue, right: 
         var nextBlock = reserveBlock(lowerer, []);
         finishBlock(lowerer, branch(matches.id, payloadBlock, [], nextBlock, [], source));
         enterBlock(lowerer, payloadBlock, []);
-        var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, ty, variantIndex);
+        var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, lowerer.catalog, ty, variantIndex);
         var fieldEqual = lowerManagedTaggedFieldsEqual(lowerer, left, right, ty, variantIndex, payloadTypes, source, equalityPath);
         finishBlock(lowerer, jump(mergeId, [fieldEqual.id], source));
         enterBlock(lowerer, nextBlock, []);
@@ -2141,7 +2102,7 @@ func lowerManagedValueEqualRecursive(lowerer: FunctionLowerer, left: LowerValue,
     if ty.kind == kindString { var equal = managedCallHook(lowerer, "managedStringEqual", irBool(), [left.id, right.id], source); if negate { return lowerManagedBoolNot(lowerer, equal, source); } return equal; }
     if ty.kind == kindNullable {
         var inner = ty.inner;
-        if inner != null && managedLayoutId(lowerer.managedLayouts, requiredType(inner, ty)) > 0 {
+        if inner != null && managedLayoutId(lowerer.catalog, requiredType(inner, ty)) > 0 {
             var rawEqual = allocateValue(lowerer, irBool());
             appendInstruction(lowerer, ir.rawEqual(rawEqual.id, left.id, right.id, source));
             var nullValue = allocateValue(lowerer, ir.irRawAddress());
@@ -2172,10 +2133,10 @@ func lowerManagedValueEqualRecursive(lowerer: FunctionLowerer, left: LowerValue,
         if inner != null { ty = requiredType(inner, ty); }
     }
     if ty.kind == kindTuple {
-        var layoutId = managedLayoutId(lowerer.managedLayouts, ty);
-        var maybeLayout = findManagedLayout(lowerer.managedLayouts, layoutId);
+        var layoutId = managedLayoutId(lowerer.catalog, ty);
+        var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
         if maybeLayout == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "tuple equality has no exact checked layout"); return LowerValue { id: -1, ty: irVoid() }; }
-        var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+        var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
         var result = allocateValue(lowerer, irBool());
         appendInstruction(lowerer, constBool(result.id, true, source));
         var index = 0;
@@ -2215,7 +2176,7 @@ func lowerManagedValueEqualRecursive(lowerer: FunctionLowerer, left: LowerValue,
     return LowerValue { id: equal.id, ty: equal.ty };
 }
 
-func managedPatternVariantIndex(checked: CheckedProgram, ty: Type, enumName: string, variantName: string): int {
+func managedPatternVariantIndex(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type, enumName: string, variantName: string): int {
     var actualType = ty;
     if actualType.kind == kindNullable { var inner = actualType.inner; if inner != null { actualType = requiredType(inner, actualType); } }
     if actualType.kind == kindOption {
@@ -2229,7 +2190,7 @@ func managedPatternVariantIndex(checked: CheckedProgram, ty: Type, enumName: str
         return -1;
     }
     if actualType.kind != kindEnum || (enumName != emptyString && enumName != actualType.name) { return -1; }
-    var maybeLayout = nominalLayoutForType(checked, actualType);
+    var maybeLayout = nominalLayoutForType(checked, catalog, actualType);
     if maybeLayout == null { return -1; }
     var nominal = requiredNominalLayout(maybeLayout, checked.nominalLayouts[0]);
     var index = 0;
@@ -2238,22 +2199,22 @@ func managedPatternVariantIndex(checked: CheckedProgram, ty: Type, enumName: str
 }
 
 func lowerManagedTaggedPayloadField(lowerer: FunctionLowerer, owner: LowerValue, ty: Type, variantIndex: int, fieldIndex: int, fieldType: Type, source: SourceRef): LowerValue {
-    var outerId = managedLayoutId(lowerer.managedLayouts, ty);
-    var maybeOuter = findManagedLayout(lowerer.managedLayouts, outerId);
+    var outerId = managedLayoutId(lowerer.catalog, ty);
+    var maybeOuter = findManagedLayout(lowerer.catalog.layouts, outerId);
     if maybeOuter == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "pattern payload has no exact outer descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var outer = requiredManagedLayout(maybeOuter, lowerer.managedLayouts[0]);
+    var outer = requiredManagedLayout(maybeOuter, lowerer.catalog.layouts[0]);
     var payloadOffset = managedI64Constant(lowerer, 24, source);
     var payloadAddress = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawOffset(payloadAddress.id, owner.id, payloadOffset.id, source));
     var payloadOwner = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawLoadAddress(payloadOwner.id, payloadAddress.id, source));
-    var payloadLayoutId = findLayoutIdByKey(lowerer.managedLayouts, managedTaggedPayloadKey(outer, variantIndex, ty));
-    var maybePayloadLayout = findManagedLayout(lowerer.managedLayouts, payloadLayoutId);
+    var payloadLayoutId = findLayoutIdByKey(lowerer.catalog, managedTaggedPayloadKey(outer, variantIndex, ty));
+    var maybePayloadLayout = findManagedLayout(lowerer.catalog.layouts, payloadLayoutId);
     if maybePayloadLayout == null { lowerer.error = lowerError(lowerer.sourcePath, source.start, "pattern payload has no exact variant descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
-    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.managedLayouts[0]);
+    var payloadLayout = requiredManagedLayout(maybePayloadLayout, lowerer.catalog.layouts[0]);
     if fieldIndex < 0 || fieldIndex >= payloadLayout.fields.len() { lowerer.error = lowerError(lowerer.sourcePath, source.start, "pattern payload field index is outside its descriptor"); return LowerValue { id: -1, ty: irVoid() }; }
     var field = payloadLayout.fields[fieldIndex];
-    if field.kind != managedIRType(lowerer.managedLayouts, fieldType).kind || field.layoutId != managedLayoutId(lowerer.managedLayouts, fieldType) {
+    if field.kind != managedIRType(lowerer.catalog, fieldType).kind || field.layoutId != managedLayoutId(lowerer.catalog, fieldType) {
         lowerer.error = lowerError(lowerer.sourcePath, source.start, "pattern payload field differs from its checked payload type"); return LowerValue { id: -1, ty: irVoid() };
     }
     return lowerManagedFieldValue(lowerer, LowerValue { id: payloadOwner.id, ty: payloadOwner.ty }, field, fieldType, source);
@@ -2342,7 +2303,7 @@ func lowerManagedPatternCondition(lowerer: FunctionLowerer, pattern: Pattern, va
                 var inner = expected.inner;
                 if inner == null { return failPattern(lowerer, pattern, "nullable pattern has no checked inner type"); }
                 var resolvedInner = requiredType(inner, expected);
-                if managedPatternVariantIndex(lowerer.checked, resolvedInner, "", variable.name) < 0 {
+                if managedPatternVariantIndex(lowerer.checked, lowerer.catalog, resolvedInner, "", variable.name) < 0 {
                     var yesVariable = allocateValue(lowerer, irBool());
                     appendInstruction(lowerer, constBool(yesVariable.id, true, source));
                     return LowerValue { id: yesVariable.id, ty: yesVariable.ty };
@@ -2361,7 +2322,7 @@ func lowerManagedPatternCondition(lowerer: FunctionLowerer, pattern: Pattern, va
         Pattern::Error(_) => { return failPattern(lowerer, pattern, "checked pattern contains a parse error"); },
         Pattern::Wildcard(_) => { var yes = allocateValue(lowerer, irBool()); appendInstruction(lowerer, constBool(yes.id, true, source)); return LowerValue { id: yes.id, ty: yes.ty }; },
         Pattern::Variable(variable) => {
-            var variantIndex = managedPatternVariantIndex(lowerer.checked, expected, "", variable.name);
+            var variantIndex = managedPatternVariantIndex(lowerer.checked, lowerer.catalog, expected, "", variable.name);
             if variantIndex >= 0 {
                 var tagged = expected;
                 if tagged.kind == kindNullable { var maybeInner = tagged.inner; if maybeInner != null { tagged = requiredType(maybeInner, tagged); } }
@@ -2402,12 +2363,12 @@ func lowerManagedPatternCondition(lowerer: FunctionLowerer, pattern: Pattern, va
             var structType = expected;
             if structType.kind == kindNullable { var maybeInner = structType.inner; if maybeInner != null { structType = requiredType(maybeInner, structType); } }
             if structType.kind != kindStruct || structPattern.structName != structType.name { return failPattern(lowerer, pattern, "struct pattern does not match its exact checked nominal type"); }
-            var maybeNominal = nominalLayoutForType(lowerer.checked, structType);
-            var layoutId = managedLayoutId(lowerer.managedLayouts, structType);
-            var maybeLayout = findManagedLayout(lowerer.managedLayouts, layoutId);
+            var maybeNominal = nominalLayoutForType(lowerer.checked, lowerer.catalog, structType);
+            var layoutId = managedLayoutId(lowerer.catalog, structType);
+            var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
             if maybeNominal == null || maybeLayout == null { return failPattern(lowerer, pattern, "struct pattern has no exact checked descriptor"); }
             var nominal = requiredNominalLayout(maybeNominal, lowerer.checked.nominalLayouts[0]);
-            var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+            var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
             var all = allocateValue(lowerer, irBool());
             appendInstruction(lowerer, constBool(all.id, true, source));
             var combined = LowerValue { id: all.id, ty: all.ty };
@@ -2431,14 +2392,14 @@ func lowerManagedPatternCondition(lowerer: FunctionLowerer, pattern: Pattern, va
             var nullable = expected.kind == kindNullable;
             var taggedType = expected;
             if nullable { var maybeInner = expected.inner; if maybeInner != null { taggedType = requiredType(maybeInner, expected); } }
-            var variantIndex = managedPatternVariantIndex(lowerer.checked, taggedType, enumPattern.enumName, enumPattern.variant);
+            var variantIndex = managedPatternVariantIndex(lowerer.checked, lowerer.catalog, taggedType, enumPattern.enumName, enumPattern.variant);
             if variantIndex < 0 { return failPattern(lowerer, pattern, "enum pattern variant does not match its exact checked scrutinee type"); }
             var tag = lowerManagedTaggedTag(lowerer, value, source);
             var wantedTag = managedI64Constant(lowerer, variantIndex, source);
             var tagMatches = allocateValue(lowerer, irBool());
             appendInstruction(lowerer, compareI64(tagMatches.id, ir.compareEq(), tag.id, wantedTag.id, source));
             if enumPattern.payloads.len() == 0 { return LowerValue { id: tagMatches.id, ty: tagMatches.ty }; }
-            var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, taggedType, variantIndex);
+            var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, lowerer.catalog, taggedType, variantIndex);
             if payloadTypes.len() != enumPattern.payloads.len() { return failPattern(lowerer, pattern, "enum pattern payload count differs from the checked variant shape"); }
             var result = allocateValue(lowerer, irBool());
             var mergeId = reserveBlock(lowerer, [result]);
@@ -2512,21 +2473,21 @@ func findPatternBinding(checked: CheckedProgram, bindingIndex: HashMap<string, V
 func lowerManagedBindPattern(lowerer: FunctionLowerer, pattern: Pattern, value: LowerValue, expected: Type, identityPrefix: string): bool {
     match pattern {
         Pattern::Variable(variable) => {
-            var variantIndex = managedPatternVariantIndex(lowerer.checked, expected, "", variable.name);
+            var variantIndex = managedPatternVariantIndex(lowerer.checked, lowerer.catalog, expected, "", variable.name);
             if variantIndex >= 0 { return true; }
             var maybeBinding = findPatternBinding(lowerer.checked, lowerer.bindingIndex, lowerer.sourcePath, lowerer.moduleId, pattern, variable.name);
             if maybeBinding == null { lowerer.error = lowerError(lowerer.sourcePath, variable.span.start, "checked pattern binder metadata is missing or ambiguous"); return false; }
             var binding = requiredCheckedBindingInfo(maybeBinding, lowerer.checked.bindings[0]);
-            if managedIRType(lowerer.managedLayouts, binding.ty).kind != value.ty.kind { lowerer.error = lowerError(lowerer.sourcePath, variable.span.start, "checked pattern binder type differs from its matched value"); return false; }
-            bindLocal(lowerer, variable.name, identityPrefix + binding.declarationKey + ":" + variable.name, true, managedLayoutId(lowerer.managedLayouts, binding.ty), irValue(value.id, value.ty));
+            if managedIRType(lowerer.catalog, binding.ty).kind != value.ty.kind { lowerer.error = lowerError(lowerer.sourcePath, variable.span.start, "checked pattern binder type differs from its matched value"); return false; }
+            bindLocal(lowerer, variable.name, identityPrefix + binding.declarationKey + ":" + variable.name, true, managedLayoutId(lowerer.catalog, binding.ty), irValue(value.id, value.ty));
             return lowerer.error == emptyString;
         },
         Pattern::EnumVariant(enumPattern) => {
             var taggedType = expected;
             if taggedType.kind == kindNullable { var maybeInner = taggedType.inner; if maybeInner != null { taggedType = requiredType(maybeInner, taggedType); } }
-            var variantIndex = managedPatternVariantIndex(lowerer.checked, taggedType, enumPattern.enumName, enumPattern.variant);
+            var variantIndex = managedPatternVariantIndex(lowerer.checked, lowerer.catalog, taggedType, enumPattern.enumName, enumPattern.variant);
             if variantIndex < 0 { lowerer.error = lowerError(lowerer.sourcePath, enumPattern.span.start, "checked pattern variant cannot be resolved in its exact nominal type"); return false; }
-            var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, taggedType, variantIndex);
+            var payloadTypes = managedTaggedPayloadTypes(lowerer.checked, lowerer.catalog, taggedType, variantIndex);
             if enumPattern.payloads.len() == 0 { return true; }
             if payloadTypes.len() != enumPattern.payloads.len() { lowerer.error = lowerError(lowerer.sourcePath, enumPattern.span.start, "checked pattern payload count differs from its variant shape"); return false; }
             var index = 0;
@@ -2542,11 +2503,11 @@ func lowerManagedBindPattern(lowerer: FunctionLowerer, pattern: Pattern, value: 
         Pattern::Struct(structPattern) => {
             var structType = expected;
             if structType.kind == kindNullable { var maybeInner = structType.inner; if maybeInner != null { structType = requiredType(maybeInner, structType); } }
-            var maybeNominal = nominalLayoutForType(lowerer.checked, structType);
-            var maybeLayout = findManagedLayout(lowerer.managedLayouts, managedLayoutId(lowerer.managedLayouts, structType));
+            var maybeNominal = nominalLayoutForType(lowerer.checked, lowerer.catalog, structType);
+            var maybeLayout = findManagedLayout(lowerer.catalog.layouts, managedLayoutId(lowerer.catalog, structType));
             if maybeNominal == null || maybeLayout == null { lowerer.error = lowerError(lowerer.sourcePath, structPattern.span.start, "struct pattern binder has no exact checked layout"); return false; }
             var nominal = requiredNominalLayout(maybeNominal, lowerer.checked.nominalLayouts[0]);
-            var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+            var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
             var index = 0;
             loop {
                 if index >= structPattern.fields.len() { break; }
@@ -2574,7 +2535,7 @@ func lowerManagedMatch(lowerer: FunctionLowerer, matchStmt: MatchStmt) {
     if maybeInfo == null { lowerer.error = lowerError(lowerer.sourcePath, matchStmt.span.start, "managed match scrutinee has no checked type metadata"); return; }
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
     var scrutineeType = managedExpressionType(lowerer, info.ty);
-    if !managedTypeIsSupported(lowerer.checked, lowerer.managedLayouts, scrutineeType, true) { lowerer.error = lowerError(lowerer.sourcePath, matchStmt.span.start, "managed match scrutinee type is unsupported"); return; }
+    if !managedTypeIsSupported(lowerer.catalog, scrutineeType, true) { lowerer.error = lowerError(lowerer.sourcePath, matchStmt.span.start, "managed match scrutinee type is unsupported"); return; }
     var scrutinee = lowerExprExpected(lowerer, matchStmt.scrutinee, scrutineeType);
     if lowerer.error != emptyString { return; }
     if lowerer.terminated { lowerer.error = lowerError(lowerer.sourcePath, matchStmt.span.start, "managed match scrutinee unexpectedly terminated control flow"); return; }
@@ -2625,7 +2586,7 @@ func lowerManagedMatch(lowerer: FunctionLowerer, matchStmt: MatchStmt) {
 }
 
 func lowerManagedStringCharValue(lowerer: FunctionLowerer, character: LowerValue, source: SourceRef): LowerValue {
-    var layoutId = managedStringLayoutId(lowerer);
+    var layoutId = lowerer.catalog.stringId;
     if layoutId <= 0 { lowerer.error = lowerError(lowerer.sourcePath, source.start, "managed string layout is missing"); return LowerValue { id: -1, ty: irVoid() }; }
     var layoutValue = managedI64Constant(lowerer, layoutId, source);
     var sizeValue = managedI64Constant(lowerer, 10, source);
@@ -2697,7 +2658,7 @@ func lowerManagedPrintable(lowerer: FunctionLowerer, expression: Expr, argument:
     if argumentInfo.ty.kind == kindBool { return lowerManagedBoolString(lowerer, argument, expression); }
     if argumentInfo.ty.kind == kindChar { return lowerManagedStringCharValue(lowerer, argument, source); }
     if argumentInfo.ty.kind == kindInt {
-        var layoutValue = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+        var layoutValue = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
         return managedCallHook(lowerer, "managedStringFromInt", ir.irRawAddress(), [layoutValue.id, argument.id], source);
     }
     if argumentInfo.ty.kind == kindFloat {
@@ -2709,7 +2670,7 @@ func lowerManagedPrintable(lowerer: FunctionLowerer, expression: Expr, argument:
 func lowerManagedFloatString(lowerer: FunctionLowerer, value: LowerValue, source: SourceRef): LowerValue {
     var sign = allocateValue(lowerer, irBool());
     appendInstruction(lowerer, ir.signBitF64(sign.id, value.id, source));
-    var stringLayout = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+    var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
     return managedCallHook(lowerer, "managedFloatToString", ir.irRawAddress(), [stringLayout.id, value.id, sign.id], source);
 }
 
@@ -2799,9 +2760,9 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if resultType.kind != kindArray { return failExpression(lowerer, expression, "args requires a concrete Vec<String> result type"); }
         var element = managedArrayElementType(resultType);
         if element.kind != kindString { return failExpression(lowerer, expression, "args requires Vec<String>"); }
-        var headerId = managedLayoutId(lowerer.managedLayouts, resultType);
+        var headerId = managedLayoutId(lowerer.catalog, resultType);
         var dataId = managedArrayBackingLayoutId(lowerer, element);
-        var stringId = managedStringLayoutId(lowerer);
+        var stringId = lowerer.catalog.stringId;
         if headerId <= 0 || dataId <= 0 || stringId <= 0 { return failExpression(lowerer, expression, "args requires registered Vec/String layout descriptors"); }
         var header = managedI64Constant(lowerer, headerId, source);
         var data = managedI64Constant(lowerer, dataId, source);
@@ -2824,7 +2785,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if callExpr.args.len() != 1 { return failExpression(lowerer, expression, "readFile expects one path"); }
         var path = lowerExpr(lowerer, callExpr.args[0]);
         if path.id < 0 || path.ty.kind != IRTypeKind::RawAddress { return failExpression(lowerer, expression, "readFile path must be a managed string"); }
-        var stringLayout = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+        var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
         return managedCallHook(lowerer, "managedReadFile", ir.irRawAddress(), [path.id, stringLayout.id], source);
     }
     if intrinsic == litWriteFile || intrinsic == litAppendFile {
@@ -2844,9 +2805,9 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if resultType.kind != kindArray { return failExpression(lowerer, expression, "listDir requires a concrete Vec<String> result type"); }
         var element = managedArrayElementType(resultType);
         if element.kind != kindString { return failExpression(lowerer, expression, "listDir requires Vec<String>"); }
-        var headerId = managedLayoutId(lowerer.managedLayouts, resultType);
+        var headerId = managedLayoutId(lowerer.catalog, resultType);
         var dataId = managedArrayBackingLayoutId(lowerer, element);
-        var stringId = managedStringLayoutId(lowerer);
+        var stringId = lowerer.catalog.stringId;
         if headerId <= 0 || dataId <= 0 || stringId <= 0 { return failExpression(lowerer, expression, "listDir requires registered Vec/String layout descriptors"); }
         var header = managedI64Constant(lowerer, headerId, source);
         var data = managedI64Constant(lowerer, dataId, source);
@@ -2863,7 +2824,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         var resultType = managedExpressionType(lowerer, info.ty);
         if resultType.kind != kindArray { return failExpression(lowerer, expression, "Vec.new requires a concrete contextual Vec element type"); }
         var element = managedArrayElementType(resultType);
-        var headerId = managedLayoutId(lowerer.managedLayouts, resultType);
+        var headerId = managedLayoutId(lowerer.catalog, resultType);
         var dataId = managedArrayBackingLayoutId(lowerer, element);
         if element.kind == kindAny || element.kind == kindUnknown || element.kind == kindFloat || headerId <= 0 || dataId <= 0 { return failExpression(lowerer, expression, "Vec.new requires a supported concrete element type and descriptors"); }
         var headerValue = managedI64Constant(lowerer, headerId, source);
@@ -2875,7 +2836,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         var resultType = managedExpressionType(lowerer, info.ty);
         if resultType.kind != kindDict || resultType.value == null { return failExpression(lowerer, expression, "HashMap.new requires a concrete contextual value type"); }
         var valueType = requiredType(resultType.value, managedUnknownType());
-        var mapId = managedLayoutId(lowerer.managedLayouts, resultType);
+        var mapId = managedLayoutId(lowerer.catalog, resultType);
         var bucketsId = managedMapBucketsLayoutId(lowerer, valueType);
         if valueType.kind == kindAny || valueType.kind == kindFloat || mapId <= 0 || bucketsId <= 0 { return failExpression(lowerer, expression, "HashMap.new requires a supported concrete value type and descriptors"); }
         var mapValue = managedI64Constant(lowerer, mapId, source);
@@ -2903,7 +2864,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
             return lowerManagedFloatString(lowerer, argument, source);
         }
         if intrinsic == litString && (argInfo.ty.kind == kindInt || argInfo.ty.kind == kindChar) {
-            var layoutId = managedStringLayoutId(lowerer);
+            var layoutId = lowerer.catalog.stringId;
             var layoutValue = managedI64Constant(lowerer, layoutId, source);
             return managedCallHook(lowerer, "managedStringFromInt", ir.irRawAddress(), [layoutValue.id, argument.id], source);
         }
@@ -2925,7 +2886,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
             return lowerManagedFloatString(lowerer, value, source);
         }
         if receiverTypeForString.kind == kindInt {
-            var stringLayoutValue = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+            var stringLayoutValue = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
             return managedCallHook(lowerer, "managedStringFromInt", ir.irRawAddress(), [stringLayoutValue.id, value.id], source);
         }
         return failExpression(lowerer, expression, "toString is unsupported for managed receiver type " + receiverTypeForString.kind);
@@ -2971,7 +2932,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if method == litStartsWith { return managedCallHook(lowerer, "managedStringStartsWith", irBool(), [receiver.id, args[0].id], source); }
         if method == litEndsWith { return managedCallHook(lowerer, "managedStringEndsWith", irBool(), [receiver.id, args[0].id], source); }
         if method == litIndexOf { return managedCallHook(lowerer, "managedStringIndexOf", irI64(), [receiver.id, args[0].id], source); }
-        var stringLayout = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+        var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
         if method == litSlice { return managedCallHook(lowerer, "managedStringSlice", ir.irRawAddress(), [stringLayout.id, receiver.id, args[0].id, args[1].id], source); }
         if method == litReplace { return managedCallHook(lowerer, "managedStringReplace", ir.irRawAddress(), [stringLayout.id, receiver.id, args[0].id, args[1].id], source); }
         if method == litRepeat { return managedCallHook(lowerer, "managedStringRepeat", ir.irRawAddress(), [stringLayout.id, receiver.id, args[0].id], source); }
@@ -2981,12 +2942,12 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
     }
     if receiverType.kind == kindArray {
         var elementType = managedArrayElementType(receiverType);
-        var elementIsReference = managedLayoutId(lowerer.managedLayouts, elementType) > 0;
+        var elementIsReference = managedLayoutId(lowerer.catalog, elementType) > 0;
         var backingId = managedArrayBackingLayoutId(lowerer, elementType);
         var backing = managedI64Constant(lowerer, backingId, source);
         if method == litJoin {
             if elementType.kind != kindString { return failExpression(lowerer, expression, "Vec.join requires String elements"); }
-            var stringLayout = managedI64Constant(lowerer, managedStringLayoutId(lowerer), source);
+            var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
             return managedCallHook(lowerer, "managedVecJoin", ir.irRawAddress(), [receiver.id, args[0].id, stringLayout.id], source);
         }
         if method == litLen { return managedCallHook(lowerer, "managedVecLength", irI64(), [receiver.id], source); }
@@ -3027,13 +2988,13 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
     }
     if receiverType.kind == kindDict {
         var valueType = requiredType(receiverType.value, managedUnknownType());
-        var valueIsReference = managedLayoutId(lowerer.managedLayouts, valueType) > 0;
+        var valueIsReference = managedLayoutId(lowerer.catalog, valueType) > 0;
         if method == litLen { return managedCallHook(lowerer, "managedMapLength", irI64(), [receiver.id], source); }
         if method == litKeys {
             var keysType = managedExpressionType(lowerer, info.ty);
             if keysType.kind != kindArray { return failExpression(lowerer, expression, "HashMap.keys must produce a checked Vec<string>"); }
             var keyType = managedArrayElementType(keysType);
-            var keyHeaderId = managedLayoutId(lowerer.managedLayouts, keysType);
+            var keyHeaderId = managedLayoutId(lowerer.catalog, keysType);
             var keyDataId = managedArrayBackingLayoutId(lowerer, keyType);
             if keyType.kind != kindString || keyHeaderId <= 0 || keyDataId <= 0 { return failExpression(lowerer, expression, "HashMap.keys requires registered Vec<string> descriptors"); }
             var keyHeader = managedI64Constant(lowerer, keyHeaderId, source);
@@ -3095,10 +3056,10 @@ func lowerManagedStructLiteral(lowerer: FunctionLowerer, expression: Expr, liter
     var maybeInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
     if maybeInfo == null { return failExpression(lowerer, expression, "checked struct literal identity is missing"); }
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
-    var layoutId = managedLayoutId(lowerer.managedLayouts, info.ty);
-    var maybeLayout = findManagedLayout(lowerer.managedLayouts, layoutId);
+    var layoutId = managedLayoutId(lowerer.catalog, info.ty);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
     if maybeLayout == null { return failExpression(lowerer, expression, "struct literal has no owner-matched managed layout"); }
-    var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
     var allocationLayout = allocateValue(lowerer, irI64());
     var source = spanRef(lowerer.sourcePath, literal.span);
     appendInstruction(lowerer, constI64(allocationLayout.id, layoutId, source));
@@ -3137,8 +3098,8 @@ func lowerManagedStructLiteral(lowerer: FunctionLowerer, expression: Expr, liter
             var effectiveValueType = valueInfo.ty;
             if valueInfo.ty.kind == kindNull { effectiveValueType = initInfo.valueType; }
             if valueInfo.ty.kind == initInfo.valueType.kind && managedTypeContainsAny(valueInfo.ty) { effectiveValueType = initInfo.valueType; }
-            if managedTypeHasNullLeaf(valueInfo.ty) && managedNullSpecializationCompatible(valueInfo.ty, initInfo.valueType, lowerer.managedLayouts) { effectiveValueType = initInfo.valueType; }
-            actualLayout = managedLayoutId(lowerer.managedLayouts, effectiveValueType);
+            if managedTypeHasNullLeaf(valueInfo.ty) && managedNullSpecializationCompatible(valueInfo.ty, initInfo.valueType, lowerer.catalog) { effectiveValueType = initInfo.valueType; }
+            actualLayout = managedLayoutId(lowerer.catalog, effectiveValueType);
             valueIsNull = valueInfo.ty.kind == kindNull;
         }
         if field.layoutId > 0 {
@@ -3163,10 +3124,10 @@ func lowerManagedStructLiteral(lowerer: FunctionLowerer, expression: Expr, liter
 
 func lowerManagedTaggedConstructor(lowerer: FunctionLowerer, expression: Expr, args: Vec<Expr>, info: CheckedExprInfo, symbol: ResolvedSymbol): LowerValue {
     var resultType = managedExpressionType(lowerer, info.ty);
-    var outerLayoutId = managedLayoutId(lowerer.managedLayouts, resultType);
-    var maybeOuterLayout = findManagedLayout(lowerer.managedLayouts, outerLayoutId);
+    var outerLayoutId = managedLayoutId(lowerer.catalog, resultType);
+    var maybeOuterLayout = findManagedLayout(lowerer.catalog.layouts, outerLayoutId);
     if maybeOuterLayout == null { return failExpression(lowerer, expression, "tagged constructor has no concrete managed outer layout"); }
-    var outerLayout = requiredManagedLayout(maybeOuterLayout, lowerer.managedLayouts[0]);
+    var outerLayout = requiredManagedLayout(maybeOuterLayout, lowerer.catalog.layouts[0]);
     if outerLayout.fields.len() != 2 || outerLayout.fields[0].name != litTag || outerLayout.fields[1].name != litPayload || outerLayout.fields[1].layoutId != -1 {
         return failExpression(lowerer, expression, "tagged constructor outer descriptor does not match the checked tagged-value schema");
     }
@@ -3174,7 +3135,7 @@ func lowerManagedTaggedConstructor(lowerer: FunctionLowerer, expression: Expr, a
     var payloadTypes: Vec<Type> = [];
     var payloadKey = "";
     if resultType.kind == kindEnum {
-        var maybeNominal = nominalLayoutForType(lowerer.checked, resultType);
+        var maybeNominal = nominalLayoutForType(lowerer.checked, lowerer.catalog, resultType);
         if maybeNominal == null { return failExpression(lowerer, expression, "enum constructor has no exact checked nominal layout"); }
         var nominal = requiredNominalLayout(maybeNominal, lowerer.checked.nominalLayouts[0]);
         if variantIndex < 0 || variantIndex >= nominal.variants.len() || nominal.variants[variantIndex].variantIndex != variantIndex {
@@ -3214,10 +3175,10 @@ func lowerManagedTaggedConstructor(lowerer: FunctionLowerer, expression: Expr, a
     var payloadLayoutId = 0;
     var payloadLayout: ManagedLayout? = null;
     if payloadValues.len() > 0 {
-        payloadLayoutId = findLayoutIdByKey(lowerer.managedLayouts, payloadKey);
-        payloadLayout = findManagedLayout(lowerer.managedLayouts, payloadLayoutId);
+        payloadLayoutId = findLayoutIdByKey(lowerer.catalog, payloadKey);
+        payloadLayout = findManagedLayout(lowerer.catalog.layouts, payloadLayoutId);
         if payloadLayout == null { return failExpression(lowerer, expression, "variant payload has no exact checked descriptor"); }
-        var resolvedPayloadLayout = requiredManagedLayout(payloadLayout, lowerer.managedLayouts[0]);
+        var resolvedPayloadLayout = requiredManagedLayout(payloadLayout, lowerer.catalog.layouts[0]);
         if resolvedPayloadLayout.fields.len() != payloadValues.len() { return failExpression(lowerer, expression, "variant payload descriptor has the wrong field count"); }
     }
     var source = spanRef(lowerer.sourcePath, exprSpan(expression));
@@ -3227,7 +3188,7 @@ func lowerManagedTaggedConstructor(lowerer: FunctionLowerer, expression: Expr, a
         var payloadObjectValue = allocateValue(lowerer, ir.irRawAddress());
         payloadObject = LowerValue { id: payloadObjectValue.id, ty: payloadObjectValue.ty };
         appendInstruction(lowerer, call(payloadObject.id, payloadObject.ty, lowerer.allocateFunctionId, [payloadLayoutValue.id], source));
-        var resolvedPayloadLayout2 = requiredManagedLayout(payloadLayout, lowerer.managedLayouts[0]);
+        var resolvedPayloadLayout2 = requiredManagedLayout(payloadLayout, lowerer.catalog.layouts[0]);
         payloadIndex = 0;
         loop {
             if payloadIndex >= payloadValues.len() { break; }
@@ -3459,11 +3420,11 @@ func lowerTypeOfExpr(lowerer: FunctionLowerer, expression: Expr): IRType? {
             // it as the canonical raw null keeps that contextual fact intact.
             if info.ty.kind == kindNull { return ir.irRawAddress(); }
             var effectiveType = managedExpressionType(lowerer, info.ty);
-            if !managedTypeIsSupported(lowerer.checked, lowerer.managedLayouts, effectiveType, true) {
+            if !managedTypeIsSupported(lowerer.catalog, effectiveType, true) {
                 lowerer.error = lowerError(lowerer.sourcePath, exprSpan(expression).start, "expression type " + info.ty.kind + " is outside the managed aggregate slice or lacks a concrete contextual type");
                 return null;
             }
-            return managedIRType(lowerer.managedLayouts, effectiveType);
+            return managedIRType(lowerer.catalog, effectiveType);
         }
         if !checkedTypeIsSupported(info.ty) {
             lowerer.error = lowerError(lowerer.sourcePath, exprSpan(expression).start, "expression type " + info.ty.kind + " is outside the scalar IR slice");
@@ -3484,7 +3445,7 @@ func lowerTypeOfExpr(lowerer: FunctionLowerer, expression: Expr): IRType? {
                         var maybeExpected = lowerer.expectedType;
                         if maybeExpected != null {
                             var expectedType = requiredType(maybeExpected, managedUnknownType());
-                            if managedTypeIsSupported(lowerer.checked, lowerer.managedLayouts, expectedType, true) && managedIRType(lowerer.managedLayouts, expectedType).kind == IRTypeKind::RawAddress { return ir.irRawAddress(); }
+                            if managedTypeIsSupported(lowerer.catalog, expectedType, true) && managedIRType(lowerer.catalog, expectedType).kind == IRTypeKind::RawAddress { return ir.irRawAddress(); }
                         }
                         return ir.irRawAddress();
                     }
@@ -3510,11 +3471,11 @@ func lowerTypeOfExpr(lowerer: FunctionLowerer, expression: Expr): IRType? {
                 return null;
             }
             var expectedType = requiredType(maybeExpected, managedUnknownType());
-            if !managedTypeIsSupported(lowerer.checked, lowerer.managedLayouts, expectedType, true) {
+            if !managedTypeIsSupported(lowerer.catalog, expectedType, true) {
                 lowerer.error = lowerError(lowerer.sourcePath, exprSpan(expression).start, "aggregate literal contextual type is unsupported or incomplete");
                 return null;
             }
-            return managedIRType(lowerer.managedLayouts, expectedType);
+            return managedIRType(lowerer.catalog, expectedType);
         }
     }
     lowerer.error = lowerError(lowerer.sourcePath, exprSpan(expression).start, "checked expression metadata is missing");
@@ -3963,7 +3924,7 @@ func lowerVariadicPack(lowerer: FunctionLowerer, vectorType: Type, args: Vec<Exp
         lowerer.error = lowerError(lowerer.sourcePath, span.start, "variadic parameter requires a concrete supported element type");
         return LowerValue { id: -1, ty: irVoid() };
     }
-    var vectorLayout = managedLayoutId(lowerer.managedLayouts, vectorType);
+    var vectorLayout = managedLayoutId(lowerer.catalog, vectorType);
     var backingLayout = managedArrayBackingLayoutId(lowerer, elementType);
     if vectorLayout <= 0 || backingLayout <= 0 {
         lowerer.error = lowerError(lowerer.sourcePath, span.start, "variadic parameter has no exact Vec layout");
@@ -3993,7 +3954,7 @@ func lowerVariadicPack(lowerer: FunctionLowerer, vectorType: Type, args: Vec<Exp
             var packedValue: IRValue = packed;
             var elementSource = spanRef(lowerer.sourcePath, exprSpan(args[argumentIndex]));
             var backingNow = managedI64Constant(lowerer, backingLayout, elementSource);
-            if managedLayoutId(lowerer.managedLayouts, elementType) > 0 {
+            if managedLayoutId(lowerer.catalog, elementType) > 0 {
                 if value.ty.kind != IRTypeKind::RawAddress {
                     popScope(lowerer);
                     lowerer.error = lowerError(lowerer.sourcePath, elementSource.start, "variadic reference element is not a canonical managed reference");
@@ -4217,11 +4178,11 @@ func lowerPackedSegmentsFallback(lowerer: FunctionLowerer, expression: Expr, cal
     var pathType = target.symbol.signature.params[0];
     var headerType = target.symbol.signature.params[1];
     var bodyType = target.symbol.signature.params[2];
-    var bodyLayoutId = managedLayoutId(lowerer.managedLayouts, bodyType);
-    var maybeLayout = findManagedLayout(lowerer.managedLayouts, bodyLayoutId);
+    var bodyLayoutId = managedLayoutId(lowerer.catalog, bodyType);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, bodyLayoutId);
     if maybeLayout == null { return failExpression(lowerer, expression, "packed buffer layout is missing"); }
-    var layout = requiredManagedLayout(maybeLayout, lowerer.managedLayouts[0]);
-    if layout.payloadBytes != 24 || layout.fields.len() != 3 || layout.fields[0].name != "lanes" || layout.fields[0].offset != 0 || layout.fields[0].kind != IRTypeKind::RawAddress || layout.fields[0].layoutId != managedLayoutId(lowerer.managedLayouts, headerType) || layout.fields[1].name != "length" || layout.fields[1].offset != 8 || layout.fields[1].kind != IRTypeKind::I64 || layout.fields[2].name != "magic" || layout.fields[2].offset != 16 || layout.fields[2].kind != IRTypeKind::I64 { return failExpression(lowerer, expression, "packed buffer layout does not match the checked writer"); }
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
+    if layout.payloadBytes != 24 || layout.fields.len() != 3 || layout.fields[0].name != "lanes" || layout.fields[0].offset != 0 || layout.fields[0].kind != IRTypeKind::RawAddress || layout.fields[0].layoutId != managedLayoutId(lowerer.catalog, headerType) || layout.fields[1].name != "length" || layout.fields[1].offset != 8 || layout.fields[1].kind != IRTypeKind::I64 || layout.fields[2].name != "magic" || layout.fields[2].offset != 16 || layout.fields[2].kind != IRTypeKind::I64 { return failExpression(lowerer, expression, "packed buffer layout does not match the checked writer"); }
     var path = lowerExprExpected(lowerer, callExpr.args[0], pathType);
     if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
     var header = lowerExprExpected(lowerer, callExpr.args[1], headerType);
@@ -4357,8 +4318,8 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
                 var effectiveArgumentType = argumentInfo.ty;
                 if argumentInfo.ty.kind == kindNull { effectiveArgumentType = argumentExpectedType; }
                 if argumentInfo.ty.kind == argumentExpectedType.kind && managedTypeContainsAny(argumentInfo.ty) { effectiveArgumentType = argumentExpectedType; }
-                if managedTypeHasNullLeaf(argumentInfo.ty) && managedNullSpecializationCompatible(argumentInfo.ty, argumentExpectedType, lowerer.managedLayouts) { effectiveArgumentType = argumentExpectedType; }
-                actualLayout = managedLayoutId(lowerer.managedLayouts, effectiveArgumentType);
+                if managedTypeHasNullLeaf(argumentInfo.ty) && managedNullSpecializationCompatible(argumentInfo.ty, argumentExpectedType, lowerer.catalog) { effectiveArgumentType = argumentExpectedType; }
+                actualLayout = managedLayoutId(lowerer.catalog, effectiveArgumentType);
                 isNullArgument = argumentInfo.ty.kind == kindNull;
             }
             if actualLayout != target.parameterLayouts[parameterIndex] && !isNullArgument {
@@ -4389,12 +4350,12 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         return failExpression(lowerer, expression, "call has more arguments than the function signature");
     }
     var resultType = toIRType(info.ty);
-    if lowerer.managed { resultType = managedIRType(lowerer.managedLayouts, info.ty); }
+    if lowerer.managed { resultType = managedIRType(lowerer.catalog, info.ty); }
     if resultType.kind != target.returnType.kind {
         return failExpression(lowerer, expression, "checked call result does not match its resolved function signature");
     }
     if lowerer.managed && target.returnLayout > 0 {
-        var resultLayout = managedLayoutId(lowerer.managedLayouts, info.ty);
+        var resultLayout = managedLayoutId(lowerer.catalog, info.ty);
         if resultLayout != target.returnLayout {
             return failExpression(lowerer, expression, "checked call result has a different nominal managed layout");
         }
@@ -4654,7 +4615,7 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
                 if maybeLeftInfo != null { var leftInfo: CheckedExprInfo = maybeLeftInfo; leftType = leftInfo.ty; }
                 if maybeRightInfo != null { var rightInfo: CheckedExprInfo = maybeRightInfo; rightType = rightInfo.ty; }
                 if binary.op == opAdd && leftType.kind == kindString && rightType.kind == kindString {
-                    var layoutValue = managedI64Constant(lowerer, managedStringLayoutId(lowerer), spanRef(lowerer.sourcePath, binary.span));
+                    var layoutValue = managedI64Constant(lowerer, lowerer.catalog.stringId, spanRef(lowerer.sourcePath, binary.span));
                     return managedCallHook(lowerer, "managedStringConcat", ir.irRawAddress(), [layoutValue.id, left.id, right.id], spanRef(lowerer.sourcePath, binary.span));
                 }
                 if (binary.op == opEq || binary.op == opNe) && managedTypeIsString(leftType) && managedTypeIsString(rightType) && (leftType.kind == kindNullable || rightType.kind == kindNullable) {
@@ -4883,7 +4844,7 @@ func lowerDeclaration(lowerer: FunctionLowerer, statement: Stmt, name: string, i
                     _ => {},
                 }
             }
-            if !managedTypeIsSupported(lowerer.checked, lowerer.managedLayouts, binding.ty, nullOnlyNullable) {
+            if !managedTypeIsSupported(lowerer.catalog, binding.ty, nullOnlyNullable) {
                 lowerer.error = lowerError(lowerer.sourcePath, span.start, "local '" + name + "' has unsupported managed type " + binding.ty.kind);
                 return;
             }
@@ -4894,9 +4855,9 @@ func lowerDeclaration(lowerer: FunctionLowerer, statement: Stmt, name: string, i
         var initializerValue = lowerExprExpected(lowerer, initializer, binding.ty);
         if lowerer.error != emptyString { return; }
         var expectedType = toIRType(binding.ty);
-        if lowerer.managed { expectedType = managedIRType(lowerer.managedLayouts, binding.ty); }
+        if lowerer.managed { expectedType = managedIRType(lowerer.catalog, binding.ty); }
         var matches = initializerValue.ty.kind == expectedType.kind;
-        if lowerer.managed && managedLayoutId(lowerer.managedLayouts, binding.ty) > 0 {
+        if lowerer.managed && managedLayoutId(lowerer.catalog, binding.ty) > 0 {
             var initialLayout = 0;
             var isNull = false;
             var maybeInitializerInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, initializer);
@@ -4905,11 +4866,11 @@ func lowerDeclaration(lowerer: FunctionLowerer, statement: Stmt, name: string, i
                 var effectiveInitializerType = initializerInfo.ty;
                 if initializerInfo.ty.kind == kindNull { effectiveInitializerType = binding.ty; }
                 if initializerInfo.ty.kind == binding.ty.kind && managedTypeContainsAny(initializerInfo.ty) { effectiveInitializerType = binding.ty; }
-                if managedTypeHasNullLeaf(initializerInfo.ty) && managedNullSpecializationCompatible(initializerInfo.ty, binding.ty, lowerer.managedLayouts) { effectiveInitializerType = binding.ty; }
-                initialLayout = managedLayoutId(lowerer.managedLayouts, effectiveInitializerType);
+                if managedTypeHasNullLeaf(initializerInfo.ty) && managedNullSpecializationCompatible(initializerInfo.ty, binding.ty, lowerer.catalog) { effectiveInitializerType = binding.ty; }
+                initialLayout = managedLayoutId(lowerer.catalog, effectiveInitializerType);
                 isNull = initializerInfo.ty.kind == kindNull;
             }
-            matches = initializerValue.ty.kind == IRTypeKind::RawAddress && (initialLayout == managedLayoutId(lowerer.managedLayouts, binding.ty) || isNull);
+            matches = initializerValue.ty.kind == IRTypeKind::RawAddress && (initialLayout == managedLayoutId(lowerer.catalog, binding.ty) || isNull);
         }
         if initializerValue.id < 0 || initializerValue.ty.kind == IRTypeKind::Void || !matches {
             lowerer.error = lowerError(lowerer.sourcePath, span.start, "local initializer does not produce its checked scalar type");
@@ -4917,7 +4878,7 @@ func lowerDeclaration(lowerer: FunctionLowerer, statement: Stmt, name: string, i
         }
         var identity = "local:" + binding.declarationKey + ":" + binding.name;
         var layoutId = 0;
-        if lowerer.managed { layoutId = managedLayoutId(lowerer.managedLayouts, binding.ty); }
+        if lowerer.managed { layoutId = managedLayoutId(lowerer.catalog, binding.ty); }
         bindLocal(lowerer, name, identity, binding.isConst, layoutId, irValue(initializerValue.id, initializerValue.ty));
         return;
     }
@@ -4955,8 +4916,8 @@ func lowerReturn(lowerer: FunctionLowerer, statement: ReturnStmt) {
             var effectiveReturnType = info.ty;
             if info.ty.kind == kindNull { effectiveReturnType = returnExpectedType; }
             if info.ty.kind == returnExpectedType.kind && managedTypeContainsAny(info.ty) { effectiveReturnType = returnExpectedType; }
-            if managedTypeHasNullLeaf(info.ty) && managedNullSpecializationCompatible(info.ty, returnExpectedType, lowerer.managedLayouts) { effectiveReturnType = returnExpectedType; }
-            actualLayout = managedLayoutId(lowerer.managedLayouts, effectiveReturnType);
+            if managedTypeHasNullLeaf(info.ty) && managedNullSpecializationCompatible(info.ty, returnExpectedType, lowerer.catalog) { effectiveReturnType = returnExpectedType; }
+            actualLayout = managedLayoutId(lowerer.catalog, effectiveReturnType);
             isNull = info.ty.kind == kindNull;
         }
         if actualLayout != lowerer.plan.returnLayout && !isNull {
@@ -5324,8 +5285,8 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
                     var assignedInfo = requiredCheckedExprInfo(maybeAssignedInfo, lowerer.checked.expressions[0]);
                     var effectiveAssignedType = assignedInfo.ty;
                     if assignedInfo.ty.kind == kindNull || (assignedInfo.ty.kind == assignmentExpectedType.kind && managedTypeContainsAny(assignedInfo.ty)) { effectiveAssignedType = assignmentExpectedType; }
-                    if managedTypeHasNullLeaf(assignedInfo.ty) && managedNullSpecializationCompatible(assignedInfo.ty, assignmentExpectedType, lowerer.managedLayouts) { effectiveAssignedType = assignmentExpectedType; }
-                    assignedLayout = managedLayoutId(lowerer.managedLayouts, effectiveAssignedType);
+                    if managedTypeHasNullLeaf(assignedInfo.ty) && managedNullSpecializationCompatible(assignedInfo.ty, assignmentExpectedType, lowerer.catalog) { effectiveAssignedType = assignmentExpectedType; }
+                    assignedLayout = managedLayoutId(lowerer.catalog, effectiveAssignedType);
                     assignedNull = assignedInfo.ty.kind == kindNull;
                 }
                 if assignedLayout != location.binding.layoutId && !assignedNull {
@@ -5364,8 +5325,8 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
                     var rightInfo: CheckedExprInfo = maybeRightInfo;
                     var effectiveRightType = rightInfo.ty;
                     if rightInfo.ty.kind == kindNull || (rightInfo.ty.kind == expectedFieldType.kind && managedTypeContainsAny(rightInfo.ty)) { effectiveRightType = expectedFieldType; }
-                    if managedTypeHasNullLeaf(rightInfo.ty) && managedNullSpecializationCompatible(rightInfo.ty, expectedFieldType, lowerer.managedLayouts) { effectiveRightType = expectedFieldType; }
-                    rightLayout = managedLayoutId(lowerer.managedLayouts, effectiveRightType);
+                    if managedTypeHasNullLeaf(rightInfo.ty) && managedNullSpecializationCompatible(rightInfo.ty, expectedFieldType, lowerer.catalog) { effectiveRightType = expectedFieldType; }
+                    rightLayout = managedLayoutId(lowerer.catalog, effectiveRightType);
                     rightIsNull = rightInfo.ty.kind == kindNull;
                 }
                 matchesField = right.ty.kind == IRTypeKind::RawAddress && (rightLayout == field.layoutId || rightIsNull);
@@ -5401,7 +5362,7 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             if owner.id < 0 || owner.ty.kind != IRTypeKind::RawAddress { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment owner is not a canonical reference"); return; }
             if ownerType.kind == kindArray {
                 var elementType = managedArrayElementType(ownerType);
-                var isReference = managedLayoutId(lowerer.managedLayouts, elementType) > 0;
+                var isReference = managedLayoutId(lowerer.catalog, elementType) > 0;
                 var helper = "managedVecSetI64";
                 var stored = right;
                 if isReference { helper = "managedVecSetReference"; }
@@ -5412,7 +5373,7 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             }
             if ownerType.kind == kindDict {
             var valueType = requiredType(ownerType.value, managedUnknownType());
-                var isReference = managedLayoutId(lowerer.managedLayouts, valueType) > 0;
+                var isReference = managedLayoutId(lowerer.catalog, valueType) > 0;
                 var helper = "managedMapSetI64";
                 var stored = right;
                 var nodeLayout = managedI64Constant(lowerer, managedMapNodeLayoutId(lowerer, valueType), spanRef(lowerer.sourcePath, statement.span));
@@ -5472,7 +5433,7 @@ func unknownEffectsFor(parameters: int): EffectSummary {
     return effectSummary(factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), escapes, escapeUnknown());
 }
 
-func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, managed: bool, managedLayouts: Vec<ManagedLayout>, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
+func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, managed: bool, catalog: ManagedCatalog, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
     var parameterValues: Vec<IRValue> = [];
     var parameterIndex = 0;
     loop {
@@ -5484,7 +5445,7 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         checked: checked,
         bindingIndex: bindingIndex,
         managed: managed,
-        managedLayouts: managedLayouts,
+        catalog: catalog,
         allocateFunctionId: allocateFunctionId,
         storeReferenceFunctionId: storeReferenceFunctionId,
         collectFunctionId: collectFunctionId,
@@ -5555,7 +5516,7 @@ func planGlobalSlot(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<i
     }
     if !supported { return Result.Err(lowerError(sourcePath, span.start, "top-level value '" + name + "' has unsupported type " + binding.ty.kind)); }
     var layoutId = 0;
-    if managed { layoutId = managedLayoutId(catalog.layouts, binding.ty); }
+    if managed { layoutId = managedLayoutId(catalog, binding.ty); }
     return Result.Ok(GlobalSlot { moduleId: moduleId, name: name, sourcePath: sourcePath, isConst: isConst, slot: slotIndex, ty: binding.ty, layoutId: layoutId, initializer: initializer, span: span });
 }
 
@@ -5736,7 +5697,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
             match statement {
                 Stmt::FuncDecl(declaration) => {
                     var isEntrySource = unit.sourcePath == checked.entryPath;
-                    var maybePlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog.layouts);
+                    var maybePlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog);
                     if maybePlan.isErr() { return Result.Err(maybePlan.unwrapErr()); }
                     var plan = maybePlan.unwrap();
                     var key = bindingLookupKey(plan.sourcePath, plan.moduleId, "", plan.sourceName);
@@ -5797,7 +5758,6 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     }
 
     var functions: Vec<IRFunction> = [];
-    var managedLayouts = catalog.layouts;
     var allocateFunctionId = -1;
     var storeReferenceFunctionId = -1;
     var collectFunctionId = -1;
@@ -5823,7 +5783,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     var functionIndex = 0;
     loop {
         if functionIndex >= plans.len() { break; }
-        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, planIndices, managed, managedLayouts, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
+        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, planIndices, managed, catalog, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
         if lowered.isErr() { return Result.Err(lowered.unwrapErr()); }
         functions.push(pruneReachableBlocks(lowered.unwrap()));
         functionIndex = functionIndex + 1;
@@ -6086,18 +6046,14 @@ func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, all
 }
 
 pub func lowerProgram(checked: CheckedProgram): Result<IRProgram, string> {
-    beginLayoutCache();
-    var emptyCatalog = ManagedCatalog { layouts: [], variableLayouts: [], error: emptyString };
+    var emptyCatalog = emptyManagedCatalog();
     var core = lowerProgramCore(checked, false, emptyCatalog);
-    finishLayoutCache();
     if core.isErr() { return Result.Err(core.unwrapErr()); }
     return Result.Ok(core.unwrap().program);
 }
 
 pub func lowerManagedProgram(checked: CheckedProgram): Result<ManagedProgram, string> {
-    beginLayoutCache();
     var layoutsResult = buildManagedLayouts(checked);
-    finishLayoutCache();
     if layoutsResult.isErr() { return Result.Err(layoutsResult.unwrapErr()); }
     var catalog = layoutsResult.unwrap();
     var coreResult = lowerProgramCore(checked, true, catalog);
