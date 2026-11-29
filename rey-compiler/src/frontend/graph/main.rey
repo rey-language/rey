@@ -3,7 +3,7 @@ import lexer;
 import parser;
 import parser::ast::{ImportStmt, ImportSourceKind, Program, Stmt};
 import typecheck::{CheckedProgram, ImportEdge, SourceGraph, SourceUnit, TypeError, typecheckGraphWithRuntime};
-import diagnostics::{Diagnostic, Severity, formatDiagnostic, spanFromOffsets, unknownSpan};
+import diagnostics::{Diagnostic, Severity, Span, formatDiagnostic, spanFromOffsets, unknownSpan};
 
 pub struct EmbeddedSource {
     pub path: string,
@@ -451,26 +451,57 @@ func sourceForPath(units: Vec<SourceUnit>, path: string): string {
     return "";
 }
 
+struct DiagnosticLineIndex {
+    pub length: int,
+    pub starts: Vec<int>,
+}
+
+func diagnosticLineIndex(source: string): DiagnosticLineIndex {
+    var starts: Vec<int> = [0];
+    var offset = 0;
+    while offset < source.len() {
+        if int(source[offset]) == 10 { starts.push(offset + 1); }
+        offset += 1;
+    }
+    return DiagnosticLineIndex { length: source.len(), starts: starts };
+}
+
+func indexedDiagnosticSpan(lines: DiagnosticLineIndex, offset: int): Span {
+    if offset < 0 || offset > lines.length { return unknownSpan(); }
+    var low = 0;
+    var high = lines.starts.len();
+    while high - low > 1 {
+        var middle = low + (high - low) / 2;
+        if lines.starts[middle] <= offset { low = middle; }
+        else { high = middle; }
+    }
+    return Span { start: offset, end: offset, line: low + 1, column: offset - lines.starts[low] + 1 };
+}
+
 func typeErrorsToString(units: Vec<SourceUnit>, errors: Vec<TypeError>): string {
-    var out = "";
+    var diagnostics: Vec<string> = [];
+    var lineIndices: HashMap<string, DiagnosticLineIndex> = HashMap.new();
     var i = 0;
     loop {
         if i >= errors.len() { break; }
         var error = errors[i];
-        if i > 0 { out = out + "\n"; }
-        var source = sourceForPath(units, error.sourcePath);
         var span = unknownSpan();
-        if error.span >= 0 { span = spanFromOffsets(source, error.span, error.span); }
-        out = out + formatDiagnostic(Diagnostic {
+        if error.span >= 0 {
+            if !lineIndices.has(error.sourcePath) {
+                lineIndices.set(error.sourcePath, diagnosticLineIndex(sourceForPath(units, error.sourcePath)));
+            }
+            span = indexedDiagnosticSpan(lineIndices.get(error.sourcePath), error.span);
+        }
+        diagnostics.push(formatDiagnostic(Diagnostic {
             severity: Severity::Error,
             code: "V04-FRONTEND-GRAPH",
             message: error.message,
             filePath: error.sourcePath,
             span: span,
-        });
+        }));
         i = i + 1;
     }
-    return out;
+    return diagnostics.join("\n");
 }
 
 pub func checkSourceFileGraph(entryPath: string, stdRoot: string): Result<CheckedProgram, string> {
