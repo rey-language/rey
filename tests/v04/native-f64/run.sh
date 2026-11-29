@@ -13,6 +13,13 @@ OUT=$2
 case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac
 SUITE=$4
 test -x "$REY" || { echo "FAIL f64 $SUITE: compiler is not executable: $REY" >&2; exit 1; }
+if [ -n "${REY_EXPECTED_SEED_SHA256:-}" ]; then
+    actual_sha=$(sha256sum "$REY")
+    test "${actual_sha%% *}" = "$REY_EXPECTED_SEED_SHA256" || {
+        echo "FAIL f64 $SUITE: compiler does not match REY_EXPECTED_SEED_SHA256" >&2
+        exit 1
+    }
+fi
 if [ -e "$OUT" ]; then
     attempt=2
     while [ -e "$OUT/attempt-$attempt" ]; do attempt=$((attempt + 1)); done

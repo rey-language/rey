@@ -439,6 +439,9 @@ def main():
     args = parser.parse_args()
     check_lock()
     seed = Path(args.seed).resolve(strict=True)
+    expected_seed_hash = os.environ.get("REY_EXPECTED_SEED_SHA256")
+    if expected_seed_hash and sha256(seed) != expected_seed_hash:
+        raise RuntimeError("SEED does not match REY_EXPECTED_SEED_SHA256")
     source = Path(args.source).resolve(strict=True)
     out = Path(args.out).resolve()
     if args.suite:
