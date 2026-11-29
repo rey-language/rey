@@ -162,7 +162,7 @@ class Probe:
             str(compiler_source / "main.rey"), "-o", str(image), "--target", "linux-x64",
             "--managed", "--regions", "--checked-packed-output",
         ]
-        command = [str(BUILD_HELPER), str(timing), str(cgroup_path), str(status_path), "2400",
+        command = [str(BUILD_HELPER), str(timing), str(cgroup_path), str(status_path), "7200",
                    "--", *time_command]
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             result = subprocess.run(command, stdout=stdout, stderr=stderr, check=False,

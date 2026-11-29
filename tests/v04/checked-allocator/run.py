@@ -244,7 +244,8 @@ class Runner:
         run_env = dict(os.environ)
         run_env["REY_CHECKED_ALLOCATOR_DRIVER"] = str(self.driver)
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            result = limited(command, 18000, stdout=stdout, stderr=stderr, env=run_env)
+            # Includes the long static build and the entire native/evaluator matrix.
+            result = limited(command, 28800, stdout=stdout, stderr=stderr, env=run_env)
         self.results["repeat_gates"] = {
             "status": result.returncode,
             "stdout": str(stdout_path),
