@@ -170,7 +170,8 @@ class UncappedRegionGate:
             self.command(label, command, timeout=timeout, build=True, heavy=heavy)
             self.module.require(Path(output).is_file(),
                                 label + ": trusted compiler driver emitted no image")
-            Path(output).chmod(Path(output).stat().st_mode | 0o111)
+            self.module.require(os.access(Path(output), os.X_OK),
+                                label + ": compiler did not publish an executable image")
             return Path(output)
         return self.module.RegionGate.build_executable(
             self, label, source_file, output, runtime_root=runtime_root,
@@ -359,7 +360,8 @@ def run_r02(seed, source, out):
             command = [str(driver), str(self.fixture_source), str(self.runtime), str(self.binary)]
             self.invoke("build-current-source-teardown-fixture", command, 600, build=True)
             module.require(self.binary.is_file(), "trusted runtime driver emitted no fixture image")
-            self.binary.chmod(self.binary.stat().st_mode | 0o111)
+            module.require(os.access(self.binary, os.X_OK),
+                           "compiler did not publish an executable fixture")
             self.results["fixture_sha256"] = module.sha256(self.binary)
             self.results["trusted_runtime_driver"] = {
                 "path": str(driver), "sha256": module.sha256(driver),

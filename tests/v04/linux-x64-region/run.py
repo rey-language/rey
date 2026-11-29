@@ -125,7 +125,7 @@ class RegionGate:
             "source": str(self.source),
             "platform": platform.platform(),
             "machine": platform.machine(),
-            "permission_setup": "chmod is used only on generated test executables",
+            "permission_setup": "compiler executable permissions are asserted",
             "build_wrapper": str(self.source / "scripts/v04-linux-x64-budget.sh"),
             "commands": [],
             "tests": {},
@@ -501,8 +501,8 @@ class RegionGate:
             command += ["--runtime-root", str(runtime_root)]
         self.command(label, command, timeout=timeout, build=True, heavy=heavy)
         require(Path(output).is_file(), label + ": compiler reported success without an image")
-        # Permission changes here apply only to generated test drivers.
-        Path(output).chmod(Path(output).stat().st_mode | 0o111)
+        self.module.require(os.access(Path(output), os.X_OK),
+                            label + ": compiler did not publish an executable image")
         return Path(output)
 
     def build_drivers(self):
@@ -651,8 +651,8 @@ class RegionGate:
                 self.command("build-" + mode + "-" + case, command, timeout=600,
                              build=True, heavy=False)
                 require(image.is_file(), "compiler reported success without native fixture image: " + case)
-                # This is test-fixture setup only; it does not repair a release artifact.
-                image.chmod(image.stat().st_mode | 0o111)
+                require(os.access(image, os.X_OK),
+                        "compiler did not publish an executable native fixture: " + case)
                 item, stdout, stderr = self.command(
                     "run-" + mode + "-" + case, [str(image)], timeout=300,
                     expected_status=expected["status"], expected_stdout=expected["stdout"].encode(),
@@ -723,8 +723,7 @@ class RegionGate:
                                    + str(direct_codes[name]) + "\n").encode(), name + " driver output")
             image = generated / ("linux-x64-" + name)
             require(image.is_file(), name + ": fixture driver did not emit a Linux x64 image")
-            # The generated image is test-only; setup permission is not a compiler release-path check.
-            image.chmod(image.stat().st_mode | 0o111)
+            require(os.access(image, os.X_OK), name + ": compiler did not publish an executable image")
             item, native_stdout, native_stderr = self.command(
                 "run-direct-" + name, [str(image)], timeout=300,
                 expected_status=expected["status"], expected_stdout=expected["stdout"].encode(),
@@ -823,7 +822,7 @@ class RegionGate:
                     name + ": ordinary source did not reject the raw runtime intrinsic")
             image = generated / ("linux-x64-" + name)
             require(image.is_file(), name + ": fixture driver did not emit a Linux x64 image")
-            image.chmod(image.stat().st_mode | 0o111)
+            require(os.access(image, os.X_OK), name + ": compiler did not publish an executable image")
             item, native_stdout, native_stderr = self.command(
                 "run-reclamation-" + name,
                 [str(image)], timeout=300, expected_status=expected["status"],

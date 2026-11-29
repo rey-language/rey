@@ -182,7 +182,7 @@ class Runner:
         require(cgroup.get("memory.max") == "max" and cgroup.get("memory.swap.max") == "max"
                 and cgroup.get("memory.peak", 0) > 0,
                 "functional driver uncapped cgroup peak was not recorded")
-        image.chmod(image.stat().st_mode | 0o111)
+        require(os.access(image, os.X_OK), "compiler did not publish an executable functional fixture")
         return image
 
     def run_functional_cases(self, image):

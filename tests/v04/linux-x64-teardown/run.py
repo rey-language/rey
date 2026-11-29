@@ -94,7 +94,7 @@ class Runner:
             "source": str(self.source),
             "platform": platform.platform(),
             "machine": platform.machine(),
-            "permission_setup": "chmod is applied only to the generated test fixture executable",
+            "permission_setup": "compiler executable permissions are asserted",
             "commands": [],
             "walks": {},
             "faults": {},
@@ -318,7 +318,7 @@ class Runner:
                    "--target", "linux-x64", "--regions", "--managed", "--runtime-root", str(self.runtime)]
         self.invoke("build-current-source-teardown-fixture", command, 600, build=True)
         require(self.binary.is_file(), "fixture build succeeded without an image")
-        self.binary.chmod(self.binary.stat().st_mode | 0o111)
+        require(os.access(self.binary, os.X_OK), "compiler did not publish an executable fixture")
         self.results["fixture_sha256"] = sha256(self.binary)
         self.fixture_image = self.binary
         self.save()

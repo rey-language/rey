@@ -259,7 +259,7 @@ class Probe:
         require(cgroup.get("memory.max") == "max" and cgroup.get("memory.swap.max") == "max"
                 and cgroup.get("memory.peak", 0) > 0,
                 "compiler driver uncapped cgroup peak was not captured")
-        image.chmod(image.stat().st_mode | 0o111)
+        require(os.access(image, os.X_OK), "compiler did not publish an executable allocator driver")
         self.driver = image
         return image
 
@@ -309,7 +309,7 @@ class Probe:
         require(result.returncode == 0 and image.is_file(),
                 "compiler build failed for " + runtime_name
                 + " with status " + str(result.returncode) + "; see " + str(stderr_path))
-        image.chmod(image.stat().st_mode | 0o111)
+        require(os.access(image, os.X_OK), "compiler did not publish an executable image for " + runtime_name)
         require(peak is not None, "compiler peak RSS was not captured for " + runtime_name)
         require(cgroup.get("memory.max") == "max" and cgroup.get("memory.swap.max") == "max"
                 and cgroup.get("memory.peak", 0) > 0,
