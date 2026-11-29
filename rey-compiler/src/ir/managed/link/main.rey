@@ -89,6 +89,7 @@ func runtimeSourcesForTarget(root: string, target: string, sources: Vec<Embedded
         hostSource = hostSource + "\npub func hostOutputSafetySupported(): bool \x7B return false; \x7D\n" +
             "pub func hostOpenat(directory: int, path: __rey_raw_address, flags: int, mode: int): int \x7B return -1; \x7D\n" +
             "pub func hostFstat(fd: int, buffer: __rey_raw_address): int \x7B return -1; \x7D\n" +
+            "pub func hostFchmod(fd: int, mode: int): int \x7B return -1; \x7D\n" +
             "pub func hostRenameat2(oldDirectory: int, oldPath: __rey_raw_address, newDirectory: int, newPath: __rey_raw_address, flags: int): int \x7B return -1; \x7D\n" +
             "pub func hostUnlinkat(directory: int, path: __rey_raw_address, flags: int): int \x7B return -1; \x7D\n";
     }
