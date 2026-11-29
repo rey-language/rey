@@ -87,6 +87,13 @@ func blockIndex(function: IRFunction, blockId: int): int {
     return -1;
 }
 
+func flowBlockIndex(function: IRFunction, indices: HashMap<string, int>, indexed: bool, id: int): int {
+    if !indexed { return blockIndex(function, id); }
+    var key = id.toString();
+    if indices.has(key) { return indices.get(key); }
+    return -1;
+}
+
 func allocationIndex(allocations: Vec<ManagedAllocation>, functionId: int, resultId: int): int {
     var index = 0;
     loop { if index >= allocations.len() { break; } if allocations[index].functionId == functionId && allocations[index].resultId == resultId { return index; } index = index + 1; }
@@ -156,6 +163,17 @@ func allocationSource(function: IRFunction, blockId: int, resultId: int, allocat
 
 func flowEdges(function: IRFunction, budget: Vec<int>): Vec<FlowEdge> {
     var edges: Vec<FlowEdge> = [];
+    var blockIndices: HashMap<string, int> = HashMap.new();
+    var indexed = budget[0] >= function.blocks.len();
+    // Keep the original charged traversal when the budget cannot cover it.
+    if indexed {
+        var at = 0;
+        while at < function.blocks.len() {
+            var key = function.blocks[at].id.toString();
+            if !blockIndices.has(key) { blockIndices.set(key, at); }
+            at += 1;
+        }
+    }
     var blockAt = 0;
     loop {
         if blockAt >= function.blocks.len() { break; }
@@ -163,7 +181,7 @@ func flowEdges(function: IRFunction, budget: Vec<int>): Vec<FlowEdge> {
         var block = function.blocks[blockAt];
         var term = block.terminator;
         if term.kind == TerminatorKind::Jump {
-            var targetAt = blockIndex(function, term.targetBlockId);
+            var targetAt = flowBlockIndex(function, blockIndices, indexed, term.targetBlockId);
             if targetAt >= 0 {
                 var target = function.blocks[targetAt];
                 var argAt = 0;
@@ -174,13 +192,13 @@ func flowEdges(function: IRFunction, budget: Vec<int>): Vec<FlowEdge> {
                 }
             }
         } else if term.kind == TerminatorKind::Branch {
-            var trueAt = blockIndex(function, term.trueTargetBlockId);
+            var trueAt = flowBlockIndex(function, blockIndices, indexed, term.trueTargetBlockId);
             if trueAt >= 0 {
                 var target = function.blocks[trueAt];
                 var argAt = 0;
                 loop { if argAt >= term.trueArgs.len() || argAt >= target.params.len() { break; } edges.push(FlowEdge { arg: term.trueArgs[argAt], param: target.params[argAt].id }); argAt = argAt + 1; }
             }
-            var falseAt = blockIndex(function, term.falseTargetBlockId);
+            var falseAt = flowBlockIndex(function, blockIndices, indexed, term.falseTargetBlockId);
             if falseAt >= 0 {
                 var target = function.blocks[falseAt];
                 var argAt = 0;
