@@ -40,6 +40,9 @@ func fixtureProgram(): IRProgram {
     var emptySummary = ir.effectSummary(Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::Unknown, Fact::No, [], Escape::Unknown);
     var entry = ir.irFunction(1, ir.functionKey("layout-negative", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [], ir.returnVoid(source()))], emptySummary);
     var functions: Vec<IRFunction> = [entry];
+    functions.push(fixtureBinding(20, "allocate", [ir.irI64()], ir.irRawAddress()));
+    functions.push(fixtureBinding(21, "store", [ir.irRawAddress(), ir.irI64(), ir.irRawAddress()], ir.irVoid()));
+    functions.push(fixtureBinding(22, "collect", [], ir.irVoid()));
     functions.push(fixtureBinding(100, "create", [ir.irRawAddress()], ir.irRawAddress()));
     functions.push(fixtureBinding(101, "destroy", [ir.irRawAddress()], ir.irVoid()));
     functions.push(fixtureBinding(102, "storeReference", [ir.irRawAddress(), ir.irRawAddress(), ir.irI64(), ir.irRawAddress()], ir.irVoid()));
