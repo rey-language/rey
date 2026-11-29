@@ -24,12 +24,19 @@ pub func pruneUnreachableImageFunctions(program: IRProgram): Result<IRProgram, s
             var instructionIndex = 0;
             while instructionIndex < instructions.len() {
                 var instruction = instructions[instructionIndex];
-                if instruction.kind == InstructionKind::Call {
+                if instruction.kind == InstructionKind::FunctionRef || instruction.kind == InstructionKind::Call {
                     var calleeKey = instruction.functionId.toString();
                     if !functionIndices.has(calleeKey) { return Result.Err("managed reachability: call target is missing"); }
                     if !reachable.has(calleeKey) {
                         reachable.set(calleeKey, true);
                         pending.push(instruction.functionId);
+                    }
+                } else if instruction.kind == InstructionKind::CallIndirect {
+                    var targetIndex = 0;
+                    while targetIndex < program.functions.len() {
+                        var targetKey = program.functions[targetIndex].id.toString();
+                        if !reachable.has(targetKey) { reachable.set(targetKey, true); pending.push(program.functions[targetIndex].id); }
+                        targetIndex += 1;
                     }
                 }
                 instructionIndex += 1;

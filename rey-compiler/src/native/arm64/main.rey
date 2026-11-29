@@ -358,6 +358,14 @@ func emitRawAddressCheck(emitter: Emitter, addressRegister: int, aligned: bool, 
 }
 
 func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTable, instruction: Instruction, overflowOffset: int, targetOS: string): void {
+    if instruction.kind == InstructionKind::FunctionRef {
+        var addressOffset = emitter.bytes.len();
+        emitWord(emitter, 2415919113);
+        emitWord(emitter, 2432694569);
+        addFixup(emitter, addressOffset, 7, instruction.functionId, -1, -1, 0);
+        putStore(emitter, 9, slotOffset(slots, instruction.resultId));
+        return;
+    }
     if instruction.kind == InstructionKind::ConstI64 {
         putConstant(emitter, 9, instruction.immediate);
         putStore(emitter, 9, slotOffset(slots, instruction.resultId));
@@ -538,6 +546,23 @@ func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTab
         addFixup(emitter, branchOffset, 5, -1, -1, overflowOffset, 0);
         return;
     }
+    if instruction.kind == InstructionKind::CallIndirect {
+        var argumentIndex = 9;
+        while argumentIndex < instruction.operands.len() {
+            putLoad(emitter, 9, slotOffset(slots, instruction.operands[argumentIndex]));
+            putStore(emitter, 9, (argumentIndex - 9) * 8);
+            argumentIndex += 1;
+        }
+        argumentIndex = 0;
+        while argumentIndex < instruction.indirectSignature.parameterTypes.len() && argumentIndex < 8 {
+            putLoad(emitter, argumentIndex, slotOffset(slots, instruction.operands[argumentIndex + 1]));
+            argumentIndex += 1;
+        }
+        putLoad(emitter, 16, slotOffset(slots, instruction.operands[0]));
+        emitWord(emitter, 3594455552);
+        if instruction.resultId >= 0 { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
+        return;
+    }
     if instruction.kind == InstructionKind::Call {
         var argumentIndex = 8;
         while argumentIndex < instruction.operands.len() {
@@ -598,8 +623,26 @@ func emitTerminator(emitter: Emitter, function: IRFunction, slots: ValueSlotTabl
     emitter.error = "native arm64: unsupported scalar terminator";
 }
 
+func patchWordAt(emitter: Emitter, offset: int, word: int): void {
+    emitter.bytes.set(offset, word % 256);
+    emitter.bytes.set(offset + 1, (word / 256) % 256);
+    emitter.bytes.set(offset + 2, (word / 65536) % 256);
+    emitter.bytes.set(offset + 3, (word / 16777216) % 256);
+}
+
 func patchRelative(emitter: Emitter, fixup: Fixup, target: int): void {
     if emitter.error != "" { return; }
+    if fixup.kind == 7 {
+        var pages = target / 4096 - fixup.offset / 4096;
+        if pages < -1048576 || pages > 1048575 || fixup.offset + 8 > emitter.bytes.len() { emitter.error = "native arm64: function address is outside ADRP range"; return; }
+        var encodedPages = pages;
+        if encodedPages < 0 { encodedPages += 2097152; }
+        var adrp = 2415919113 + (encodedPages % 4) * 536870912 + (encodedPages / 4) * 32;
+        var add = 2432694569 + (target % 4096) * 1024;
+        patchWordAt(emitter, fixup.offset, adrp);
+        patchWordAt(emitter, fixup.offset + 4, add);
+        return;
+    }
     var delta = target - fixup.offset;
     if delta % 4 != 0 {
         emitter.error = "native arm64: branch target is not instruction aligned";
@@ -664,6 +707,8 @@ func maxCallArguments(function: IRFunction): int {
             var instruction = function.blocks[blockIndex].instructions[instructionIndex];
             if instruction.kind == InstructionKind::Call && instruction.operands.len() > maximum {
                 maximum = instruction.operands.len();
+            } else if instruction.kind == InstructionKind::CallIndirect && instruction.indirectSignature.parameterTypes.len() > maximum {
+                maximum = instruction.indirectSignature.parameterTypes.len();
             }
             instructionIndex = instructionIndex + 1;
         }
@@ -866,7 +911,7 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
             var n = 0;
             loop {
                 if n >= instructions.len() { break; }
-                if instructions[n].kind == InstructionKind::Call && instructions[n].operands.len() > 16 {
+                if instructions[n].kind == InstructionKind::Call && instructions[n].operands.len() > 16 || instructions[n].kind == InstructionKind::CallIndirect && instructions[n].indirectSignature.parameterTypes.len() > 16 {
                     return Result.Err("native arm64: calls with more than sixteen scalar arguments are unsupported");
                 }
                 n = n + 1;
@@ -908,7 +953,7 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
     loop {
         if i >= emitter.fixups.len() { break; }
         var fixup = emitter.fixups[i];
-        if fixup.kind == 3 || fixup.kind == 6 {
+        if fixup.kind == 3 || fixup.kind == 6 || fixup.kind == 7 {
             var target = functionOffset(emitter.functions, fixup.targetFunctionId);
             if target < 0 { return Result.Err("native arm64: unresolved function call target"); }
             patchRelative(emitter, fixup, target);

@@ -996,6 +996,29 @@ func evalFunction(program: IRProgram, state: RawState, functionId: int, argument
                 writeValue(frame, instruction.resultId, 1);
             } else if instruction.kind == InstructionKind::RawArg {
                 return failAt("host arguments are unavailable in the evaluator", instruction.source, currentSteps);
+            } else if instruction.kind == InstructionKind::FunctionRef {
+                writeValue(frame, instruction.resultId, instruction.functionId);
+            } else if instruction.kind == InstructionKind::CallIndirect {
+                var target = readValue(frame, instruction.operands[0]);
+                if !target.found { return failAt("indirect call target is unavailable", instruction.source, currentSteps); }
+                var callArguments: Vec<int> = [];
+                var callFloatFlags: Vec<int> = [];
+                var argumentIndex = 1;
+                while argumentIndex < instruction.operands.len() {
+                    var value = readValue(frame, instruction.operands[argumentIndex]);
+                    if !value.found { return failAt("indirect call argument is unavailable", instruction.source, currentSteps); }
+                    callArguments.push(value.value);
+                    var isFloat = 0;
+                    if value.isF64 { isFloat = 1; }
+                    callFloatFlags.push(isFloat);
+                    argumentIndex += 1;
+                }
+                if depth + 1 > maxDepth { return failAt("call depth limit exceeded", instruction.source, currentSteps); }
+                var indirectResult = evalFunction(program, state, target.value, callArguments, callFloatFlags, depth + 1, currentSteps, maxSteps, maxDepth);
+                if !indirectResult.ok { return indirectResult; }
+                currentSteps = indirectResult.steps;
+                if indirectResult.isF64 { writeFloatValue(frame, instruction.resultId, indirectResult.value); }
+                else if !indirectResult.isVoid { writeValue(frame, instruction.resultId, indirectResult.value); }
             } else if instruction.kind == InstructionKind::Call {
                 var callArguments: Vec<int> = [];
                 var callFloatFlags: Vec<int> = [];

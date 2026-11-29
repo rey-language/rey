@@ -1,0 +1,21 @@
+import ir;
+import ir::analysis::{inferEffects};
+import ir::managed::reachability::{pruneUnreachableImageFunctions};
+
+func main(): void {
+    var source = ir.sourceRef("callables", 0, 0);
+    var signature = ir.functionSignature([ir.irI64()], ir.irI64());
+    var targetBlock = ir.basicBlock(0, [], [], ir.returnValue(0, source));
+    var target = ir.irFunction(1, ir.functionKey("test", "", "target"), signature, [ir.irValue(0, ir.irI64())], [targetBlock], ir.noEffects());
+    var reference = ir.functionRef(1, 1, signature, source);
+    var referenceEntry = ir.irFunction(0, ir.functionKey("test", "", "main"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], [reference], ir.returnVoid(source))], ir.noEffects());
+    var retained = pruneUnreachableImageFunctions(ir.irProgram(0, [referenceEntry, target]));
+    assert(retained.isOk() && retained.unwrap().functions.len() == 2, "function reachable only by value remains emitted");
+
+    var instructions = [ir.constI64(0, 7, source), reference, ir.callIndirect(2, signature, 1, [0], source)];
+    var entry = ir.irFunction(0, ir.functionKey("test", "", "invoke"), ir.functionSignature([], ir.irVoid()), [], [ir.basicBlock(0, [], instructions, ir.returnVoid(source))], ir.noEffects());
+    var inferred = inferEffects(ir.irProgram(0, [entry, target]));
+    assert(inferred.functions[0].effects.readsMemory == ir.factUnknown(), "unknown indirect reads stay conservative");
+    assert(inferred.functions[0].effects.writesMemory == ir.factUnknown(), "unknown indirect writes stay conservative");
+    assert(inferred.functions[0].effects.unresolvedCallees == ir.factUnknown(), "unknown indirect callees stay conservative");
+}

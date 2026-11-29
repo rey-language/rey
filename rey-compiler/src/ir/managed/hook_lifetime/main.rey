@@ -148,6 +148,7 @@ func hookLifetimeFunctionRejection(module: ManagedProgram, function: IRFunction,
             if instructionAt >= block.instructions.len() { break; }
             if !charge(budget) { return "proof budget exhausted"; }
             var instruction = block.instructions[instructionAt];
+            if instruction.kind == InstructionKind::CallIndirect { return "function calls an unknown indirect function"; }
             if instruction.kind == InstructionKind::Call {
                 hookCalls += 1;
                 if hookCalls > 64 { return "hook call count is outside the proof bound"; }

@@ -899,6 +899,27 @@ func checkFunction(program: IRProgram, function: IRFunction, functionIndices: Ha
                 if operandCount != 1 { errors.push(context + ": raw.arg requires exactly one operand"); }
                 checkRawUnusedFields(errors, instruction, context, "raw.arg");
                 if operandCount > 0 { checkI64Operand(errors, definitionTable, instruction.operands[0], context); }
+            } else if instruction.kind == InstructionKind::FunctionRef {
+                if instruction.immediate != 0 || instruction.comparison != CompareI64Predicate::Eq || instruction.operands.len() != 0 || instruction.ty.kind != IRTypeKind::I64 || instruction.resultId < 0 { errors.push(context + ": function.ref has invalid fields or result type"); }
+                var targetIndex = -1;
+                if functionIndices.has(instruction.functionId.toString()) { targetIndex = functionIndices.get(instruction.functionId.toString()); }
+                if targetIndex < 0 { errors.push(context + ": function.ref target does not exist"); }
+                else {
+                    var targetSignature = program.functions[targetIndex].signature;
+                    var refSignature = instruction.indirectSignature;
+                    if targetSignature.parameterTypes.len() != refSignature.parameterTypes.len() || !sameType(targetSignature.returnType, refSignature.returnType) { errors.push(context + ": function.ref signature does not match target"); }
+                    var refIndex = 0;
+                    while refIndex < targetSignature.parameterTypes.len() && refIndex < refSignature.parameterTypes.len() { if !sameType(targetSignature.parameterTypes[refIndex], refSignature.parameterTypes[refIndex]) { errors.push(context + ": function.ref parameter type does not match target"); } refIndex += 1; }
+                }
+            } else if instruction.kind == InstructionKind::CallIndirect {
+                var callSignature = instruction.indirectSignature;
+                if instruction.immediate != 0 || instruction.functionId != -1 || instruction.comparison != CompareI64Predicate::Eq || instruction.operands.len() != callSignature.parameterTypes.len() + 1 { errors.push(context + ": call.indirect has invalid fields or arity"); }
+                if !sameType(instruction.ty, callSignature.returnType) { errors.push(context + ": call.indirect result type does not match signature"); }
+                if instruction.operands.len() > 0 { var targetValue = findDefinition(definitionTable, instruction.operands[0]); if targetValue.id >= 0 && targetValue.ty.kind != IRTypeKind::I64 { errors.push(context + ": call.indirect target must be i64"); } }
+                var callArgIndex = 0;
+                while callArgIndex < callSignature.parameterTypes.len() && callArgIndex + 1 < instruction.operands.len() { var callArg = findDefinition(definitionTable, instruction.operands[callArgIndex + 1]); if callArg.id >= 0 && !sameType(callArg.ty, callSignature.parameterTypes[callArgIndex]) { errors.push(context + ": call.indirect argument type does not match signature"); } callArgIndex += 1; }
+                if instruction.ty.kind == IRTypeKind::Void { if instruction.resultId != -1 { errors.push(context + ": void call.indirect result ID must be -1"); } }
+                else if instruction.resultId < 0 { errors.push(context + ": non-void call.indirect must define an SSA result"); }
             } else if instruction.kind == InstructionKind::Call {
                 if instruction.immediate != 0 || instruction.comparison != CompareI64Predicate::Eq { errors.push(context + ": call has invalid unused fields"); }
                 var calleeIndex = -1;

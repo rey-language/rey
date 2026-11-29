@@ -1,0 +1,35 @@
+func increment(value: int): int {
+    return value + 1;
+}
+
+func valueOnly(value: int): int {
+    return value + 40;
+}
+
+func apply(callback: (int) -> int, value: int): int {
+    return callback(value);
+}
+
+func choose(flag: bool): (int) -> int {
+    if flag {
+        return increment;
+    }
+    return valueOnly;
+}
+
+func mixed(a: int, b: float, c: int): float {
+    return a + b + c;
+}
+
+func main(): void {
+    var named: (int) -> int = increment;
+    println(apply(named, 4));
+    var lambda: (int) -> int = (value: int) => value + 3;
+    println(apply(lambda, 4));
+    var selected: (int) -> int = choose(true);
+    println(selected(8));
+    var onlyByValue: (int) -> int = valueOnly;
+    println(onlyByValue(2));
+    var mixedCallback: (int, float, int) -> float = mixed;
+    println(mixedCallback(1, 2.5, 3));
+}

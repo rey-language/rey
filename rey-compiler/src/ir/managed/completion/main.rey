@@ -233,7 +233,7 @@ func callPublishes(module: ManagedProgram, function: IRFunction, carriers: Vec<i
         loop {
             if instructionAt >= function.blocks[blockAt].instructions.len() { break; }
             var instruction = function.blocks[blockAt].instructions[instructionAt];
-            if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::RawStoreAddress {
+            if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect || instruction.kind == InstructionKind::RawStoreAddress {
                 var operandAt = 0;
                 loop { if operandAt >= instruction.operands.len() { break; } if hasInt(carriers, instruction.operands[operandAt]) { return true; } operandAt = operandAt + 1; }
             }
@@ -291,7 +291,7 @@ func cohortBlockHasAmbientEffects(module: ManagedProgram, function: IRFunction, 
     var index = 0;
     while index < function.blocks[found].instructions.len() {
         var instruction = function.blocks[found].instructions[index];
-        if instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId { return true; }
+        if instruction.kind == InstructionKind::CallIndirect || instruction.kind == InstructionKind::Call && instruction.functionId != module.allocateFunctionId { return true; }
         if instruction.kind == InstructionKind::RawMap || instruction.kind == InstructionKind::RawUnmap || instruction.kind == InstructionKind::RawSyscall || instruction.kind == InstructionKind::RawHostSyscall || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawToInt { return true; }
         index = index + 1;
     }
@@ -354,6 +354,7 @@ func containerProof(module: ManagedProgram, function: IRFunction, carriers: Vec<
             loop {
                 if operandAt >= instruction.operands.len() { break; }
                 if hasInt(carriers, instruction.operands[operandAt]) {
+                    if instruction.kind == InstructionKind::CallIndirect { return "container value reaches an unknown indirect call"; }
                     if instruction.kind != InstructionKind::Call { return "container value has a non-call use"; }
                     if instruction.functionId == module.allocateFunctionId || instruction.functionId == module.storeReferenceFunctionId || instruction.functionId == module.collectFunctionId { return "container value reaches a runtime hook"; }
                     if userFunction(module, instruction.functionId) { return "container value reaches a user call"; }
@@ -450,7 +451,7 @@ func identityReason(function: IRFunction, carriers: Vec<int>): string {
             loop {
                 if operandAt >= instruction.operands.len() { break; }
                 if hasInt(carriers, instruction.operands[operandAt]) {
-                    if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::RawEqual || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadAddress { return "identity is observed"; }
+                    if instruction.kind == InstructionKind::Call || instruction.kind == InstructionKind::CallIndirect || instruction.kind == InstructionKind::RawEqual || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadAddress { return "identity is observed"; }
                 }
                 operandAt = operandAt + 1;
             }
