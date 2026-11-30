@@ -404,19 +404,90 @@ def run_equality(root: Path, compiler: Path, output_dir: Path) -> None:
     )
 
 
+def run_indexed(root: Path, compiler: Path, output_dir: Path) -> None:
+    fixtures = [
+        ("indexed", 0, (root / "tests/v04/linux-x64-spec/indexed.expected").read_bytes()),
+        ("indexed-bounds", 1, b"before assignment\n"),
+        ("indexed-overflow", 1, b""),
+        ("indexed-divide-zero", 1, b""),
+        ("indexed-remainder-zero", 1, b""),
+        ("indexed-divide-overflow", 1, b""),
+    ]
+    logs_dir = output_dir / "logs"
+    binary_dir = output_dir / "bin"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    binary_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+
+    for name, expected_status, expected_stdout in fixtures:
+        source = root / f"tests/v04/linux-x64-spec/{name}.rey"
+        binary = binary_dir / name
+        if not source.is_file():
+            raise ManifestError(f"indexed assignment fixture is missing: {source}")
+        if binary.exists():
+            raise ManifestError(f"indexed output already exists; use a fresh --out directory: {binary}")
+        command = [
+            str(compiler), "build", str(source), "-o", str(binary),
+            "--target", "linux-x64", "--regions", "--managed",
+        ]
+        build = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        write_process_output(logs_dir / f"{name}.build.stdout", build.stdout)
+        write_process_output(logs_dir / f"{name}.build.stderr", build.stderr)
+        if build.returncode != 0:
+            detail = (build.stderr or build.stdout).decode("utf-8", errors="replace")
+            raise ManifestError(f"indexed assignment build failed for {name}:\n{detail}")
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ManifestError(f"compiler did not emit an executable image for {name}")
+
+        execution = subprocess.run([str(binary)], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        write_process_output(logs_dir / f"{name}.run.stdout", execution.stdout)
+        write_process_output(logs_dir / f"{name}.run.stderr", execution.stderr)
+        if execution.returncode != expected_status:
+            raise ManifestError(
+                f"indexed assignment fixture {name} exited {execution.returncode}, "
+                f"expected {expected_status}"
+            )
+        if execution.stdout != expected_stdout:
+            raise ManifestError(
+                f"indexed assignment stdout differs for {name}: "
+                f"expected {expected_stdout!r}, got {execution.stdout!r}"
+            )
+        results.append({
+            "source": str(source.relative_to(root)),
+            "binary": str(binary.relative_to(output_dir)),
+            "command": command,
+            "exit_status": execution.returncode,
+            "stdout_sha256": hashlib.sha256(execution.stdout).hexdigest(),
+            "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        })
+
+    report = {
+        "result": "PASS indexed compound assignment",
+        "compiler": str(compiler),
+        "compiler_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+        "target": "linux-x64",
+        "managed": True,
+        "regions": True,
+        "fixtures": results,
+    }
+    (output_dir / "indexed-results.json").write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lint", action="store_true", help="lint manifest and run mutation self-tests")
     parser.add_argument("--compiler", type=Path, help="native Rey compiler for executable suites")
-    parser.add_argument("--suite", choices=("examples", "equality"), help="native verification suite to run")
+    parser.add_argument("--suite", choices=("examples", "equality", "indexed"), help="native verification suite to run")
     parser.add_argument("--source", required=True, type=Path, help="source checkout root")
     parser.add_argument("--out", required=True, type=Path, help="external evidence directory")
     args = parser.parse_args()
     if args.lint and args.suite is not None:
         parser.error("--lint and --suite cannot be used together")
-    if not args.lint and args.suite not in ("examples", "equality"):
-        parser.error("select --lint or --suite examples|equality")
-    if args.suite in ("examples", "equality") and args.compiler is None:
+    if not args.lint and args.suite not in ("examples", "equality", "indexed"):
+        parser.error("select --lint or --suite examples|equality|indexed")
+    if args.suite in ("examples", "equality", "indexed") and args.compiler is None:
         parser.error(f"--suite {args.suite} requires --compiler")
 
     root = args.source.resolve()
@@ -465,8 +536,10 @@ def main() -> int:
         else:
             if args.suite == "examples":
                 run_examples(root, args.compiler.resolve(), output_dir, examples)
-            else:
+            elif args.suite == "equality":
                 run_equality(root, args.compiler.resolve(), output_dir)
+            else:
+                run_indexed(root, args.compiler.resolve(), output_dir)
     except (ManifestError, OSError, UnicodeError) as exc:
         label = "SPEC manifest" if args.lint else "native " + str(args.suite)
         print(f"{label}: {exc}", file=sys.stderr)
@@ -476,8 +549,10 @@ def main() -> int:
         print("PASS SPEC manifest")
     elif args.suite == "examples":
         print(f"examples {len(examples)}/4")
-    else:
+    elif args.suite == "equality":
         print("PASS structural equality")
+    else:
+        print("PASS indexed compound assignment")
     return 0
 
 

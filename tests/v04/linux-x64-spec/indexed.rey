@@ -1,0 +1,48 @@
+struct Counters {
+    pub baseCalls: int,
+    pub indexCalls: int,
+    pub rhsCalls: int,
+    pub values: Vec<int>,
+}
+
+func base(counters: Counters): Vec<int> {
+    counters.baseCalls = counters.baseCalls + 1;
+    return counters.values;
+}
+
+func position(counters: Counters): int {
+    counters.indexCalls = counters.indexCalls + 1;
+    return 1;
+}
+
+func delta(counters: Counters): int {
+    counters.rhsCalls = counters.rhsCalls + 1;
+    return 3;
+}
+
+func main(): void {
+    var counters: Counters = Counters {
+        baseCalls: 0,
+        indexCalls: 0,
+        rhsCalls: 0,
+        values: [7, 10],
+    };
+    base(counters)[position(counters)] += delta(counters);
+    println(counters.baseCalls);
+    println(counters.indexCalls);
+    println(counters.rhsCalls);
+    println(counters.values[1]);
+
+    var operations: Vec<int> = [7];
+    operations[0] += 3;
+    operations[0] -= 1;
+    operations[0] *= 4;
+    operations[0] /= 2;
+    operations[0] %= 5;
+    println(operations[0]);
+
+    var scores: HashMap<string, int> = {"points": 4};
+    scores["points"] += 5;
+    println(scores["points"]);
+    return;
+}

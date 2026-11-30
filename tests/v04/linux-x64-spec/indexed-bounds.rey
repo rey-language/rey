@@ -1,0 +1,12 @@
+func rightHandSide(): int {
+    println("rhs evaluated");
+    return 1;
+}
+
+func main(): void {
+    var values: Vec<int> = [7];
+    println("before assignment");
+    values[1] += rightHandSide();
+    println("after assignment");
+    return;
+}
