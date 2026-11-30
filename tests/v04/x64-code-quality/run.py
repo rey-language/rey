@@ -124,6 +124,24 @@ def compile_run_pair(
 
 def benchmark(args: argparse.Namespace, wrapper: Path, out: Path, workload: str) -> tuple[dict[str, object], Path]:
     benchmark_out = out / "benchmark" / workload
+    manifest_path = out / "benchmark" / "measurement-inputs.json"
+    existing = sorted(benchmark_out.glob("results-*.json"))
+    if existing:
+        require(len(existing) == 1, f"{workload}: expected one existing benchmark report, found {len(existing)}")
+        payload = verify_existing_benchmark(args, wrapper, workload, existing[0])
+        manifest = json.loads(manifest_path.read_text())
+        reports = manifest.setdefault("reports", {})
+        report_digest = digest(existing[0])
+        require(workload not in reports or reports[workload]["sha256"] == report_digest,
+                f"{workload}: benchmark report hash differs from the measurement manifest")
+        reports[workload] = {"path": str(existing[0]), "sha256": report_digest}
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        (out / "benchmark" / f"{workload}.stdout").write_text(
+            f"reused verified nine-repeat measurement: {existing[0]}\n"
+        )
+        (out / "benchmark" / f"{workload}.stderr").write_text("")
+        print(f"{workload}: reusing verified nine-repeat measurements from {existing[0]}")
+        return payload, existing[0]
     command = [
         sys.executable, "-B", str(args.source / "benchmarks/v04/run.py"),
         "--languages", "rey", "--workloads", workload,
@@ -138,7 +156,165 @@ def benchmark(args: argparse.Namespace, wrapper: Path, out: Path, workload: str)
     (out / "benchmark" / f"{workload}.stderr").write_text(result.stderr)
     files = sorted(benchmark_out.glob("results-*.json"))
     require(len(files) == 1, f"expected one benchmark report, found {len(files)}")
-    return json.loads(files[0].read_text()), files[0]
+    payload = json.loads(files[0].read_text())
+    manifest = json.loads(manifest_path.read_text())
+    manifest.setdefault("reports", {})[workload] = {"path": str(files[0]), "sha256": digest(files[0])}
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return payload, files[0]
+
+
+def verify_existing_benchmark(
+    args: argparse.Namespace, wrapper: Path, workload: str, report_path: Path,
+) -> dict[str, object]:
+    try:
+        payload = json.loads(report_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"{workload}: existing benchmark report is unreadable: {exc}") from exc
+    config = payload.get("configuration", {})
+    expected_size = 10_000_000 if workload == "numeric" else 256
+    require(config.get("baseline_rey") == str(args.base), f"{workload}: baseline compiler path differs")
+    require(config.get("candidate_rey") == str(wrapper), f"{workload}: candidate policy path differs")
+    require(config.get("repeats") == 9 and config.get("warmups") == 2,
+            f"{workload}: report does not contain the required 9 repeats and 2 warmups")
+    require(config.get("timeout_seconds") == 600.0 and config.get("rey_mode") == "native",
+            f"{workload}: benchmark mode or timeout differs")
+    require(config.get("workloads") == [workload] and config.get("sizes") == {workload: expected_size},
+            f"{workload}: workload or measured size differs")
+    require(config.get("size_override") == (expected_size if workload == "numeric" else None),
+            f"{workload}: size override differs")
+    require(config.get("rss_measurement", {}).get("unit") == "KiB",
+            f"{workload}: compile RSS was not measured in KiB")
+    source_revision = config.get("source_revision", {})
+    measured_revision = source_revision.get("revision")
+    require(isinstance(measured_revision, str) and not source_revision.get("working_tree_dirty"),
+            f"{workload}: measurement source revision is missing or dirty")
+    current_revision = run_checked(
+        ["git", "-C", str(args.source), "rev-parse", "HEAD"], 30,
+    ).stdout.strip()
+    require(not run_checked(
+        ["git", "-C", str(args.source), "status", "--porcelain"], 30,
+    ).stdout.strip(), f"{workload}: source tree is dirty while resuming measurements")
+    ancestor = subprocess.run(
+        ["git", "-C", str(args.source), "merge-base", "--is-ancestor", measured_revision, current_revision],
+        text=True, capture_output=True, check=False,
+    )
+    require(ancestor.returncode == 0, f"{workload}: measurement revision is not an ancestor of current source")
+    changed = run_checked(
+        ["git", "-C", str(args.source), "diff", "--name-only", f"{measured_revision}..{current_revision}"], 30,
+    ).stdout.splitlines()
+    allowed_post_measurement_changes = {
+        "tests/v04/x64-code-quality/fixtures/divide-zero.rey",
+        "tests/v04/x64-code-quality/run.py",
+        "tests/v04/x64-code-quality/run.sh",
+    }
+    require(set(changed) <= allowed_post_measurement_changes,
+            f"{workload}: source changed after measurement in files: {sorted(changed)}")
+
+    source = args.source / f"benchmarks/v04/fixtures/rey/{workload}.rey"
+    require(source.is_file(), f"{workload}: benchmark source is missing")
+    record_list = payload.get("results")
+    require(isinstance(record_list, list) and len(record_list) == 1,
+            f"{workload}: report must contain exactly one result")
+    record = record_list[0]
+    require(record.get("status") == "complete" and record.get("source") == str(source),
+            f"{workload}: result is incomplete or names another source")
+    require(record.get("source_sha256") == digest(source) and record.get("size") == expected_size,
+            f"{workload}: benchmark source hash or size differs")
+    expected_output = record.get("expected")
+    require(isinstance(expected_output, dict) and expected_output.get("processed") == expected_size,
+            f"{workload}: independent output oracle is missing")
+
+    def check_runs(side: dict[str, object], side_name: str) -> None:
+        measured_runs = side.get("runs")
+        warmups = side.get("warmups")
+        require(isinstance(measured_runs, list) and len(measured_runs) == 9,
+                f"{workload}/{side_name}: expected nine runtime samples")
+        require(isinstance(warmups, list) and len(warmups) == 2,
+                f"{workload}/{side_name}: expected two warmups")
+        for kind, samples in (("measured", measured_runs), ("warmup", warmups)):
+            for index, sample in enumerate(samples, 1):
+                require(sample.get("kind") == kind and sample.get("sample") == index
+                        and sample.get("status") == "ok" and sample.get("return_code") == 0
+                        and sample.get("normalized_output") == expected_output,
+                        f"{workload}/{side_name}: {kind} sample {index} failed its checksum oracle")
+
+    candidate = record.get("build")
+    baseline = record.get("baseline")
+    require(isinstance(candidate, dict) and isinstance(baseline, dict),
+            f"{workload}: compile evidence is missing")
+    for side_name, side, compiler in (
+        ("candidate", candidate, wrapper),
+        ("baseline", baseline.get("build", {}), args.base),
+    ):
+        samples = side.get("samples")
+        require(isinstance(samples, list) and len(samples) == 9,
+                f"{workload}/{side_name}: expected nine compiler samples")
+        for index, sample in enumerate(samples, 1):
+            command = sample.get("compiler_command", [])
+            require(sample.get("sample") == index and sample.get("status") == "ok"
+                    and sample.get("return_code") == 0 and sample.get("peak_rss_unit") == "KiB"
+                    and isinstance(sample.get("compiler_elapsed_seconds"), (int, float))
+                    and sample.get("compiler_elapsed_seconds") > 0
+                    and command[:4] == [str(compiler), "build", str(source), "-o"],
+                    f"{workload}/{side_name}: compiler sample {index} is invalid")
+            artifact = Path(sample.get("artifact", ""))
+            require(artifact.is_file() and os.access(artifact, os.X_OK)
+                    and digest(artifact) == sample.get("binary_sha256"),
+                    f"{workload}/{side_name}: compiler sample {index} artifact hash differs")
+    check_runs(record, "candidate")
+    check_runs(baseline, "baseline")
+    require(candidate.get("reproducible_image_bytes") is True,
+            f"{workload}: candidate compiler outputs were not reproducible")
+    return payload
+
+
+def prepare_measurement_manifest(args: argparse.Namespace, wrapper: Path) -> None:
+    directory = args.out / "benchmark"
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest_path = directory / "measurement-inputs.json"
+    inputs = {
+        "base_sha256": digest(args.base),
+        "candidate_sha256": digest(args.rey),
+        "policy_wrapper_sha256": digest(wrapper),
+        "benchmark_runner_sha256": digest(args.source / "benchmarks/v04/run.py"),
+        "budget_runner_sha256": digest(args.source / "scripts/v04-linux-x64-budget.sh"),
+        "source_sha256": {
+            name: digest(args.source / f"benchmarks/v04/fixtures/rey/{name}.rey")
+            for name in ("numeric", "churn")
+        },
+    }
+    report_files: dict[str, Path] = {}
+    for workload in ("numeric", "churn"):
+        reports = sorted((directory / workload).glob("results-*.json"))
+        require(len(reports) <= 1, f"{workload}: found multiple existing benchmark reports")
+        if reports:
+            report_files[workload] = reports[0]
+            verify_existing_benchmark(args, wrapper, workload, reports[0])
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"measurement input manifest is unreadable: {exc}") from exc
+        require(manifest.get("schema") == "rey-v04-x64-measurement-inputs-v1"
+                and manifest.get("inputs") == inputs,
+                "measurement input manifest does not match current compiler/source hashes")
+        bound_reports = manifest.get("reports", {})
+        for workload, path in report_files.items():
+            recorded = bound_reports.get(workload)
+            require(recorded is None or recorded.get("sha256") == digest(path),
+                    f"{workload}: benchmark report hash differs from measurement manifest")
+        require(set(bound_reports) <= set(report_files),
+                "measurement manifest names a missing workload report")
+        return
+    manifest = {
+        "schema": "rey-v04-x64-measurement-inputs-v1",
+        "inputs": inputs,
+        "reports": {
+            workload: {"path": str(path), "sha256": digest(path)}
+            for workload, path in report_files.items()
+        },
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def measure_stats(
@@ -221,6 +397,7 @@ def main() -> int:
 
     wrapper = args.out / "rey-reuse-slots"
     make_policy_wrapper(wrapper, args.rey)
+    prepare_measurement_manifest(args, wrapper)
     benchmark_payloads = {
         workload: benchmark(args, wrapper, args.out, workload)
         for workload in ("numeric", "churn")

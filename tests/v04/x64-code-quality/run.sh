@@ -17,7 +17,10 @@ case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac
 test -x "$BASE" || { echo "FAIL x64 differential: baseline compiler is not executable: $BASE" >&2; exit 1; }
 test -x "$REY" || { echo "FAIL x64 differential: candidate compiler is not executable: $REY" >&2; exit 1; }
 test -d "$SRC/rey-compiler" || { echo "FAIL x64 differential: source tree is missing: $SRC" >&2; exit 1; }
-test ! -e "$OUT" || { echo "FAIL x64 differential: output directory must be fresh: $OUT" >&2; exit 1; }
+if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
+    echo "FAIL x64 differential: output path is not a directory: $OUT" >&2
+    exit 1
+fi
 REPEATS=9
 if [ "$#" -ne 2 ] || [ "$1" != "--repeats" ] || [ "$2" != "9" ]; then
     echo 'FAIL x64 differential: this gate requires --repeats 9' >&2
