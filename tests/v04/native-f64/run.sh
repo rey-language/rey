@@ -158,7 +158,8 @@ for case_name in div-positive-zero div-negative-zero rem-positive-zero rem-negat
     run_status "$case_name" "$OUT/$case_name" 1
 done
 
-expect_build_failure managed-unsupported 'Vec (element type is unsupported by managed storage: Float|new requires a supported concrete element type)' managed-unsupported.rey linux-x64 --managed --regions
+build managed-unsupported managed-unsupported.rey linux-x64 --managed --regions
+run_status managed-unsupported "$OUT/managed-unsupported" 0
 expect_build_failure arm64-unsupported 'native arm64: f64 scalar ABI and instructions are not implemented' arm64-unsupported.rey linux-arm64
 expect_build_failure windows-unsupported 'native x64: f64 values require the SysV XMM ABI' windows-unsupported.rey windows-x64
 

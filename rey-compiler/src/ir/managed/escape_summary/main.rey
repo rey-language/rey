@@ -172,7 +172,7 @@ func addSeed(seeds: Vec<int>, node: int) {
 }
 
 func hookEffect(name: string): ContainerEffect {
-    if name == "managedVecCreate" || name == "managedMapCreate" || name == "managedAllocateSized" || name == "managedVecJoin" || name == "managedMapKeys" || name == "managedReadFile" || name == "managedListDir" || name == "managedArgsCreate" || name == "managedStringFromCString" {
+    if name == "managedVecCreate" || name == "managedMapCreate" || name == "managedAllocateSized" || name == "managedVecJoin" || name == "managedVecToString" || name == "managedMapKeys" || name == "managedReadFile" || name == "managedListDir" || name == "managedArgsCreate" || name == "managedStringFromCString" {
         return ContainerEffect { known: true, receiverEscapes: false, argumentEscapes: false, argumentEscapesToReceiver: false, freshResult: true };
     }
     return containerEffect(name);

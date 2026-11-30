@@ -184,7 +184,7 @@ func nameIs(name: string, expected: string): bool { return name == expected; }
 // containerEffect does not name sized allocation or the self-host container
 // methods. A fresh result follows its uses; it is not an automatic program escape.
 pub func resolvedContainerEffect(name: string): ContainerEffect {
-    if nameIs(name, "managedVecCreate") || nameIs(name, "managedMapCreate") || nameIs(name, "managedAllocateSized") || nameIs(name, "managedVecJoin") || nameIs(name, "managedMapKeys") || nameIs(name, "managedReadFile") || nameIs(name, "managedListDir") || nameIs(name, "managedArgsCreate") || nameIs(name, "managedStringFromCString") { return freshContainerEffect(); }
+    if nameIs(name, "managedVecCreate") || nameIs(name, "managedMapCreate") || nameIs(name, "managedAllocateSized") || nameIs(name, "managedVecJoin") || nameIs(name, "managedVecToString") || nameIs(name, "managedMapKeys") || nameIs(name, "managedReadFile") || nameIs(name, "managedListDir") || nameIs(name, "managedArgsCreate") || nameIs(name, "managedStringFromCString") { return freshContainerEffect(); }
     if nameIs(name, "managedVecContainsI64") || nameIs(name, "managedVecContainsReference") || nameIs(name, "managedVecContainsString") || nameIs(name, "managedStringToInt") || nameIs(name, "managedWriteString") || nameIs(name, "managedFileExists") || nameIs(name, "managedDeleteFile") || nameIs(name, "managedWriteFile") || nameIs(name, "managedAppendFile") || nameIs(name, "managedWriteBytes") || nameIs(name, "managedWritePackedSegments") || nameIs(name, "managedExit") { return localContainerEffect(); }
     return containerEffect(name);
 }

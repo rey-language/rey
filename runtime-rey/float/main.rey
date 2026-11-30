@@ -20,6 +20,15 @@ func floatAddress(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
 }
 
+pub func floatSignBit(value: float): bool {
+    var scratch = __reyRawMap(8);
+    if __reyRawToInt(scratch) < 0 { return false; }
+    __reyRawStoreF64(scratch, value);
+    var negative = __reyRawLoadByte(floatAddress(scratch, 7)) >= 128;
+    __reyRawUnmap(scratch, 8);
+    return negative;
+}
+
 func floatBigAt(workspace: __rey_raw_address, index: int): __rey_raw_address {
     return floatAddress(workspace, index * floatBigBytes());
 }

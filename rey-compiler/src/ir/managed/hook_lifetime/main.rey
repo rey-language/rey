@@ -17,16 +17,17 @@ func emptyCandidates(): HashMap<string, bool> {
 }
 
 func freshContainerOrStringHook(name: string): bool {
-    return name == "managedVecCreate" || name == "managedMapCreate" || name == "managedVecJoin" || name == "managedMapKeys" || name == "managedReadFile" || name == "managedListDir" || name == "managedArgsCreate" || name == "managedStringFromCString" || name == "managedStringSlice" || name == "managedStringConcat" || name == "managedStringFromInt" || name == "managedStringCase" || name == "managedStringTrim" || name == "managedStringRepeat" || name == "managedStringReplace" || name == "managedStringPad";
+    return name == "managedVecCreate" || name == "managedMapCreate" || name == "managedVecJoin" || name == "managedVecToString" || name == "managedMapKeys" || name == "managedReadFile" || name == "managedListDir" || name == "managedArgsCreate" || name == "managedStringFromCString" || name == "managedStringSlice" || name == "managedStringConcat" || name == "managedStringFromInt" || name == "managedStringCase" || name == "managedStringTrim" || name == "managedStringRepeat" || name == "managedStringReplace" || name == "managedStringPad";
 }
 
 func safeReadCopyHook(name: string): bool {
-    return name == "managedVecLength" || name == "managedVecCapacity" || name == "managedVecGetI64" || name == "managedStringLength" || name == "managedStringByte" || name == "managedStringEqual" || name == "managedStringCompare" || name == "managedStringHash" || name == "managedStringIndexOf" || name == "managedStringContains" || name == "managedStringStartsWith" || name == "managedStringEndsWith" || name == "managedMapLength" || name == "managedMapHas" || name == "managedMapGetI64" || name == "managedVecContainsI64" || name == "managedVecContainsReference" || name == "managedVecContainsString";
+    return name == "managedVecLength" || name == "managedVecCapacity" || name == "managedVecGetI64" || name == "managedVecGetF64" || name == "managedStringLength" || name == "managedStringByte" || name == "managedStringEqual" || name == "managedStringCompare" || name == "managedStringHash" || name == "managedStringIndexOf" || name == "managedStringContains" || name == "managedStringStartsWith" || name == "managedStringEndsWith" || name == "managedMapLength" || name == "managedMapHas" || name == "managedMapGetI64" || name == "managedMapGetF64" || name == "managedVecContainsI64" || name == "managedVecContainsF64" || name == "managedVecContainsReference" || name == "managedVecContainsString";
 }
 
 func safeReadReturnKind(name: string): IRTypeKind {
-    if name == "managedStringEqual" || name == "managedStringStartsWith" || name == "managedStringEndsWith" || name == "managedStringContains" || name == "managedMapHas" || name == "managedVecContainsI64" || name == "managedVecContainsReference" || name == "managedVecContainsString" { return IRTypeKind::Bool; }
+    if name == "managedStringEqual" || name == "managedStringStartsWith" || name == "managedStringEndsWith" || name == "managedStringContains" || name == "managedMapHas" || name == "managedVecContainsI64" || name == "managedVecContainsF64" || name == "managedVecContainsReference" || name == "managedVecContainsString" { return IRTypeKind::Bool; }
     if name == "managedVecLength" || name == "managedVecCapacity" || name == "managedVecGetI64" || name == "managedStringLength" || name == "managedStringByte" || name == "managedStringCompare" || name == "managedStringHash" || name == "managedStringIndexOf" || name == "managedMapLength" || name == "managedMapGetI64" { return IRTypeKind::I64; }
+    if name == "managedVecGetF64" || name == "managedMapGetF64" { return IRTypeKind::F64; }
     return IRTypeKind::Void;
 }
 
@@ -34,13 +35,15 @@ func typeKindCode(kind: IRTypeKind): int {
     if kind == IRTypeKind::I64 { return 1; }
     if kind == IRTypeKind::Bool { return 2; }
     if kind == IRTypeKind::RawAddress { return 3; }
-    return 4;
+    if kind == IRTypeKind::F64 { return 4; }
+    return 5;
 }
 
 func codeTypeKind(code: int): IRTypeKind {
     if code == 1 { return IRTypeKind::I64; }
     if code == 2 { return IRTypeKind::Bool; }
     if code == 3 { return IRTypeKind::RawAddress; }
+    if code == 4 { return IRTypeKind::F64; }
     return IRTypeKind::Void;
 }
 
