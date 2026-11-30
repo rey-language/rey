@@ -1,0 +1,56 @@
+struct Cell {
+    pub value: int,
+    pub next: Cell?,
+    pub reader: (() -> int)?,
+}
+
+func scalarSnapshot(): () -> int {
+    var value = 7;
+    var read = () => value;
+    value = 11;
+    return read;
+}
+
+func floatSnapshot(): () -> bool {
+    var value: float = 4.5;
+    var read = () => value > 4.0;
+    value = 1.0;
+    return read;
+}
+
+func aggregateSnapshot(): () -> int {
+    var pair: (int, int) = (3, 4);
+    var tagged: Option<int> = Option::Some(12);
+    var read = () => pair.0 + tagged.unwrap();
+    pair = (8, 9);
+    tagged = Option::Some(30);
+    return read;
+}
+
+func sharedReference(): () -> int {
+    var cell = Cell { value: 3, next: null, reader: null };
+    var read = () => cell.value;
+    cell.value = 22;
+    return read;
+}
+
+func cyclicEnvironment(): () -> int {
+    var cell = Cell { value: 41, next: null, reader: null };
+    var read = () => cell.value;
+    cell.next = cell;
+    cell.reader = read;
+    return read;
+}
+
+func main(): void {
+    var scalar = scalarSnapshot();
+    var floating = floatSnapshot();
+    var aggregate = aggregateSnapshot();
+    var shared = sharedReference();
+    var cyclic = cyclicEnvironment();
+    println(scalar());
+    println(floating());
+    println(aggregate());
+    println(shared());
+    println(cyclic());
+}
