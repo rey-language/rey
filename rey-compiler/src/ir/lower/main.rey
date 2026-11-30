@@ -2387,6 +2387,7 @@ func buildManagedEqualityHelper(checked: CheckedProgram, bindingIndex: HashMap<s
         globalSetFunctionId: activeGlobalSetId,
         error: emptyString,
     };
+    reserveBlock(lowerer, []);
     var equal = lowerManagedValueEqualRecursive(lowerer, LowerValue { id: leftParameter.id, ty: leftParameter.ty }, LowerValue { id: rightParameter.id, ty: rightParameter.ty }, ty, false, source, []);
     if lowerer.error != emptyString { return Result.Err(lowerer.error); }
     finishBlock(lowerer, returnValue(equal.id, source));
