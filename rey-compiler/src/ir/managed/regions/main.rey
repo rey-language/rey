@@ -984,7 +984,7 @@ func lowerUserFunction(env: LowerEnv, managed: ManagedFunction): Result<IRFuncti
             if instruction.kind == InstructionKind::Call && hookIndices.has(instruction.functionId.toString()) { managedHook = hookIndices.get(instruction.functionId.toString()); }
             var isManagedHook = managedHook >= 0;
             var isUnknownCall = instruction.kind == InstructionKind::CallIndirect || (instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook);
-            if isUnknownCall {
+            if isUnknownCall && instruction.kind == InstructionKind::Call {
                 if instruction.ty.kind == IRTypeKind::RawAddress { return Result.Err("managed regions: unclassified runtime helper returns a canonical reference"); }
                 var operandAt = 0;
                 loop { if operandAt >= instruction.operands.len() { break; } if rawAddressValues.has(allocationKey(input.id, instruction.operands[operandAt])) { return Result.Err("managed regions: unclassified runtime helper receives a canonical reference"); } operandAt = operandAt + 1; }
@@ -1093,6 +1093,17 @@ func lowerUserFunction(env: LowerEnv, managed: ManagedFunction): Result<IRFuncti
                 instruction.indirectSignature = functionSignature(refTypes, instruction.indirectSignature.returnType);
                 instructions.push(instruction);
             } else if instruction.kind == InstructionKind::CallIndirect {
+                var indirectArgumentAt = 1;
+                loop {
+                    if indirectArgumentAt >= instruction.operands.len() { break; }
+                    var argumentId = instruction.operands[indirectArgumentAt];
+                    if rawAddressValues.has(allocationKey(input.id, argumentId)) {
+                        var promotedId = nextValue(next);
+                        if promotedId < 0 { return Result.Err("managed regions: SSA value ID space exhausted"); }
+                        if !emitCall(instructions, next, irRawAddress(), promotedId, bindings.promoteReference, [contextId, argumentId, nullId], instruction.source) { return Result.Err("managed regions: failed to promote an indirect-call reference argument"); }
+                    }
+                    indirectArgumentAt += 1;
+                }
                 var callTypes = copyTypes(instruction.indirectSignature.parameterTypes);
                 callTypes.push(irRawAddress());
                 callTypes.push(irRawAddress());

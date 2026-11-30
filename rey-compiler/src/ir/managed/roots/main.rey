@@ -876,7 +876,7 @@ func lowerUserFunction(module: ManagedProgram, placement: ManagedPlacement, bind
             var isManagedHook = managedHook >= 0;
             var isCollectingHook = isManagedHook && module.hooks[managedHook].mayCollect;
             var isUnknownCall = instruction.kind == InstructionKind::CallIndirect || (instruction.kind == InstructionKind::Call && !isAllocation && !isPoll && !isStore && !isUserCall && !isManagedHook);
-            if isUnknownCall {
+            if isUnknownCall && instruction.kind == InstructionKind::Call {
                 if instruction.ty.kind == IRTypeKind::RawAddress { return Result.Err("managed roots: unclassified runtime helper returns a canonical reference"); }
                 var operandIndex = 0;
                 loop { if operandIndex >= instruction.operands.len() { break; } if definitionType(input, instruction.operands[operandIndex]).kind == IRTypeKind::RawAddress { return Result.Err("managed roots: unclassified runtime helper receives a canonical reference"); } operandIndex = operandIndex + 1; }
