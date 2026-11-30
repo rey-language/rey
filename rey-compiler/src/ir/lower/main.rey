@@ -1,6 +1,6 @@
 // Lower checked scalar source and the opt-in managed aggregate slice to SSA IR.
 import ir;
-import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock};
+import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Fact, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock};
 import ir::managed::{ManagedField, ManagedLayout, ManagedVariableLayout, ManagedHook, ManagedFunction, ManagedAllocation, ManagedDerived, ManagedProgram};
 import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedCapture, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, CallShape, Type};
 import parser::ast::{Program, Stmt, Expr, FuncDeclStmt, FuncParam, LambdaExpr, VarDeclStmt, ConstDeclStmt, AssignStmt, IfStmt, WhileStmt, ForStmt, LoopStmt, ReturnStmt, BlockStmt, ExprStmt, BinaryExpr, UnaryExpr, Literal, LiteralExpr, IdentExpr, CallExpr, FieldAccessExpr, StructLiteralExpr, StructInitField, EnumVariantExpr, TupleExpr, ArrayExpr, DictExpr, DictEntry, IndexExpr, MatchStmt, MatchStmtArm, Pattern, WildcardPattern, VariablePattern, LiteralPattern, EnumVariantPattern, StructPattern, RangePattern, OrPattern, PatternField, LiteralKind, StmtKind, ExprKind, PatternKind, stmtSpan, exprSpan, patternSpan};
@@ -2391,7 +2391,7 @@ func buildManagedEqualityHelper(checked: CheckedProgram, bindingIndex: HashMap<s
     if lowerer.error != emptyString { return Result.Err(lowerer.error); }
     finishBlock(lowerer, returnValue(equal.id, source));
     var signature = functionSignature([ir.irRawAddress(), ir.irRawAddress()], irBool());
-    var function = irFunction(helperId, functionKey("__rey_equality", emptyString, "equal_" + helperId.toString()), signature, parameters, lowerer.blocks, unknownEffectsFor(2));
+    var function = irFunction(helperId, functionKey("__rey_equality", emptyString, "equal_" + helperId.toString()), signature, parameters, lowerer.blocks, managedEqualityEffects());
     return Result.Ok(pruneReachableBlocks(function));
 }
 
@@ -6019,6 +6019,11 @@ func unknownEffectsFor(parameters: int): EffectSummary {
         i = i + 1;
     }
     return effectSummary(factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), escapes, escapeUnknown());
+}
+
+func managedEqualityEffects(): EffectSummary {
+    var escapes: Vec<Escape> = [Escape::NoEscape, Escape::NoEscape];
+    return effectSummary(Fact::Yes, Fact::No, Fact::No, Fact::No, Fact::No, Fact::No, escapes, Escape::NoEscape);
 }
 
 func bindMethodReceiverFields(lowerer: FunctionLowerer, receiver: IRValue): bool {

@@ -652,6 +652,11 @@ func equalityNominalLayout(ctx: TypecheckContext, ty: Type): CheckedNominalLayou
     return null;
 }
 
+func requiredEqualityNominalLayout(value: CheckedNominalLayout?, fallback: CheckedNominalLayout): CheckedNominalLayout {
+    if value != null { return value; }
+    return fallback;
+}
+
 func equalityContainsFunction(ctx: TypecheckContext, ty: Type, enumPath: Vec<string>): bool {
     if ty.kind == kindFunction { return true; }
     if ty.kind == kindString || ty.kind == kindStruct || ty.kind == kindArray || ty.kind == kindDict { return false; }
@@ -666,8 +671,14 @@ func equalityContainsFunction(ctx: TypecheckContext, ty: Type, enumPath: Vec<str
     if ty.kind == kindResult {
         var maybeOk = ty.inner;
         var maybeErr = ty.key;
-        if maybeOk != null && equalityContainsFunction(ctx, maybeOk, enumPath) { return true; }
-        if maybeErr != null && equalityContainsFunction(ctx, maybeErr, enumPath) { return true; }
+        if maybeOk != null {
+            var resolvedOk: Type = maybeOk;
+            if equalityContainsFunction(ctx, resolvedOk, enumPath) { return true; }
+        }
+        if maybeErr != null {
+            var resolvedErr: Type = maybeErr;
+            if equalityContainsFunction(ctx, resolvedErr, enumPath) { return true; }
+        }
     }
     if ty.kind == kindEnum {
         var enumKey = ty.moduleId + ":" + ty.sourcePath + ":" + ty.name;
@@ -675,7 +686,10 @@ func equalityContainsFunction(ctx: TypecheckContext, ty: Type, enumPath: Vec<str
         var nextPath = equalityTypePathWith(enumPath, enumKey);
         var maybeLayout = equalityNominalLayout(ctx, ty);
         if maybeLayout == null { return false; }
-        var layout: CheckedNominalLayout = maybeLayout;
+        var emptyFields: Vec<CheckedNominalField> = [];
+        var emptyVariants: Vec<CheckedNominalVariant> = [];
+        var emptyLayout = CheckedNominalLayout { kind: "", name: "", sourcePath: "", moduleId: "", declarationIndex: -1, fields: emptyFields, variants: emptyVariants };
+        var layout = requiredEqualityNominalLayout(maybeLayout, emptyLayout);
         var variantIndex = 0;
         loop {
             if variantIndex >= layout.variants.len() { break; }
