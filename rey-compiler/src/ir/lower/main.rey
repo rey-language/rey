@@ -4320,7 +4320,7 @@ func lowerManagedClosure(lowerer: FunctionLowerer, expression: Expr, plan: Funct
             var field = environmentDescriptor.fields[fieldIndex];
             var maybeValue = findLocal(lowerer, capture.name);
             if maybeValue == null { return failExpression(lowerer, expression, "captured local '" + capture.name + "' is unavailable at closure creation"); }
-            var value: IRValue = maybeValue;
+            var value = requiredIRValue(maybeValue, IRValue { id: -1, ty: irVoid() });
             if value.ty.kind != field.kind || field.layoutId != managedLayoutId(lowerer.catalog, capture.ty) {
                 return failExpression(lowerer, expression, "captured local does not match its verified environment field");
             }

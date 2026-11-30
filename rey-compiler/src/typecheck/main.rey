@@ -1775,6 +1775,11 @@ func lookupIdentifier(ctx: TypecheckContext, env: TypeEnv, name: string, span: i
     return makeType(kindUnknown);
 }
 
+func requiredTypeEnv(value: TypeEnv?, fallback: TypeEnv): TypeEnv {
+    if value != null { return value; }
+    return fallback;
+}
+
 func recordLambdaCaptures(ctx: TypecheckContext, env: TypeEnv, name: string, symbol: Symbol) {
     var cursor = env;
     loop {
@@ -1794,8 +1799,7 @@ func recordLambdaCaptures(ctx: TypecheckContext, env: TypeEnv, name: string, sym
         }
         var parent = cursor.parent;
         if parent == null { break; }
-        var parentEnv: TypeEnv = parent;
-        cursor = parentEnv;
+        cursor = requiredTypeEnv(parent, cursor);
     }
 }
 
