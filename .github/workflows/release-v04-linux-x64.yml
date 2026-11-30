@@ -1,0 +1,45 @@
+name: Consume verified Rey v0.4 Linux x64 package
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Workflow run ID that uploaded the verified package artifact
+        required: true
+        type: string
+      artifact_name:
+        description: Verified package artifact name
+        required: true
+        default: rey-v0.4.0-linux-x64
+        type: string
+      sha256:
+        description: SHA-256 of the package archive from readiness evidence
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify-artifact:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the already verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: dist
+
+      - name: Check artifact hash and one-tool layout
+        env:
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+          ARCHIVE_NAME: rey-v0.4.0-linux-x64.tar.gz
+        run: |
+          set -eu
+          test -s "dist/$ARCHIVE_NAME"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "dist/$ARCHIVE_NAME" | sha256sum --check --status
+          test "$(tar -tzf "dist/$ARCHIVE_NAME")" = 'bin/rey'
