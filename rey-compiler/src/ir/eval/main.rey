@@ -903,7 +903,7 @@ func evalFunction(program: IRProgram, state: RawState, functionId: int, argument
                 var derivedAddress = offsetBase.value + offsetAmount.value;
                 if derivedAddress < 0 { return failAt("raw.offset address must be nonnegative", instruction.source, currentSteps); }
                 writeValue(frame, instruction.resultId, derivedAddress);
-            } else if instruction.kind == InstructionKind::RawLoadI64 {
+            } else if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 {
                 if instruction.operands.len() != 1 { return failAt("raw.load.i64 has malformed operands", instruction.source, currentSteps); }
                 var loadAddress = readValue(frame, instruction.operands[0]);
                 if !loadAddress.found { return failAt("raw.load.i64 references an unavailable SSA value", instruction.source, currentSteps); }
@@ -912,8 +912,10 @@ func evalFunction(program: IRProgram, state: RawState, functionId: int, argument
                 if mappingSlot < 0 { return failAt("raw.load.i64 access is outside a live mapping", instruction.source, currentSteps); }
                 var mapping = state.mappings[mappingSlot];
                 var byteOffset = loadAddress.value - mapping.base;
-                writeValue(frame, instruction.resultId, rawLoadI64(mapping, byteOffset));
-            } else if instruction.kind == InstructionKind::RawStoreI64 {
+                var loadedWord = rawLoadI64(mapping, byteOffset);
+                if instruction.kind == InstructionKind::RawLoadF64 { writeFloatValue(frame, instruction.resultId, loadedWord); }
+                else { writeValue(frame, instruction.resultId, loadedWord); }
+            } else if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 {
                 if instruction.operands.len() != 2 { return failAt("raw.store.i64 has malformed operands", instruction.source, currentSteps); }
                 var storeAddress = readValue(frame, instruction.operands[0]);
                 var storeValue = readValue(frame, instruction.operands[1]);

@@ -310,6 +310,8 @@ func validateLayouts(layouts: Vec<ManagedLayout>, variableLayouts: Vec<ManagedVa
                     if field.name != "$payload" || !opaquePayloadKey(layout.key) { return "managed roots: opaque payload sentinel is only valid for private tagged layouts"; }
                     opaquePayloadCount = opaquePayloadCount + 1;
                     if opaquePayloadCount > 1 { return "managed roots: tagged layout has duplicate opaque payload sentinels"; }
+                } else if field.layoutId == -2 {
+                    if layout.key != "$closure:header" || field.name != "environment" || field.offset != 8 { return "managed roots: dynamic environment reference is only valid in the closure header"; }
                 } else if field.layoutId <= 0 || field.layoutId > layouts.len() { return "managed roots: reference field requires a valid positive layout ID"; }
             }
             else if field.layoutId != 0 { return "managed roots: scalar field must have layout ID zero"; }
@@ -317,6 +319,12 @@ func validateLayouts(layouts: Vec<ManagedLayout>, variableLayouts: Vec<ManagedVa
             var fj = 0;
             loop { if fj >= fi { break; } if layout.fields[fj].offset == field.offset { return "managed roots: duplicate field offset"; } if layout.fields[fj].name == field.name { return "managed roots: duplicate layout field name"; } fj = fj + 1; }
             fi = fi + 1;
+        }
+        if layout.key == "$closure:header" {
+            if layout.payloadBytes != 16 || layout.fields.len() != 2 { return "managed roots: closure header must contain exactly the code and environment fields"; }
+            var code = layout.fields[0];
+            var environment = layout.fields[1];
+            if code.name != "code" || code.offset != 0 || code.kind != IRTypeKind::I64 || code.layoutId != 0 || environment.name != "environment" || environment.offset != 8 || environment.kind != IRTypeKind::RawAddress || environment.layoutId != -2 { return "managed roots: closure header fields do not match the verified ABI"; }
         }
         var prior = 0;
         loop { if prior >= i { break; } if layouts[prior].key == layout.key { return "managed roots: duplicate nominal layout key"; } prior = prior + 1; }
@@ -396,7 +404,7 @@ func validateReferences(module: ManagedProgram): string {
                             if oi >= instruction.operands.len() { break; }
                             if instruction.operands[oi] == derived.valueId {
                                 useCount = useCount + 1;
-                                var isFieldAccess = instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreByte;
+                                var isFieldAccess = instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreByte;
                                 if useCount > 1 || !isFieldAccess || oi != 0 || ii == 0 || instruction.operands.len() == 0 || instruction.operands[0] != derived.valueId { return derivedUseDiagnostic(managed.functionId, derived.valueId, block.id, ii, instruction.source); }
                                 var previous = block.instructions[ii - 1];
                                 if previous.kind != InstructionKind::RawOffset || previous.resultId != derived.valueId || previous.operands.len() != 2 || previous.operands[0] != derived.ownerId { return derivedUseDiagnostic(managed.functionId, derived.valueId, block.id, ii, instruction.source); }

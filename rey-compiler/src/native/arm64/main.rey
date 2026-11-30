@@ -477,10 +477,10 @@ func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTab
         putStore(emitter, 11, slotOffset(slots, instruction.resultId));
         return;
     }
-    if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawLoadByte {
+    if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawLoadByte {
         putLoad(emitter, 9, slotOffset(slots, instruction.operands[0]));
-        emitRawAddressCheck(emitter, 9, instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress, overflowOffset);
-        if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress {
+        emitRawAddressCheck(emitter, 9, instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress, overflowOffset);
+        if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress {
             emitWord(emitter, 4181721088 + 9 * 32 + 11);
         } else {
             emitWord(emitter, 960495616 + 9 * 32 + 11);
@@ -488,10 +488,10 @@ func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTab
         putStore(emitter, 11, slotOffset(slots, instruction.resultId));
         return;
     }
-    if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawStoreByte {
+    if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawStoreByte {
         putLoad(emitter, 9, slotOffset(slots, instruction.operands[0]));
         putLoad(emitter, 10, slotOffset(slots, instruction.operands[1]));
-        emitRawAddressCheck(emitter, 9, instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress, overflowOffset);
+        emitRawAddressCheck(emitter, 9, instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress, overflowOffset);
         if instruction.kind == InstructionKind::RawStoreByte {
             emitWord(emitter, 4043309087 + 10 * 32);
             emitTrapBranch(emitter, 11, overflowOffset);

@@ -50,10 +50,10 @@ func supportedInstruction(program: IRProgram, instruction: Instruction, indices:
         return instruction.resultId >= 0 && instruction.operands.len() == 2;
     }
     if instruction.kind == InstructionKind::RawNull { return instruction.resultId >= 0 && instruction.operands.len() == 0; }
-    if instruction.kind == InstructionKind::RawMap || instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawLoadAddress {
+    if instruction.kind == InstructionKind::RawMap || instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawLoadAddress {
         return instruction.resultId >= 0 && instruction.operands.len() == 1;
     }
-    if instruction.kind == InstructionKind::RawUnmap || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreByte || instruction.kind == InstructionKind::RawStoreAddress {
+    if instruction.kind == InstructionKind::RawUnmap || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreByte || instruction.kind == InstructionKind::RawStoreAddress {
         return instruction.resultId == -1 && instruction.operands.len() == 2;
     }
     if instruction.kind == InstructionKind::RawOffset || instruction.kind == InstructionKind::RawEqual {
@@ -151,9 +151,9 @@ func derivedEffects(function: IRFunction, program: IRProgram, indices: HashMap<s
                 effects = effectSummary(effects.readsMemory, factJoin(effects.writesMemory, Fact::Yes), factJoin(effects.allocates, Fact::Yes), factJoin(effects.mayBlock, Fact::Yes), effects.synchronizes, effects.unresolvedCallees, effects.argumentEscapes, effects.resultEscape);
             } else if instruction.kind == InstructionKind::RawUnmap {
                 effects = effectSummary(effects.readsMemory, factJoin(effects.writesMemory, Fact::Yes), effects.allocates, factJoin(effects.mayBlock, Fact::Yes), effects.synchronizes, effects.unresolvedCallees, effects.argumentEscapes, effects.resultEscape);
-            } else if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawLoadAddress {
+            } else if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawLoadAddress {
                 effects = effectSummary(factJoin(effects.readsMemory, Fact::Yes), effects.writesMemory, effects.allocates, effects.mayBlock, effects.synchronizes, effects.unresolvedCallees, effects.argumentEscapes, effects.resultEscape);
-            } else if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreByte || instruction.kind == InstructionKind::RawStoreAddress {
+            } else if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreByte || instruction.kind == InstructionKind::RawStoreAddress {
                 effects = effectSummary(effects.readsMemory, factJoin(effects.writesMemory, Fact::Yes), effects.allocates, effects.mayBlock, effects.synchronizes, effects.unresolvedCallees, effects.argumentEscapes, effects.resultEscape);
             } else if instruction.kind == InstructionKind::RawSyscall || instruction.kind == InstructionKind::RawHostSyscall {
                 effects = markUnknown(effects);

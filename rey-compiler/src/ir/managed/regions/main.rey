@@ -309,12 +309,20 @@ func validateLayouts(layouts: Vec<ManagedLayout>, variableLayouts: Vec<ManagedVa
                     if field.name != "$payload" || !opaquePayloadKey(layout.key) { return "managed regions: opaque payload sentinel is only valid for private tagged layouts"; }
                     opaquePayloadCount = opaquePayloadCount + 1;
                     if opaquePayloadCount > 1 { return "managed regions: tagged layout has duplicate opaque payload sentinels"; }
+                } else if field.layoutId == -2 {
+                    if layout.key != "$closure:header" || field.name != "environment" || field.offset != 8 { return "managed regions: dynamic environment reference is only valid in the closure header"; }
                 } else if field.layoutId <= 0 || field.layoutId > layouts.len() { return "managed regions: reference field requires a valid positive layout ID"; }
             } else if field.layoutId != 0 { return "managed regions: scalar field must have layout ID zero"; }
             if field.name == "" { return "managed regions: layout field requires a name"; }
             var priorField = 0;
             loop { if priorField >= fieldAt { break; } if layout.fields[priorField].offset == field.offset { return "managed regions: duplicate field offset"; } if layout.fields[priorField].name == field.name { return "managed regions: duplicate layout field name"; } priorField = priorField + 1; }
             fieldAt = fieldAt + 1;
+        }
+        if layout.key == "$closure:header" {
+            if layout.payloadBytes != 16 || layout.fields.len() != 2 { return "managed regions: closure header must contain exactly the code and environment fields"; }
+            var code = layout.fields[0];
+            var environment = layout.fields[1];
+            if code.name != "code" || code.offset != 0 || code.kind != IRTypeKind::I64 || code.layoutId != 0 || environment.name != "environment" || environment.offset != 8 || environment.kind != IRTypeKind::RawAddress || environment.layoutId != -2 { return "managed regions: closure header fields do not match the verified ABI"; }
         }
         var prior = 0;
         loop { if prior >= index { break; } if layouts[prior].key == layout.key { return "managed regions: duplicate nominal layout key"; } prior = prior + 1; }
@@ -441,7 +449,7 @@ func validateReferences(module: ManagedProgram): string {
                     var useKey = allocationKey(managed.functionId, instruction.operands[operandAt]);
                     if derivedIndices.has(useKey) {
                         var derived = module.derived[derivedIndices.get(useKey)];
-                        var isFieldAccess = instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreByte;
+                        var isFieldAccess = instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreByte;
                         if derivedUses.has(useKey) || !isFieldAccess || operandAt != 0 || instructionAt == 0 || instruction.operands.len() == 0 || instruction.operands[0] != derived.valueId { return derivedUseDiagnostic(managed.functionId, derived.valueId, block.id, instructionAt, instruction.source); }
                         var previous = block.instructions[instructionAt - 1];
                         if previous.kind != InstructionKind::RawOffset || previous.resultId != derived.valueId || previous.operands.len() != 2 || previous.operands[0] != derived.ownerId { return derivedUseDiagnostic(managed.functionId, derived.valueId, block.id, instructionAt, instruction.source); }

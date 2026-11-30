@@ -48,6 +48,7 @@ struct TypeEnv {
     pub symbols: HashMap<string, Symbol>,
     pub parent: TypeEnv?,
     pub lambdaBoundary: bool,
+    pub lambdaKey: string,
 }
 
 struct LookupResult {
@@ -203,6 +204,15 @@ pub struct CheckedBindingInfo {
     pub parameterIndex: int,
 }
 
+pub struct CheckedCapture {
+    pub sourcePath: string,
+    pub moduleId: string,
+    pub lambdaKey: string,
+    pub name: string,
+    pub ty: Type,
+    pub isConst: bool,
+}
+
 pub struct CheckedFieldInitInfo {
     pub sourcePath: string,
     pub moduleId: string,
@@ -220,6 +230,7 @@ pub struct CheckedProgram {
     pub edges: Vec<ImportEdge>,
     pub expressions: Vec<CheckedExprInfo>,
     pub bindings: Vec<CheckedBindingInfo>,
+    pub captures: Vec<CheckedCapture>,
     pub fieldInitializers: Vec<CheckedFieldInitInfo>,
     pub symbols: Vec<ResolvedSymbol>,
     pub nominalLayouts: Vec<CheckedNominalLayout>,
@@ -277,6 +288,7 @@ struct TypecheckContext {
     pub nextNodeId: int,
     pub expressions: Vec<CheckedExprInfo>,
     pub bindings: Vec<CheckedBindingInfo>,
+    pub captures: Vec<CheckedCapture>,
     pub fieldInitializers: Vec<CheckedFieldInitInfo>,
     pub symbols: Vec<ResolvedSymbol>,
     pub expressionIndex: HashMap<string, Vec<int>>,
@@ -390,7 +402,7 @@ func emptySignature(): FunctionSig {
 }
 
 func newEnv(parent: TypeEnv?, lambdaBoundary: bool): TypeEnv {
-    return TypeEnv { symbols: HashMap.new(), parent: parent, lambdaBoundary: lambdaBoundary };
+    return TypeEnv { symbols: HashMap.new(), parent: parent, lambdaBoundary: lambdaBoundary, lambdaKey: "" };
 }
 
 func newContext(): TypecheckContext {
@@ -426,6 +438,7 @@ func newContext(): TypecheckContext {
         nextNodeId: 0,
         expressions: [],
         bindings: [],
+        captures: [],
         fieldInitializers: [],
         symbols: [],
         expressionIndex: HashMap.new(),
@@ -1747,7 +1760,7 @@ func lookupIdentifier(ctx: TypecheckContext, env: TypeEnv, name: string, span: i
     var found = lookupEnv(env, name);
     if found.found {
         if found.crossedLambda && !ctx.globals.symbols.has(name) {
-            addError(ctx, "capture-free lambda cannot capture local value '" + name + "'", span);
+            if !typeContainsRawAddress(found.symbol.ty) { recordLambdaCaptures(ctx, env, name, found.symbol); }
         }
         if found.crossedLambda && typeContainsRawAddress(found.symbol.ty) {
             addError(ctx, "raw addresses cannot be captured by closures", span);
@@ -1760,6 +1773,30 @@ func lookupIdentifier(ctx: TypecheckContext, env: TypeEnv, name: string, span: i
     }
     addError(ctx, "unknown identifier '" + name + "'", span);
     return makeType(kindUnknown);
+}
+
+func recordLambdaCaptures(ctx: TypecheckContext, env: TypeEnv, name: string, symbol: Symbol) {
+    var cursor = env;
+    loop {
+        if cursor.symbols.has(name) { break; }
+        if cursor.lambdaBoundary && cursor.lambdaKey != "" {
+            var duplicate = false;
+            var index = 0;
+            loop {
+                if index >= ctx.captures.len() { break; }
+                var capture = ctx.captures[index];
+                if capture.sourcePath == ctx.sourcePath && capture.moduleId == ctx.moduleId && capture.lambdaKey == cursor.lambdaKey && capture.name == name { duplicate = true; break; }
+                index += 1;
+            }
+            if !duplicate {
+                ctx.captures.push(CheckedCapture { sourcePath: ctx.sourcePath, moduleId: ctx.moduleId, lambdaKey: cursor.lambdaKey, name: name, ty: symbol.ty, isConst: symbol.isConst });
+            }
+        }
+        var parent = cursor.parent;
+        if parent == null { break; }
+        var parentEnv: TypeEnv = parent;
+        cursor = parentEnv;
+    }
 }
 
 func functionFromType(ty: Type): FunctionSig {
@@ -3072,6 +3109,7 @@ func inferDict(ctx: TypecheckContext, env: TypeEnv, expr: DictExpr): Type {
 
 func inferLambda(ctx: TypecheckContext, env: TypeEnv, expr: LambdaExpr, original: Expr): Type {
     var child = newEnv(env, true);
+    child.lambdaKey = exprNodeKey(original);
     var paramTypes: Vec<Type> = [];
     var i = 0;
     loop {
@@ -4652,7 +4690,7 @@ func typecheckSingle(unit: SourceUnit, graph: SourceGraph, summaries: HashMap<st
         if graph.edges[edgeIndex].fromPath == unit.sourcePath { unitEdges.push(graph.edges[edgeIndex]); }
         edgeIndex = edgeIndex + 1;
     }
-    var checked = CheckedProgram { entryPath: graph.entryPath, units: [unit], edges: unitEdges, expressions: ctx.expressions, bindings: ctx.bindings, fieldInitializers: ctx.fieldInitializers, symbols: ctx.symbols, nominalLayouts: nominalLayouts };
+    var checked = CheckedProgram { entryPath: graph.entryPath, units: [unit], edges: unitEdges, expressions: ctx.expressions, bindings: ctx.bindings, captures: ctx.captures, fieldInitializers: ctx.fieldInitializers, symbols: ctx.symbols, nominalLayouts: nominalLayouts };
     return TypecheckResult { ok: ctx.errors.len() == 0, errors: ctx.errors, checkedProgram: checked };
 }
 
@@ -4689,10 +4727,11 @@ func typecheckGraphInternal(graph: SourceGraph, runtimeUnits: Vec<string>): Type
         }
         var emptyExpressions: Vec<CheckedExprInfo> = [];
         var emptyBindings: Vec<CheckedBindingInfo> = [];
+        var emptyCaptures: Vec<CheckedCapture> = [];
         var emptyFieldInitializers: Vec<CheckedFieldInitInfo> = [];
         var emptySymbols: Vec<ResolvedSymbol> = [];
         var emptyNominalLayouts: Vec<CheckedNominalLayout> = [];
-        var failedProgram = CheckedProgram { entryPath: graph.entryPath, units: graph.units, edges: graph.edges, expressions: emptyExpressions, bindings: emptyBindings, fieldInitializers: emptyFieldInitializers, symbols: emptySymbols, nominalLayouts: emptyNominalLayouts };
+        var failedProgram = CheckedProgram { entryPath: graph.entryPath, units: graph.units, edges: graph.edges, expressions: emptyExpressions, bindings: emptyBindings, captures: emptyCaptures, fieldInitializers: emptyFieldInitializers, symbols: emptySymbols, nominalLayouts: emptyNominalLayouts };
         return TypecheckResult { ok: false, errors: loadErrors, checkedProgram: failedProgram };
     }
     if graph.units.len() == 0 {
@@ -4700,16 +4739,18 @@ func typecheckGraphInternal(graph: SourceGraph, runtimeUnits: Vec<string>): Type
         var emptyUnits: Vec<SourceUnit> = [];
         var emptyExpressions: Vec<CheckedExprInfo> = [];
         var emptyBindings: Vec<CheckedBindingInfo> = [];
+        var emptyCaptures: Vec<CheckedCapture> = [];
         var emptyFieldInitializers: Vec<CheckedFieldInitInfo> = [];
         var emptySymbols: Vec<ResolvedSymbol> = [];
         var emptyNominalLayouts: Vec<CheckedNominalLayout> = [];
-        var emptyChecked = CheckedProgram { entryPath: graph.entryPath, units: emptyUnits, edges: graph.edges, expressions: emptyExpressions, bindings: emptyBindings, fieldInitializers: emptyFieldInitializers, symbols: emptySymbols, nominalLayouts: emptyNominalLayouts };
+        var emptyChecked = CheckedProgram { entryPath: graph.entryPath, units: emptyUnits, edges: graph.edges, expressions: emptyExpressions, bindings: emptyBindings, captures: emptyCaptures, fieldInitializers: emptyFieldInitializers, symbols: emptySymbols, nominalLayouts: emptyNominalLayouts };
         return TypecheckResult { ok: false, errors: emptyErrors, checkedProgram: emptyChecked };
     }
     var summaries: HashMap<string, ModuleSummary> = HashMap.new();
     var errors: Vec<TypeError> = [];
     var expressions: Vec<CheckedExprInfo> = [];
     var bindings: Vec<CheckedBindingInfo> = [];
+    var captures: Vec<CheckedCapture> = [];
     var fieldInitializers: Vec<CheckedFieldInitInfo> = [];
     var symbols: Vec<ResolvedSymbol> = [];
     var nominalLayouts: Vec<CheckedNominalLayout> = [];
@@ -4728,6 +4769,8 @@ func typecheckGraphInternal(graph: SourceGraph, runtimeUnits: Vec<string>): Type
             loop { if expressionIndex >= checkedUnit.expressions.len() { break; } expressions.push(checkedUnit.expressions[expressionIndex]); expressionIndex = expressionIndex + 1; }
             var bindingIndex = 0;
             loop { if bindingIndex >= checkedUnit.bindings.len() { break; } bindings.push(checkedUnit.bindings[bindingIndex]); bindingIndex = bindingIndex + 1; }
+            var captureIndex = 0;
+            loop { if captureIndex >= checkedUnit.captures.len() { break; } captures.push(checkedUnit.captures[captureIndex]); captureIndex += 1; }
             var fieldInitIndex = 0;
             loop { if fieldInitIndex >= checkedUnit.fieldInitializers.len() { break; } fieldInitializers.push(checkedUnit.fieldInitializers[fieldInitIndex]); fieldInitIndex = fieldInitIndex + 1; }
             var symbolIndex = 0;
@@ -4738,7 +4781,7 @@ func typecheckGraphInternal(graph: SourceGraph, runtimeUnits: Vec<string>): Type
         }
         unitIndex = unitIndex + 1;
     }
-    var checked = CheckedProgram { entryPath: graph.entryPath, units: graph.units, edges: graph.edges, expressions: expressions, bindings: bindings, fieldInitializers: fieldInitializers, symbols: symbols, nominalLayouts: nominalLayouts };
+    var checked = CheckedProgram { entryPath: graph.entryPath, units: graph.units, edges: graph.edges, expressions: expressions, bindings: bindings, captures: captures, fieldInitializers: fieldInitializers, symbols: symbols, nominalLayouts: nominalLayouts };
     return TypecheckResult { ok: errors.len() == 0, errors: errors, checkedProgram: checked };
 }
 

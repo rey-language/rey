@@ -433,7 +433,7 @@ pub func localRegionPlacementRejection(module: ManagedProgram, function: IRFunct
                 if hasInt(addresses, instruction.operands[operandAt]) {
                     if current.id != allocation.blockId { return "address leaves allocation block"; }
                     var allowed = instruction.kind == InstructionKind::RawEqual;
-                    if operandAt == 0 && (instruction.kind == InstructionKind::RawOffset || instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreByte) { allowed = true; }
+                    if operandAt == 0 && (instruction.kind == InstructionKind::RawOffset || instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadByte || instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreByte) { allowed = true; }
                     if !allowed { return "address escapes through an instruction"; }
                 }
                 operandAt = operandAt + 1;
@@ -798,7 +798,7 @@ func nonHeapRawToIntUse(function: IRFunction, roots: Vec<int>, budget: Vec<int>)
 
 func addressOperandOk(kind: InstructionKind, operandAt: int): bool {
     if kind == InstructionKind::RawOffset && operandAt == 0 { return true; }
-    if (kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte) && operandAt == 0 { return true; }
+    if (kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawStoreF64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte) && operandAt == 0 { return true; }
     if kind == InstructionKind::RawEqual { return true; }
     return false;
 }

@@ -538,7 +538,7 @@ func assertLink(): void {
     var collector = linkRegionRuntime(input, regionRuntime(root, "collectorName"), root);
     var collectorText = linkText(collector);
     requireFailure(collectorText != "", collectorText, "managedCollect", "collector function name");
-    var checked = CheckedProgram { entryPath: "", units: [], edges: [], expressions: [], bindings: [], fieldInitializers: [], symbols: [], nominalLayouts: [] };
+    var checked = CheckedProgram { entryPath: "", units: [], edges: [], expressions: [], bindings: [], captures: [], fieldInitializers: [], symbols: [], nominalLayouts: [] };
     var legacy = buildManagedProgram(checked, root, "", false, true);
     var legacyText = programText(legacy);
     requireFailure(legacyText != "", legacyText, "buildRegionProgram", "legacy builder asked to lower regions");

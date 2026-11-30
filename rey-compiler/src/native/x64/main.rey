@@ -1043,18 +1043,18 @@ func emitIndirectCall(emitter: Emitter, indexes: IdIndex, instruction: Instructi
 func keepsResultInRax(instruction: Instruction): bool {
     if instruction.resultId < 0 { return false; }
     var kind = instruction.kind;
-    if kind == InstructionKind::Call || kind == InstructionKind::RawNull || kind == InstructionKind::RawMap || kind == InstructionKind::RawOffset || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawEqual || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg { return true; }
+    if kind == InstructionKind::Call || kind == InstructionKind::RawNull || kind == InstructionKind::RawMap || kind == InstructionKind::RawOffset || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawEqual || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg { return true; }
     return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::FunctionRef || kind == InstructionKind::CallIndirect || kind == InstructionKind::AddCheckedI64 || kind == InstructionKind::SubCheckedI64 || kind == InstructionKind::MulCheckedI64 || kind == InstructionKind::DivCheckedI64 || kind == InstructionKind::RemCheckedI64 || kind == InstructionKind::CompareI64 || kind == InstructionKind::CompareBool;
 }
 
 func instructionSetsRcx(instruction: Instruction): bool {
     var kind = instruction.kind;
-    return kind == InstructionKind::AddCheckedI64 || kind == InstructionKind::SubCheckedI64 || kind == InstructionKind::MulCheckedI64 || kind == InstructionKind::DivCheckedI64 || kind == InstructionKind::RemCheckedI64 || kind == InstructionKind::CompareI64 || kind == InstructionKind::CompareBool || kind == InstructionKind::RawOffset || kind == InstructionKind::RawEqual || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawStoreAddress;
+    return kind == InstructionKind::AddCheckedI64 || kind == InstructionKind::SubCheckedI64 || kind == InstructionKind::MulCheckedI64 || kind == InstructionKind::DivCheckedI64 || kind == InstructionKind::RemCheckedI64 || kind == InstructionKind::CompareI64 || kind == InstructionKind::CompareBool || kind == InstructionKind::RawOffset || kind == InstructionKind::RawEqual || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawStoreF64 || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawStoreAddress;
 }
 
 func instructionPreservesRcx(instruction: Instruction): bool {
     var kind = instruction.kind;
-    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::FunctionRef || kind == InstructionKind::RawNull || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg;
+    return kind == InstructionKind::ConstI64 || kind == InstructionKind::ConstBool || kind == InstructionKind::FunctionRef || kind == InstructionKind::RawNull || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawFromInt || kind == InstructionKind::RawToInt || kind == InstructionKind::RawArgCount || kind == InstructionKind::RawArg;
 }
 
 func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram, functionsById: IdIndex, instruction: Instruction, indexes: IdIndex, overflowOffset: int, cachedRaxValueId: int, cachedRcxValueId: int, windowsSelector: int): void {
@@ -1318,18 +1318,18 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
         emitStoreValue(emitter, indexes, 0, instruction.resultId);
         return;
     }
-    if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawLoadByte {
+    if instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress || instruction.kind == InstructionKind::RawLoadByte {
         emitFirstOperand(emitter, indexes, instruction.operands[0], cachedRaxValueId);
-        emitAddressCheck(emitter, 0, instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadAddress, overflowOffset);
+        emitAddressCheck(emitter, 0, instruction.kind == InstructionKind::RawLoadI64 || instruction.kind == InstructionKind::RawLoadF64 || instruction.kind == InstructionKind::RawLoadAddress, overflowOffset);
         if instruction.kind == InstructionKind::RawLoadByte { emitLoadByteIndirect(emitter); }
         else { emitLoadIndirect(emitter); }
         emitStoreValue(emitter, indexes, 0, instruction.resultId);
         return;
     }
-    if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawStoreByte {
+    if instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress || instruction.kind == InstructionKind::RawStoreByte {
         emitFirstOperand(emitter, indexes, instruction.operands[0], cachedRaxValueId);
         emitSecondOperand(emitter, indexes, instruction.operands[1], cachedRcxValueId);
-        emitAddressCheck(emitter, 0, instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreAddress, overflowOffset);
+        emitAddressCheck(emitter, 0, instruction.kind == InstructionKind::RawStoreI64 || instruction.kind == InstructionKind::RawStoreF64 || instruction.kind == InstructionKind::RawStoreAddress, overflowOffset);
         if instruction.kind == InstructionKind::RawStoreByte {
             emitMovImmediate(emitter, 2, 255);
             emitRex(emitter, true, 2, 1);

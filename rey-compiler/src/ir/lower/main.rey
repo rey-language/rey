@@ -2,7 +2,7 @@
 import ir;
 import ir::{IRProgram, IRFunction, IRType, IRTypeKind, IRValue, SourceRef, EffectSummary, Escape, BasicBlock, Instruction, InstructionKind, Terminator, TerminatorKind, irProgram, irFunction, irValue, irI64, irBool, irVoid, functionKey, functionSignature, effectSummary, factUnknown, escapeUnknown, sourceRef, constI64, constBool, addCheckedI64, subCheckedI64, mulCheckedI64, divCheckedI64, remCheckedI64, compareI64, compareBool, call, jump, branch, returnValue, returnVoid, basicBlock};
 import ir::managed::{ManagedField, ManagedLayout, ManagedVariableLayout, ManagedHook, ManagedFunction, ManagedAllocation, ManagedDerived, ManagedProgram};
-import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, CallShape, Type};
+import typecheck::{CheckedProgram, CheckedExprInfo, CheckedBindingInfo, CheckedCapture, CheckedFieldInitInfo, CheckedNominalLayout, ResolvedSymbol, CallShape, Type};
 import parser::ast::{Program, Stmt, Expr, FuncDeclStmt, FuncParam, LambdaExpr, VarDeclStmt, ConstDeclStmt, AssignStmt, IfStmt, WhileStmt, ForStmt, LoopStmt, ReturnStmt, BlockStmt, ExprStmt, BinaryExpr, UnaryExpr, Literal, LiteralExpr, IdentExpr, CallExpr, FieldAccessExpr, StructLiteralExpr, StructInitField, EnumVariantExpr, TupleExpr, ArrayExpr, DictExpr, DictEntry, IndexExpr, MatchStmt, MatchStmtArm, Pattern, WildcardPattern, VariablePattern, LiteralPattern, EnumVariantPattern, StructPattern, RangePattern, OrPattern, PatternField, LiteralKind, StmtKind, ExprKind, PatternKind, stmtSpan, exprSpan, patternSpan};
 import lexer::{Span};
 
@@ -13,6 +13,9 @@ struct FunctionPlan {
     pub sourceName: string,
     pub declarationIndex: int,
     pub lambdaNodeId: int,
+    pub hasEnvironmentParameter: bool,
+    pub captures: Vec<CheckedCapture>,
+    pub environmentLayout: int,
     pub declaration: FuncDeclStmt,
     pub symbol: ResolvedSymbol,
     pub parameterTypes: Vec<IRType>,
@@ -38,6 +41,9 @@ struct ManagedCatalog {
     pub variableLayouts: Vec<ManagedVariableLayout>,
     pub variableKeys: HashMap<string, bool>,
     pub stringId: int,
+    pub closureLayoutId: int,
+    pub emptyEnvironmentLayoutId: int,
+    pub lambdaEnvironmentIds: HashMap<string, int>,
     pub error: string,
 }
 
@@ -620,6 +626,7 @@ func managedLayoutId(catalog: ManagedCatalog, ty: Type): int {
         return -1;
     }
     if ty.kind == kindString { return catalog.stringId; }
+    if ty.kind == kindFunction { return catalog.closureLayoutId; }
     if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid || ty.kind == kindNull { return 0; }
     return findLayoutIdByKey(catalog, managedTypeKey(ty));
 }
@@ -760,7 +767,7 @@ func managedTypeUsesValueEquality(ty: Type): bool {
 }
 
 func emptyManagedCatalog(): ManagedCatalog {
-    return ManagedCatalog { layouts: [], layoutIds: HashMap.new(), nominalIndices: HashMap.new(), variableLayouts: [], variableKeys: HashMap.new(), stringId: 0, error: emptyString };
+    return ManagedCatalog { layouts: [], layoutIds: HashMap.new(), nominalIndices: HashMap.new(), variableLayouts: [], variableKeys: HashMap.new(), stringId: 0, closureLayoutId: 0, emptyEnvironmentLayoutId: 0, lambdaEnvironmentIds: HashMap.new(), error: emptyString };
 }
 
 func findLayoutIdByKey(catalog: ManagedCatalog, key: string): int {
@@ -786,6 +793,7 @@ func ensureVariableLayout(catalog: ManagedCatalog, layoutId: int, key: string, t
 
 func managedFieldKind(catalog: ManagedCatalog, ty: Type): IRTypeKind {
     if ty.kind == kindBool { return IRTypeKind::Bool; }
+    if ty.kind == kindFloat { return IRTypeKind::F64; }
     if managedLayoutId(catalog, ty) > 0 { return IRTypeKind::RawAddress; }
     return IRTypeKind::I64;
 }
@@ -800,6 +808,10 @@ func nominalLayoutForType(checked: CheckedProgram, catalog: ManagedCatalog, ty: 
 
 func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type): int {
     if catalog.error != emptyString { return -1; }
+    if ty.kind == kindFunction {
+        if catalog.closureLayoutId <= 0 { catalog.error = "managed closure header layout is missing"; return -1; }
+        return catalog.closureLayoutId;
+    }
     if ty.kind == kindInt || ty.kind == kindBool || ty.kind == kindChar || ty.kind == kindFloat || ty.kind == kindVoid || ty.kind == kindNull { return 0; }
     if ty.kind == kindNullable { var inner = ty.inner; if inner != null { return catalogEnsureType(checked, catalog, inner); } catalog.error = "nullable managed type has no checked inner type"; return -1; }
     if ty.kind == kindString {
@@ -948,6 +960,8 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
 
 func buildManagedLayouts(checked: CheckedProgram): Result<ManagedCatalog, string> {
     var catalog = emptyManagedCatalog();
+    catalog.closureLayoutId = ensureManagedLayout(catalog, "$closure:header", 16, [ManagedField { name: "code", offset: 0, kind: IRTypeKind::I64, layoutId: 0 }, ManagedField { name: "environment", offset: 8, kind: IRTypeKind::RawAddress, layoutId: -2 }]);
+    catalog.emptyEnvironmentLayoutId = ensureManagedLayout(catalog, "$closure:empty-environment", 0, []);
     var nominalIndex = 0;
     while nominalIndex < checked.nominalLayouts.len() {
         var key = managedLayoutKey(checked.nominalLayouts[nominalIndex]);
@@ -962,10 +976,44 @@ func buildManagedLayouts(checked: CheckedProgram): Result<ManagedCatalog, string
     index = 0;
     loop { if index >= checked.bindings.len() { break; } var bindingType = checked.bindings[index].ty; if bindingType.kind != kindFunction && !managedTypeContainsAny(bindingType) { catalogEnsureType(checked, catalog, bindingType); if catalog.error != emptyString { return Result.Err(lowerError(checked.bindings[index].sourcePath, 0, catalog.error)); } } index = index + 1; }
     index = 0;
+    loop { if index >= checked.captures.len() { break; } catalogEnsureType(checked, catalog, checked.captures[index].ty); if catalog.error != emptyString { return Result.Err(lowerError(checked.captures[index].sourcePath, 0, catalog.error)); } index += 1; }
+    index = 0;
     // Null-only leaves in literal/call expression metadata are holes, not storage
     // descriptors. Their enclosing binding, field, parameter, or return type is
     // cataloged above and supplies the exact nullable reference layout at lowering.
-    loop { if index >= checked.expressions.len() { break; } var expressionType = checked.expressions[index].ty; if expressionType.kind != kindFunction && !managedTypeContainsAny(expressionType) && !managedTypeHasNullLeaf(expressionType) { catalogEnsureType(checked, catalog, expressionType); if catalog.error != emptyString { return Result.Err(lowerError(checked.expressions[index].sourcePath, exprSpan(checked.expressions[index].expression).start, catalog.error)); } } index = index + 1; }
+    loop { if index >= checked.expressions.len() { break; } var expressionType = checked.expressions[index].ty; if !managedTypeContainsAny(expressionType) && !managedTypeHasNullLeaf(expressionType) { catalogEnsureType(checked, catalog, expressionType); if catalog.error != emptyString { return Result.Err(lowerError(checked.expressions[index].sourcePath, exprSpan(checked.expressions[index].expression).start, catalog.error)); } } index = index + 1; }
+    index = 0;
+    loop {
+        if index >= checked.expressions.len() { break; }
+        var info = checked.expressions[index];
+        var isLambda = false;
+        match info.expression { Expr::Lambda(_) => { isLambda = true; }, _ => {} }
+        if isLambda {
+            var span = exprSpan(info.expression);
+            var lambdaKey = "Lambda:" + span.start.toString() + ":" + span.end.toString();
+            var identity = info.sourcePath.len().toString() + ":" + info.sourcePath + info.moduleId.len().toString() + ":" + info.moduleId + info.nodeId.toString();
+            if !catalog.lambdaEnvironmentIds.has(identity) {
+                var fields: Vec<ManagedField> = [];
+                var captureIndex = 0;
+                var fieldIndex = 0;
+                loop {
+                    if captureIndex >= checked.captures.len() { break; }
+                    var capture = checked.captures[captureIndex];
+                    if capture.sourcePath == info.sourcePath && capture.moduleId == info.moduleId && capture.lambdaKey == lambdaKey {
+                        var captureLayout = catalogEnsureType(checked, catalog, capture.ty);
+                        if captureLayout < 0 { return Result.Err(lowerError(info.sourcePath, span.start, catalog.error)); }
+                        fields.push(ManagedField { name: "capture_" + fieldIndex.toString(), offset: fieldIndex * 8, kind: managedFieldKind(catalog, capture.ty), layoutId: captureLayout });
+                        fieldIndex += 1;
+                    }
+                    captureIndex += 1;
+                }
+                var environmentKey = "$closure:environment:" + identity;
+                var environmentId = ensureManagedLayout(catalog, environmentKey, fields.len() * 8, fields);
+                catalog.lambdaEnvironmentIds.set(identity, environmentId);
+            }
+        }
+        index += 1;
+    }
     index = 0;
     loop { if index >= checked.symbols.len() { break; } var symbol = checked.symbols[index]; if symbol.kind == kindFunction && symbol.receiverPassing == litNone { var signature = symbol.signature; var parameterIndex = 0; loop { if parameterIndex >= signature.params.len() { break; } var parameterType = signature.params[parameterIndex]; if parameterType.kind != kindFunction && !managedTypeContainsAny(parameterType) { catalogEnsureType(checked, catalog, parameterType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } parameterIndex = parameterIndex + 1; } var maybeResultType = signature.ret; if maybeResultType != null { var resultType = requiredType(maybeResultType, managedUnknownType()); if resultType.kind != kindFunction && !managedTypeContainsAny(resultType) { catalogEnsureType(checked, catalog, resultType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } } } index = index + 1; }
     return Result.Ok(catalog);
@@ -1013,6 +1061,9 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
     }
     var parameterTypes: Vec<IRType> = [];
     var parameterLayouts: Vec<int> = [];
+    var hasEnvironmentParameter = managed && !(isEntrySource && declaration.name == litMain);
+    var environmentLayout = catalog.emptyEnvironmentLayoutId;
+    if hasEnvironmentParameter { parameterTypes.push(ir.irRawAddress()); parameterLayouts.push(environmentLayout); }
     var parameterIndex = 0;
     loop {
         if parameterIndex >= declaration.params.len() { break; }
@@ -1058,6 +1109,9 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
         sourceName: symbol.sourceName,
         declarationIndex: declarationIndex,
         lambdaNodeId: -1,
+        hasEnvironmentParameter: hasEnvironmentParameter,
+        captures: [],
+        environmentLayout: environmentLayout,
         declaration: declaration,
         symbol: symbol,
         parameterTypes: parameterTypes,
@@ -1076,6 +1130,25 @@ func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, ma
     var params: Vec<FuncParam> = [];
     var parameterTypes: Vec<IRType> = [];
     var parameterLayouts: Vec<int> = [];
+    var captures: Vec<CheckedCapture> = [];
+    var lambdaSpan = exprSpan(info.expression);
+    var lambdaKey = "Lambda:" + lambdaSpan.start.toString() + ":" + lambdaSpan.end.toString();
+    var captureIndex = 0;
+    loop {
+        if captureIndex >= checked.captures.len() { break; }
+        var capture = checked.captures[captureIndex];
+        if capture.sourcePath == info.sourcePath && capture.moduleId == info.moduleId && capture.lambdaKey == lambdaKey { captures.push(capture); }
+        captureIndex += 1;
+    }
+    if !managed && captures.len() > 0 { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "capturing lambdas require managed IR lowering")); }
+    var identity = info.sourcePath.len().toString() + ":" + info.sourcePath + info.moduleId.len().toString() + ":" + info.moduleId + info.nodeId.toString();
+    var environmentLayout = catalog.emptyEnvironmentLayoutId;
+    if managed {
+        if !catalog.lambdaEnvironmentIds.has(identity) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "capturing lambda has no verified environment layout")); }
+        environmentLayout = catalog.lambdaEnvironmentIds.get(identity);
+        parameterTypes.push(ir.irRawAddress());
+        parameterLayouts.push(environmentLayout);
+    }
     var index = 0;
     loop {
         if index >= lambda.params.len() { break; }
@@ -1106,7 +1179,7 @@ func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, ma
     var returnLayout = 0;
     if managed { irResult = managedIRType(catalog, resultType); returnLayout = managedLayoutId(catalog, resultType); }
     var symbol = ResolvedSymbol { sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, llvmName: name, kind: kindFunction, intrinsicId: "", isPub: false, signature: info.ty, callShape: CallShape { requiredCount: params.len(), fixedCount: params.len(), variadicIndex: -1 }, declarationIndex: -1, receiverType: managedUnknownType(), receiverPassing: "None" };
-    return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
+    return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, hasEnvironmentParameter: managed, captures: captures, environmentLayout: environmentLayout, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
 }
 
 func exprKindCode(expression: Expr): int {
@@ -1494,6 +1567,14 @@ func emitManagedFieldStore(lowerer: FunctionLowerer, owner: IRValue, field: Mana
         }
         var encoded = lowerBoolAsI64(lowerer, value.id, source);
         storedValue = LowerValue { id: encoded.id, ty: encoded.ty };
+    } else if field.kind == IRTypeKind::F64 {
+        if value.ty.kind != IRTypeKind::F64 { lowerer.error = lowerError(lowerer.sourcePath, span.start, "managed f64 field value has the wrong IR type"); return false; }
+        var headerOffsetF64 = allocateValue(lowerer, irI64());
+        appendInstruction(lowerer, constI64(headerOffsetF64.id, 16 + field.offset, source));
+        var addressF64 = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, ir.rawOffset(addressF64.id, owner.id, headerOffsetF64.id, source));
+        appendInstruction(lowerer, ir.rawStoreF64(addressF64.id, value.id, source));
+        return lowerer.error == emptyString;
     } else if value.ty.kind != IRTypeKind::I64 {
         lowerer.error = lowerError(lowerer.sourcePath, span.start, "managed integer field value has the wrong IR type");
         return false;
@@ -1832,6 +1913,11 @@ func lowerManagedTaggedPayload(lowerer: FunctionLowerer, owner: LowerValue, rece
         appendInstruction(lowerer, ir.rawLoadAddress(valueReference.id, valueAddress.id, span));
         return LowerValue { id: valueReference.id, ty: valueReference.ty };
     }
+    if field.kind == IRTypeKind::F64 {
+        var floatValue = allocateValue(lowerer, ir.irF64());
+        appendInstruction(lowerer, ir.rawLoadF64(floatValue.id, valueAddress.id, span));
+        return LowerValue { id: floatValue.id, ty: floatValue.ty };
+    }
     var word = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, ir.rawLoadI64(word.id, valueAddress.id, span));
     if field.kind == IRTypeKind::Bool { return lowerManagedI64AsBool(lowerer, LowerValue { id: word.id, ty: word.ty }, span); }
@@ -1949,6 +2035,11 @@ func lowerManagedFieldValue(lowerer: FunctionLowerer, owner: LowerValue, field: 
     if field.kind == IRTypeKind::RawAddress {
         var value = allocateValue(lowerer, ir.irRawAddress());
         appendInstruction(lowerer, ir.rawLoadAddress(value.id, address.id, source));
+        return LowerValue { id: value.id, ty: value.ty };
+    }
+    if field.kind == IRTypeKind::F64 {
+        var value = allocateValue(lowerer, ir.irF64());
+        appendInstruction(lowerer, ir.rawLoadF64(value.id, address.id, source));
         return LowerValue { id: value.id, ty: value.ty };
     }
     var word = allocateValue(lowerer, irI64());
@@ -4202,9 +4293,94 @@ func lowerPackedSegmentsFallback(lowerer: FunctionLowerer, expression: Expr, cal
     return managedCallHook(lowerer, litManagedWritePackedSegments, irBool(), [path.id, header.id, body.id, bodyLayout.id, dataLayout.id], source);
 }
 
+func lowerManagedClosure(lowerer: FunctionLowerer, expression: Expr, plan: FunctionPlan): LowerValue {
+    if !plan.hasEnvironmentParameter { return failExpression(lowerer, expression, "entry main cannot be stored as a callable value"); }
+    var source = spanRef(lowerer.sourcePath, exprSpan(expression));
+    var environment = allocateValue(lowerer, ir.irRawAddress());
+    appendInstruction(lowerer, ir.rawNull(environment.id, source));
+    if plan.captures.len() > 0 {
+        var maybeEnvironmentLayout = findManagedLayout(lowerer.catalog.layouts, plan.environmentLayout);
+        if maybeEnvironmentLayout == null { return failExpression(lowerer, expression, "capturing lambda has no verified environment layout"); }
+        var environmentDescriptor = requiredManagedLayout(maybeEnvironmentLayout, lowerer.catalog.layouts[0]);
+        if environmentDescriptor.fields.len() != plan.captures.len() { return failExpression(lowerer, expression, "capture list does not match its verified environment layout"); }
+        var environmentLayoutId = managedI64Constant(lowerer, plan.environmentLayout, source);
+        environment = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, call(environment.id, environment.ty, lowerer.allocateFunctionId, [environmentLayoutId.id], source));
+        var fieldIndex = 0;
+        loop {
+            if fieldIndex >= plan.captures.len() { break; }
+            var field = environmentDescriptor.fields[fieldIndex];
+            if !initializeManagedFieldZero(lowerer, environment, field, source) { return LowerValue { id: -1, ty: irVoid() }; }
+            fieldIndex += 1;
+        }
+        fieldIndex = 0;
+        loop {
+            if fieldIndex >= plan.captures.len() { break; }
+            var capture = plan.captures[fieldIndex];
+            var field = environmentDescriptor.fields[fieldIndex];
+            var maybeValue = findLocal(lowerer, capture.name);
+            if maybeValue == null { return failExpression(lowerer, expression, "captured local '" + capture.name + "' is unavailable at closure creation"); }
+            var value: IRValue = maybeValue;
+            if value.ty.kind != field.kind || field.layoutId != managedLayoutId(lowerer.catalog, capture.ty) {
+                return failExpression(lowerer, expression, "captured local does not match its verified environment field");
+            }
+            if !emitManagedFieldStore(lowerer, environment, field, LowerValue { id: value.id, ty: value.ty }, exprSpan(expression)) { return LowerValue { id: -1, ty: irVoid() }; }
+            fieldIndex += 1;
+        }
+    }
+    var code = allocateValue(lowerer, irI64());
+    appendInstruction(lowerer, ir.functionRef(code.id, plan.id, functionSignature(plan.parameterTypes, plan.returnType), source));
+    var closureLayoutId = lowerer.catalog.closureLayoutId;
+    var closureLayoutValue = managedI64Constant(lowerer, closureLayoutId, source);
+    var closure = allocateValue(lowerer, ir.irRawAddress());
+    appendInstruction(lowerer, call(closure.id, closure.ty, lowerer.allocateFunctionId, [closureLayoutValue.id], source));
+    var maybeClosureLayout = findManagedLayout(lowerer.catalog.layouts, closureLayoutId);
+    if maybeClosureLayout == null { return failExpression(lowerer, expression, "closure header layout is missing"); }
+    var header = requiredManagedLayout(maybeClosureLayout, lowerer.catalog.layouts[0]);
+    if header.fields.len() != 2 || header.fields[0].name != "code" || header.fields[1].name != "environment" { return failExpression(lowerer, expression, "closure header does not match the verified ABI"); }
+    var fieldIndex = 0;
+    loop { if fieldIndex >= header.fields.len() { break; } if !initializeManagedFieldZero(lowerer, closure, header.fields[fieldIndex], source) { return LowerValue { id: -1, ty: irVoid() }; } fieldIndex += 1; }
+    if !emitManagedFieldStore(lowerer, closure, header.fields[0], LowerValue { id: code.id, ty: code.ty }, exprSpan(expression)) { return LowerValue { id: -1, ty: irVoid() }; }
+    if !emitManagedFieldStore(lowerer, closure, header.fields[1], LowerValue { id: environment.id, ty: environment.ty }, exprSpan(expression)) { return LowerValue { id: -1, ty: irVoid() }; }
+    return LowerValue { id: closure.id, ty: closure.ty };
+}
+
 func lowerIndirectCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr, signature: Type): LowerValue {
     var callee = lowerExpr(lowerer, callExpr.callee);
     if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+    if lowerer.managed {
+        if callee.id < 0 || callee.ty.kind != IRTypeKind::RawAddress { return failExpression(lowerer, callExpr.callee, "managed callable target did not lower to a closure reference"); }
+        var source = spanRef(lowerer.sourcePath, exprSpan(expression));
+        var codeOffset = managedI64Constant(lowerer, 16, source);
+        var codeAddress = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, ir.rawOffset(codeAddress.id, callee.id, codeOffset.id, source));
+        var code = allocateValue(lowerer, irI64());
+        appendInstruction(lowerer, ir.rawLoadI64(code.id, codeAddress.id, source));
+        var environmentOffset = managedI64Constant(lowerer, 24, source);
+        var environmentAddress = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, ir.rawOffset(environmentAddress.id, callee.id, environmentOffset.id, source));
+        var environment = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, ir.rawLoadAddress(environment.id, environmentAddress.id, source));
+        var arguments: Vec<int> = [environment.id];
+        var parameterTypes: Vec<IRType> = [ir.irRawAddress()];
+        var index = 0;
+        while index < signature.params.len() && index < callExpr.args.len() {
+            var argument = lowerExprExpected(lowerer, callExpr.args[index], signature.params[index]);
+            if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+            var expected = managedIRType(lowerer.catalog, signature.params[index]);
+            if argument.id < 0 || argument.ty.kind != expected.kind { return failExpression(lowerer, callExpr.args[index], "indirect call argument type differs from the checked signature"); }
+            arguments.push(argument.id);
+            parameterTypes.push(expected);
+            index += 1;
+        }
+        if index != signature.params.len() || index != callExpr.args.len() { return failExpression(lowerer, expression, "indirect call arity differs from the checked signature"); }
+        var resultType = functionTypeResult(signature);
+        var returnIRType = managedIRType(lowerer.catalog, resultType);
+        var resultId = -1;
+        if returnIRType.kind != IRTypeKind::Void { resultId = allocateValue(lowerer, returnIRType).id; }
+        appendInstruction(lowerer, ir.callIndirect(resultId, functionSignature(parameterTypes, returnIRType), code.id, arguments, source));
+        return LowerValue { id: resultId, ty: returnIRType };
+    }
     if callee.id < 0 || callee.ty.kind != IRTypeKind::I64 { return failExpression(lowerer, callExpr.callee, "callable target did not lower to a function pointer"); }
     var arguments: Vec<int> = [];
     var parameterTypes: Vec<IRType> = [];
@@ -4272,6 +4448,8 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         return failExpression(lowerer, expression, "resolved call target is not a top-level scalar function in this source unit");
     }
     var target = lowerer.plans[lowerer.planIndices.get(key)];
+    var targetParameterOffset = 0;
+    if target.hasEnvironmentParameter { targetParameterOffset = 1; }
     if lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteBytesFallback" && packedWriterFallbackShape(target) && packedWriterDependenciesChecked(lowerer, target) {
         return lowerPackedWriterFallback(lowerer, expression, callExpr, target);
     }
@@ -4279,6 +4457,11 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         return lowerPackedSegmentsFallback(lowerer, expression, callExpr, target);
     }
     var arguments: Vec<int> = [];
+    if target.hasEnvironmentParameter {
+        var nullEnvironment = allocateValue(lowerer, ir.irRawAddress());
+        appendInstruction(lowerer, ir.rawNull(nullEnvironment.id, spanRef(lowerer.sourcePath, exprSpan(expression))));
+        arguments.push(nullEnvironment.id);
+    }
     var preparedArguments: Vec<LowerValue> = [];
     var preparedArgumentIndex = 0;
     var preparedParameterIndex = 0;
@@ -4335,12 +4518,12 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
             if parameter.variadic { return failExpression(lowerer, expression, "variadic argument list did not lower to a vector"); }
             return failExpression(lowerer, argumentExpression, "void call cannot be used as an argument");
         }
-        if argument.ty.kind != target.parameterTypes[parameterIndex].kind {
+        if argument.ty.kind != target.parameterTypes[parameterIndex + targetParameterOffset].kind {
             popScope(lowerer);
             if parameter.variadic { return failExpression(lowerer, expression, "variadic argument list does not match the parameter vector type"); }
             return failExpression(lowerer, argumentExpression, "checked call argument does not match the target scalar type");
         }
-        if lowerer.managed && target.parameterLayouts[parameterIndex] > 0 && !parameter.variadic {
+        if lowerer.managed && target.parameterLayouts[parameterIndex + targetParameterOffset] > 0 && !parameter.variadic {
             var actualLayout = 0;
             var isNullArgument = false;
             var savedPath2 = lowerer.sourcePath;
@@ -4357,12 +4540,12 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
                 actualLayout = managedLayoutId(lowerer.catalog, effectiveArgumentType);
                 isNullArgument = argumentInfo.ty.kind == kindNull;
             }
-            if actualLayout != target.parameterLayouts[parameterIndex] && !isNullArgument {
+            if actualLayout != target.parameterLayouts[parameterIndex + targetParameterOffset] && !isNullArgument {
                 popScope(lowerer);
                 return failExpression(lowerer, argumentExpression, "checked call argument has a different nominal managed layout");
             }
         }
-        bindLocal(lowerer, parameter.name, "call-argument:" + parameterIndex.toString(), true, target.parameterLayouts[parameterIndex], irValue(argument.id, argument.ty));
+        bindLocal(lowerer, parameter.name, "call-argument:" + parameterIndex.toString(), true, target.parameterLayouts[parameterIndex + targetParameterOffset], irValue(argument.id, argument.ty));
         parameterIndex = parameterIndex + 1;
     }
     parameterIndex = 0;
@@ -4657,8 +4840,9 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
             if maybeFunctionInfo != null && requiredCheckedExprInfo(maybeFunctionInfo, lowerer.checked.expressions[0]).ty.kind == kindFunction {
                 var functionIndex = findNamedFunctionPlan(lowerer.plans, identifier.name, lowerer.moduleId);
                 if functionIndex >= 0 {
-                    var functionValue = allocateValue(lowerer, irI64());
                     var targetPlan = lowerer.plans[functionIndex];
+                    if lowerer.managed { return lowerManagedClosure(lowerer, expression, targetPlan); }
+                    var functionValue = allocateValue(lowerer, irI64());
                     appendInstruction(lowerer, ir.functionRef(functionValue.id, targetPlan.id, functionSignature(targetPlan.parameterTypes, targetPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
                     return LowerValue { id: functionValue.id, ty: functionValue.ty };
                 }
@@ -4808,8 +4992,9 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
             var lambdaInfo = requiredCheckedExprInfo(maybeLambdaInfo, lowerer.checked.expressions[0]);
             var lambdaIndex = findLambdaPlan(lowerer.plans, lowerer.sourcePath, lowerer.moduleId, lambdaInfo.nodeId);
             if lambdaIndex < 0 { return failExpression(lowerer, expression, "capture-free lambda has no lifted function plan"); }
-            var functionValue = allocateValue(lowerer, irI64());
             var lambdaPlan = lowerer.plans[lambdaIndex];
+            if lowerer.managed { return lowerManagedClosure(lowerer, expression, lambdaPlan); }
+            var functionValue = allocateValue(lowerer, irI64());
             appendInstruction(lowerer, ir.functionRef(functionValue.id, lambdaPlan.id, functionSignature(lambdaPlan.parameterTypes, lambdaPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
             return LowerValue { id: functionValue.id, ty: functionValue.ty };
         },
@@ -4819,8 +5004,9 @@ func lowerExpr(lowerer: FunctionLowerer, expression: Expr): LowerValue {
             if maybeCallable != null && requiredCheckedExprInfo(maybeCallable, lowerer.checked.expressions[0]).ty.kind == kindFunction {
                 var targetIndex = findNamedFunctionPlan(lowerer.plans, access.name, lowerer.moduleId);
                 if targetIndex >= 0 {
-                    var functionValue = allocateValue(lowerer, irI64());
                     var targetPlan = lowerer.plans[targetIndex];
+                    if lowerer.managed { return lowerManagedClosure(lowerer, expression, targetPlan); }
+                    var functionValue = allocateValue(lowerer, irI64());
                     appendInstruction(lowerer, ir.functionRef(functionValue.id, targetPlan.id, functionSignature(targetPlan.parameterTypes, targetPlan.returnType), spanRef(lowerer.sourcePath, exprSpan(expression))));
                     return LowerValue { id: functionValue.id, ty: functionValue.ty };
                 }
@@ -5558,11 +5744,45 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
     };
     reserveBlock(lowerer, []);
     pushScope(lowerer);
+    if plan.captures.len() > 0 {
+        var environment = parameterValues[0];
+        var environmentDescriptor = findManagedLayout(catalog.layouts, plan.environmentLayout);
+        if environmentDescriptor == null { return Result.Err(lowerError(plan.sourcePath, plan.declaration.span.start, "lambda environment layout disappeared before lowering")); }
+        var environmentLayout = requiredManagedLayout(environmentDescriptor, catalog.layouts[0]);
+        if environmentLayout.fields.len() != plan.captures.len() { return Result.Err(lowerError(plan.sourcePath, plan.declaration.span.start, "lambda capture list does not match its verified environment layout")); }
+        var captureAt = 0;
+        while captureAt < plan.captures.len() {
+            var capture = plan.captures[captureAt];
+            var field = environmentLayout.fields[captureAt];
+            var offset = allocateValue(lowerer, irI64());
+            appendInstruction(lowerer, constI64(offset.id, 16 + field.offset, sourceRef(plan.sourcePath, 0, 0)));
+            var address = allocateValue(lowerer, ir.irRawAddress());
+            appendInstruction(lowerer, ir.rawOffset(address.id, environment.id, offset.id, sourceRef(plan.sourcePath, 0, 0)));
+            var loaded = allocateValue(lowerer, managedIRType(catalog, capture.ty));
+            var source = sourceRef(plan.sourcePath, 0, 0);
+            if loaded.ty.kind == IRTypeKind::RawAddress { appendInstruction(lowerer, ir.rawLoadAddress(loaded.id, address.id, source)); }
+            else if loaded.ty.kind == IRTypeKind::F64 { appendInstruction(lowerer, ir.rawLoadF64(loaded.id, address.id, source)); }
+            else {
+                var word = allocateValue(lowerer, irI64());
+                appendInstruction(lowerer, ir.rawLoadI64(word.id, address.id, source));
+                if loaded.ty.kind == IRTypeKind::Bool {
+                    var zero = allocateValue(lowerer, irI64());
+                    appendInstruction(lowerer, constI64(zero.id, 0, source));
+                    appendInstruction(lowerer, compareI64(loaded.id, ir.compareNe(), word.id, zero.id, source));
+                } else { loaded = word; }
+            }
+            if lowerer.error != emptyString { return Result.Err(lowerer.error); }
+            bindLocal(lowerer, capture.name, "capture:" + captureAt.toString(), true, managedLayoutId(catalog, capture.ty), loaded);
+            captureAt += 1;
+        }
+    }
+    var parameterOffset = 0;
+    if plan.hasEnvironmentParameter { parameterOffset = 1; }
     var parameterIndex2 = 0;
     loop {
         if parameterIndex2 >= plan.declaration.params.len() { break; }
         var parameter: FuncParam = plan.declaration.params[parameterIndex2];
-        bindLocal(lowerer, parameter.name, "parameter:" + parameterIndex2.toString(), false, plan.parameterLayouts[parameterIndex2], parameterValues[parameterIndex2]);
+        bindLocal(lowerer, parameter.name, "parameter:" + parameterIndex2.toString(), false, plan.parameterLayouts[parameterIndex2 + parameterOffset], parameterValues[parameterIndex2 + parameterOffset]);
         parameterIndex2 = parameterIndex2 + 1;
     }
     if plan.sourcePath == checked.entryPath && plan.sourceName == litMain && lowerer.globalSlots.len() > 0 {

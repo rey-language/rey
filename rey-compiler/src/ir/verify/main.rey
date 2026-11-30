@@ -831,6 +831,17 @@ func checkFunction(program: IRProgram, function: IRFunction, functionIndices: Ha
                 checkRawUnusedFields(errors, instruction, context, "raw.store.i64");
                 if operandCount > 0 { checkRawAddressOperand(errors, definitionTable, instruction.operands[0], context); }
                 if operandCount > 1 { checkI64Operand(errors, definitionTable, instruction.operands[1], context); }
+            } else if instruction.kind == InstructionKind::RawLoadF64 {
+                if instruction.ty.kind != IRTypeKind::F64 || instruction.resultId < 0 { errors.push(context + ": raw.load.f64 requires an f64 result"); }
+                if operandCount != 1 { errors.push(context + ": raw.load.f64 requires exactly one operand"); }
+                checkRawUnusedFields(errors, instruction, context, "raw.load.f64");
+                if operandCount > 0 { checkRawAddressOperand(errors, definitionTable, instruction.operands[0], context); }
+            } else if instruction.kind == InstructionKind::RawStoreF64 {
+                if instruction.ty.kind != IRTypeKind::Void || instruction.resultId != -1 { errors.push(context + ": raw.store.f64 requires a void result and ID -1"); }
+                if operandCount != 2 { errors.push(context + ": raw.store.f64 requires exactly two operands"); }
+                checkRawUnusedFields(errors, instruction, context, "raw.store.f64");
+                if operandCount > 0 { checkRawAddressOperand(errors, definitionTable, instruction.operands[0], context); }
+                if operandCount > 1 { checkF64Operand(errors, definitionTable, instruction.operands[1], context); }
             } else if instruction.kind == InstructionKind::RawLoadAddress {
                 if instruction.ty.kind != IRTypeKind::RawAddress || instruction.resultId < 0 { errors.push(context + ": raw.load.address requires a raw.address result"); }
                 if operandCount != 1 { errors.push(context + ": raw.load.address requires exactly one operand"); }

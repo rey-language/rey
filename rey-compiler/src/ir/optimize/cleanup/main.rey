@@ -58,6 +58,7 @@ pub func eliminateDeadValues(program: IRProgram): Result<IRProgram, string> {
 
 func memoryKind(kind: InstructionKind): int {
     if kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawStoreI64 { return 1; }
+    if kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawStoreF64 { return 5; }
     if kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte { return 2; }
     if kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawStoreAddress { return 3; }
     if kind == InstructionKind::Call || kind == InstructionKind::CallIndirect || kind == InstructionKind::RawMap || kind == InstructionKind::RawUnmap || kind == InstructionKind::RawFail || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall { return 4; }
@@ -65,11 +66,11 @@ func memoryKind(kind: InstructionKind): int {
 }
 
 func isStore(kind: InstructionKind): bool {
-    return kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawStoreAddress;
+    return kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawStoreF64 || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawStoreAddress;
 }
 
 func isLoad(kind: InstructionKind): bool {
-    return kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress;
+    return kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawLoadAddress;
 }
 
 func forwardLoads(function: IRFunction): IRFunction {
@@ -191,7 +192,7 @@ func eliminateZeroesInFunction(function: IRFunction): IRFunction {
         loop {
             if instructionIndex >= block.instructions.len() { break; }
             var instructionValue = block.instructions[instructionIndex];
-            if instructionValue.kind == InstructionKind::RawStoreI64 && instructionValue.operands.len() == 2 {
+            if (instructionValue.kind == InstructionKind::RawStoreI64 || instructionValue.kind == InstructionKind::RawStoreF64) && instructionValue.operands.len() == 2 {
                 var stored = constantI64(function, instructionValue.operands[1]);
                 if stored.folded && stored.value == 0 && overwrittenLater(block.instructions, instructionIndex, instructionValue.operands[0]) { drop.push(instructionIndex); }
             }
@@ -217,7 +218,7 @@ func overwrittenLater(instructions: Vec<Instruction>, start: int, addressId: int
         var instructionValue = instructions[index];
         var kindCode = memoryKind(instructionValue.kind);
         if kindCode != 0 {
-            if instructionValue.kind == InstructionKind::RawStoreI64 && instructionValue.operands.len() == 2 && instructionValue.operands[0] == addressId { return true; }
+            if isStore(instructionValue.kind) && instructionValue.operands.len() == 2 && instructionValue.operands[0] == addressId { return true; }
             return false;
         }
         index = index + 1;

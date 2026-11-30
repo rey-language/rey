@@ -3,7 +3,7 @@ import ir::optimize::inline::{inlineCallees};
 import ir::optimize::shape::{IdPair, copyEffects, copyFunction, copyInstruction, copyKey, copyTerminator, copyValues, replaceValueUses, verifyCopy};
 
 func memoryOp(kind: InstructionKind): bool {
-    return kind == InstructionKind::RawMap || kind == InstructionKind::RawUnmap || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawStoreAddress || kind == InstructionKind::RawFail || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall || kind == InstructionKind::Call || kind == InstructionKind::CallIndirect || kind == InstructionKind::RawOffset;
+    return kind == InstructionKind::RawMap || kind == InstructionKind::RawUnmap || kind == InstructionKind::RawLoadI64 || kind == InstructionKind::RawStoreI64 || kind == InstructionKind::RawLoadF64 || kind == InstructionKind::RawStoreF64 || kind == InstructionKind::RawLoadByte || kind == InstructionKind::RawStoreByte || kind == InstructionKind::RawLoadAddress || kind == InstructionKind::RawStoreAddress || kind == InstructionKind::RawFail || kind == InstructionKind::RawSyscall || kind == InstructionKind::RawHostSyscall || kind == InstructionKind::Call || kind == InstructionKind::CallIndirect || kind == InstructionKind::RawOffset;
 }
 
 func blockUses(block: BasicBlock, id: int): bool {

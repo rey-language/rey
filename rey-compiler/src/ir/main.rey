@@ -39,6 +39,8 @@ pub enum InstructionKind {
     RawOffset,
     RawLoadI64,
     RawStoreI64,
+    RawLoadF64,
+    RawStoreF64,
     RawLoadByte,
     RawStoreByte,
     RawEqual,
@@ -440,6 +442,8 @@ pub func rawUnmap(baseId: int, sizeId: int, source: SourceRef): Instruction { re
 pub func rawOffset(resultId: int, baseId: int, offsetId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawOffset, resultId, irRawAddress(), [baseId, offsetId], source); }
 pub func rawLoadI64(resultId: int, addressId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawLoadI64, resultId, irI64(), [addressId], source); }
 pub func rawStoreI64(addressId: int, valueId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawStoreI64, -1, irVoid(), [addressId, valueId], source); }
+pub func rawLoadF64(resultId: int, addressId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawLoadF64, resultId, irF64(), [addressId], source); }
+pub func rawStoreF64(addressId: int, valueId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawStoreF64, -1, irVoid(), [addressId, valueId], source); }
 pub func rawLoadByte(resultId: int, addressId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawLoadByte, resultId, irI64(), [addressId], source); }
 pub func rawStoreByte(addressId: int, valueId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawStoreByte, -1, irVoid(), [addressId, valueId], source); }
 pub func rawEqual(resultId: int, leftId: int, rightId: int, source: SourceRef): Instruction { return rawInstruction(InstructionKind::RawEqual, resultId, irBool(), [leftId, rightId], source); }
@@ -470,6 +474,8 @@ pub func rawInstructionName(kind: InstructionKind): string {
     if kind == InstructionKind::RawOffset { return "raw.offset"; }
     if kind == InstructionKind::RawLoadI64 { return "raw.load.i64"; }
     if kind == InstructionKind::RawStoreI64 { return "raw.store.i64"; }
+    if kind == InstructionKind::RawLoadF64 { return "raw.load.f64"; }
+    if kind == InstructionKind::RawStoreF64 { return "raw.store.f64"; }
     if kind == InstructionKind::RawLoadByte { return "raw.load.byte"; }
     if kind == InstructionKind::RawStoreByte { return "raw.store.byte"; }
     if kind == InstructionKind::RawEqual { return "raw.equal"; }
