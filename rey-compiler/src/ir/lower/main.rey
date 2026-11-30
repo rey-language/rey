@@ -5930,7 +5930,9 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
         },
         Expr::Index(index) => {
             if !lowerer.managed { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment is unsupported by scalar IR lowering"); return; }
-            if statement.op != opAssign { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "compound managed indexed assignment is unsupported"); return; }
+            var isCompound = statement.op != opAssign;
+            var compoundOperation = emptyString;
+            if isCompound { compoundOperation = statement.op.slice(0, statement.op.len() - 1); }
             var maybeOwnerInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, index.target);
             if maybeOwnerInfo == null { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked indexed assignment owner metadata is missing"); return; }
             var ownerInfo = requiredCheckedExprInfo(maybeOwnerInfo, lowerer.checked.expressions[0]);
@@ -5947,17 +5949,38 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             var expectedIndexKind = IRTypeKind::I64;
             if ownerType.kind == kindDict { expectedIndexKind = IRTypeKind::RawAddress; }
             if indexValue.id < 0 || indexValue.ty.kind != expectedIndexKind { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment key does not match its checked aggregate type"); return; }
-            var right = lowerExprExpected(lowerer, statement.value, targetType);
-            if lowerer.error != emptyString { return; }
             if owner.id < 0 || owner.ty.kind != IRTypeKind::RawAddress { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment owner is not a canonical reference"); return; }
+            if isCompound && targetType.kind != kindInt {
+                lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires int elements");
+                return;
+            }
+            var storedValue = LowerValue { id: -1, ty: irVoid() };
+            if isCompound {
+                var current = LowerValue { id: -1, ty: irVoid() };
+                if ownerType.kind == kindArray { current = managedCallHook(lowerer, "managedVecGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                else { current = managedCallHook(lowerer, "managedMapGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                if lowerer.error != emptyString { return; }
+                var rightValue = lowerExprExpected(lowerer, statement.value, targetType);
+                if lowerer.error != emptyString { return; }
+                if current.id < 0 || current.ty.kind != IRTypeKind::I64 || rightValue.id < 0 || rightValue.ty.kind != IRTypeKind::I64 {
+                    lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires i64 operands");
+                    return;
+                }
+                var result = allocateValue(lowerer, irI64());
+                finishAssignmentInstruction(lowerer, result, current.id, rightValue.id, compoundOperation, statement.span);
+                storedValue = LowerValue { id: result.id, ty: result.ty };
+            } else {
+                storedValue = lowerExprExpected(lowerer, statement.value, targetType);
+                if lowerer.error != emptyString { return; }
+            }
             if ownerType.kind == kindArray {
                 var elementType = managedArrayElementType(ownerType);
                 var isReference = managedLayoutId(lowerer.catalog, elementType) > 0;
                 var helper = "managedVecSetI64";
-                var stored = right;
+                var stored = storedValue;
                 if isReference { helper = "managedVecSetReference"; }
-                else if right.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, right.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded.id, ty: encoded.ty }; }
-                if (isReference && right.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec assignment value does not match its checked element type"); return; }
+                else if storedValue.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, storedValue.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded.id, ty: encoded.ty }; }
+                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec assignment value does not match its checked element type"); return; }
                 managedCallHook(lowerer, helper, irVoid(), [owner.id, indexValue.id, stored.id], spanRef(lowerer.sourcePath, statement.span));
                 return;
             }
@@ -5965,11 +5988,11 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             var valueType = requiredType(ownerType.value, managedUnknownType());
                 var isReference = managedLayoutId(lowerer.catalog, valueType) > 0;
                 var helper = "managedMapSetI64";
-                var stored = right;
+                var stored = storedValue;
                 var nodeLayout = managedI64Constant(lowerer, managedMapNodeLayoutId(lowerer, valueType), spanRef(lowerer.sourcePath, statement.span));
                 if isReference { helper = "managedMapSetReference"; }
-                else if right.ty.kind == IRTypeKind::Bool { var encoded2 = lowerBoolAsI64(lowerer, right.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded2.id, ty: encoded2.ty }; }
-                if (isReference && right.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "HashMap assignment value does not match its checked value type"); return; }
+                else if storedValue.ty.kind == IRTypeKind::Bool { var encoded2 = lowerBoolAsI64(lowerer, storedValue.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded2.id, ty: encoded2.ty }; }
+                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "HashMap assignment value does not match its checked value type"); return; }
                 managedCallHook(lowerer, helper, irVoid(), [owner.id, nodeLayout.id, indexValue.id, stored.id], spanRef(lowerer.sourcePath, statement.span));
                 return;
             }

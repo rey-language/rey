@@ -3792,6 +3792,7 @@ func checkBody(ctx: TypecheckContext, parent: TypeEnv, body: Vec<Stmt>) {
 
 func checkAssign(ctx: TypecheckContext, env: TypeEnv, stmt: AssignStmt) {
     var targetType = makeType(kindUnknown);
+    var indexedTarget = false;
     var identPayload = identifierPayload(stmt.target);
     if identPayload != null {
         var ident: IdentExpr = identPayload;
@@ -3812,6 +3813,7 @@ func checkAssign(ctx: TypecheckContext, env: TypeEnv, stmt: AssignStmt) {
         } else {
             var indexPayloadValue = indexPayload(stmt.target);
             if indexPayloadValue != null {
+                indexedTarget = true;
                 var indexExpr: IndexExpr = indexPayloadValue;
                 var receiver = inferExpr(ctx, env, indexExpr.target);
                 var index = inferExpr(ctx, env, indexExpr.index);
@@ -3838,6 +3840,7 @@ func checkAssign(ctx: TypecheckContext, env: TypeEnv, stmt: AssignStmt) {
     if stmt.op == "=" { expectType(ctx, targetType, valueType, "assignment type mismatch", stmt.span.start); }
     else {
         var op = stmt.op.slice(0, stmt.op.len() - 1);
+        if indexedTarget && targetType.kind != kindInt { addError(ctx, "indexed compound assignment requires int elements", stmt.span.start); }
         if op == "+" && (targetType.kind == kindString || valueType.kind == kindString) {
             if targetType.kind != kindString || valueType.kind != kindString { addError(ctx, "'+' not defined for " + arithmeticOperandLabel(targetType) + " and " + arithmeticOperandLabel(valueType) + "; mixed string + is not allowed; convert explicitly or use interpolation", stmt.span.start); }
         } else if !isNumeric(targetType) || !isNumeric(valueType) { addError(ctx, "compound assignment requires compatible numeric operands", stmt.span.start); }
