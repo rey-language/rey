@@ -1,3 +1,5 @@
+import std::math;
+
 pub func sum(nums: ...int) {
     var total = 0;
     for n in nums {
@@ -30,4 +32,31 @@ pub func min(a, b) {
 pub func abs(n) {
     if n < 0 { return -n; }
     return n;
+}
+
+pub func sumFloat(nums: Vec<float>): float {
+    var total = 0.0;
+    for value in nums { total += value; }
+    return total;
+}
+
+pub func meanFloat(nums: Vec<float>): float {
+    if nums.len() == 0 { return 0.0; }
+    return sumFloat(nums) / float(nums.len());
+}
+
+pub func varianceFloat(nums: Vec<float>): float {
+    var length = nums.len();
+    if length == 0 { return 0.0; }
+    var average = meanFloat(nums);
+    var squaredDifferences = 0.0;
+    for value in nums {
+        var difference = value - average;
+        squaredDifferences += difference * difference;
+    }
+    return squaredDifferences / float(length);
+}
+
+pub func stdDevFloat(nums: Vec<float>): float {
+    return math.sqrt(varianceFloat(nums));
 }

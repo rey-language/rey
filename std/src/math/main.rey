@@ -166,20 +166,201 @@ pub func abs(n) {
     return n;
 }
 
-pub func sqrt(x: float): float {
-    return nativeSqrt(x);
+func positiveInfinity(): float {
+    return 1.7976931348623157e308 * 2.0;
 }
 
-pub func pow(base, exp) {
-    return nativePow(base, exp);
+func quietNaN(): float {
+    var infinity = positiveInfinity();
+    return infinity - infinity;
+}
+
+func expReduced(x: float): float {
+    var term = 1.0;
+    var result = 1.0;
+    var index = 1;
+    while index <= 18 {
+        term = term * x / float(index);
+        result = result + term;
+        index += 1;
+    }
+    return result;
+}
+
+pub func exp(x: float): float {
+    if x != x { return x; }
+    if x > 709.782712893384 { return positiveInfinity(); }
+    if x < -745.1332191019411 { return 0.0; }
+    var reduced = x;
+    var power = 0;
+    while reduced > 0.34657359027997265 {
+        reduced -= 0.6931471805599453;
+        power += 1;
+    }
+    while reduced < -0.34657359027997265 {
+        reduced += 0.6931471805599453;
+        power -= 1;
+    }
+    var result = expReduced(reduced);
+    while power > 0 {
+        result *= 2.0;
+        power -= 1;
+    }
+    while power < 0 {
+        result *= 0.5;
+        power += 1;
+    }
+    return result;
+}
+
+pub func sqrt(x: float): float {
+    if x != x { return x; }
+    if x < 0.0 { return quietNaN(); }
+    if x == 0.0 || x > 1.7976931348623157e308 { return x; }
+    var normalized = x;
+    var scale = 1.0;
+    while normalized > 4.0 {
+        normalized *= 0.25;
+        scale *= 2.0;
+    }
+    while normalized < 1.0 {
+        normalized *= 4.0;
+        scale *= 0.5;
+    }
+    var estimate = (normalized + 1.0) * 0.5;
+    var iteration = 0;
+    while iteration < 8 {
+        estimate = (estimate + normalized / estimate) * 0.5;
+        iteration += 1;
+    }
+    return estimate * scale;
+}
+
+func integerPower(base: float, exponent: int): float {
+    if exponent == -9223372036854775808 { return exp(float(exponent) * log(base)); }
+    var remaining = exponent;
+    var negativeExponent = remaining < 0;
+    if negativeExponent { remaining = -remaining; }
+    var factor = base;
+    var result = 1.0;
+    while remaining > 0 {
+        if remaining % 2 == 1 { result *= factor; }
+        remaining /= 2;
+        if remaining > 0 { factor *= factor; }
+    }
+    if negativeExponent {
+        if result == 0.0 { return positiveInfinity(); }
+        return 1.0 / result;
+    }
+    return result;
+}
+
+pub func pow(base: float, exponent: float): float {
+    if exponent == 0.0 || base == 1.0 { return 1.0; }
+    if base != base { return base; }
+    if exponent != exponent { return exponent; }
+    if base == 0.0 {
+        if exponent < 0.0 {
+            var infinity = positiveInfinity();
+            if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
+                var zeroNegativeExponent = int(exponent);
+                if float(zeroNegativeExponent) == exponent && zeroNegativeExponent % 2 != 0 { return -infinity; }
+            }
+            return infinity;
+        }
+        if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
+            var zeroExponent = int(exponent);
+            if float(zeroExponent) == exponent && zeroExponent % 2 != 0 { return -0.0; }
+        }
+        return 0.0;
+    }
+    var absoluteBase = base;
+    if absoluteBase < 0.0 { absoluteBase = -absoluteBase; }
+    if exponent > 1.7976931348623157e308 || exponent < -1.7976931348623157e308 {
+        if absoluteBase == 1.0 { return 1.0; }
+        if exponent > 0.0 {
+            if absoluteBase > 1.0 { return positiveInfinity(); }
+            return 0.0;
+        }
+        if absoluteBase > 1.0 { return 0.0; }
+        return positiveInfinity();
+    }
+    if base > 1.7976931348623157e308 {
+        if exponent > 0.0 { return positiveInfinity(); }
+        return 0.0;
+    }
+    if base < -1.7976931348623157e308 {
+        if exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
+            var infinityExponent = int(exponent);
+            if float(infinityExponent) == exponent && infinityExponent % 2 != 0 {
+                if exponent > 0.0 { return -positiveInfinity(); }
+                return -0.0;
+            }
+        }
+        if exponent > 0.0 { return positiveInfinity(); }
+        return 0.0;
+    }
+    var integerExponent = 0;
+    var integerRange = exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0;
+    if integerRange {
+        integerExponent = int(exponent);
+        if float(integerExponent) == exponent {
+            var result = integerPower(absoluteBase, integerExponent);
+            if base < 0.0 && integerExponent % 2 != 0 { return -result; }
+            return result;
+        }
+    }
+    if base < 0.0 { return quietNaN(); }
+    return exp(exponent * log(base));
 }
 
 pub func log(x: float): float {
-    return nativeLog(x);
+    if x != x { return x; }
+    if x < 0.0 { return quietNaN(); }
+    if x == 0.0 { return -positiveInfinity(); }
+    if x > 1.7976931348623157e308 { return x; }
+    var normalized = x;
+    var power = 0;
+    while normalized >= 2.0 {
+        normalized *= 0.5;
+        power += 1;
+    }
+    while normalized < 1.0 {
+        normalized *= 2.0;
+        power -= 1;
+    }
+    var z = (normalized - 1.0) / (normalized + 1.0);
+    var zSquared = z * z;
+    var term = z;
+    var sum = z;
+    var denominator = 3;
+    while denominator <= 79 {
+        term *= zSquared;
+        sum += term / float(denominator);
+        denominator += 2;
+    }
+    return 2.0 * sum + float(power) * 0.6931471805599453;
+}
+
+pub func tanh(x: float): float {
+    if x != x { return x; }
+    if x > 20.0 { return 1.0; }
+    if x < -20.0 { return -1.0; }
+    var doubled = exp(2.0 * x);
+    return (doubled - 1.0) / (doubled + 1.0);
+}
+
+// Park–Miller's 31-bit generator. Its integer product stays below 2^47.
+var randomState: int = 1;
+
+pub func seedRandom(seed: int): void {
+    randomState = seed % 2147483647;
+    if randomState <= 0 { randomState += 2147483646; }
 }
 
 pub func random(): float {
-    return nativeRandom();
+    randomState = (randomState * 48271) % 2147483647;
+    return float(randomState) / 2147483647.0;
 }
 
 pub func lerp(a: float, b: float, t: float): float {
@@ -248,6 +429,60 @@ pub func variance(nums: Vec<int>): float {
 
 pub func stdDev(nums: Vec<int>): float {
     return sqrt(variance(nums));
+}
+
+pub func sumFloat(nums: Vec<float>): float {
+    var total = 0.0;
+    for value in nums { total += value; }
+    return total;
+}
+
+pub func meanFloat(nums: Vec<float>): float {
+    if nums.len() == 0 { return 0.0; }
+    return sumFloat(nums) / float(nums.len());
+}
+
+pub func varianceFloat(nums: Vec<float>): float {
+    var length = nums.len();
+    if length == 0 { return 0.0; }
+    var average = meanFloat(nums);
+    var squaredDifferences = 0.0;
+    for value in nums {
+        var difference = value - average;
+        squaredDifferences += difference * difference;
+    }
+    return squaredDifferences / float(length);
+}
+
+pub func stdDevFloat(nums: Vec<float>): float {
+    return sqrt(varianceFloat(nums));
+}
+
+pub func floorFloat(x: float): float {
+    if x != x { return x; }
+    if x >= 9223372036854775808.0 || x < -9223372036854775808.0 { return x; }
+    var truncated = float(int(x));
+    if x < truncated { return truncated - 1.0; }
+    return truncated;
+}
+
+pub func ceilFloat(x: float): float {
+    return -floorFloat(-x);
+}
+
+pub func absFloat(x: float): float {
+    if x < 0.0 { return -x; }
+    return x;
+}
+
+pub func minFloat(left: float, right: float): float {
+    if left < right { return left; }
+    return right;
+}
+
+pub func maxFloat(left: float, right: float): float {
+    if left > right { return left; }
+    return right;
 }
 
 pub func gcd(a: int, b: int): int {

@@ -1,0 +1,90 @@
+import std::math;
+
+func check(condition: bool): void {
+    if !condition {
+        var one = 1;
+        var zero = 0;
+        var trapped = one / zero;
+    }
+}
+
+func closeTo(actual: float, expected: float, tolerance: float): bool {
+    var error = actual - expected;
+    if error < 0.0 { error = -error; }
+    return error <= tolerance;
+}
+
+func main(): void {
+    var positiveInfinity = 1.7976931348623157e308 * 2.0;
+    var negativeInfinity = -positiveInfinity;
+    var nan = positiveInfinity - positiveInfinity;
+    var smallestSubnormal: float = "5e-324".toFloat();
+
+    check(math.exp(0.0) == 1.0);
+    check(math.exp(-0.0) == 1.0);
+    check(closeTo(math.exp(1.0), 2.718281828459045, 1e-14));
+    check(closeTo(math.exp(-1.0), 0.36787944117144233, 1e-14));
+    check(closeTo(math.exp(10.0), 22026.465794806718, 1e-10));
+    check(math.exp(positiveInfinity) == positiveInfinity);
+    check(math.exp(negativeInfinity) == 0.0);
+    check(math.exp(nan) != math.exp(nan));
+    check(math.exp(-745.0) > 0.0);
+    check(math.exp(-746.0) == 0.0);
+
+    check(math.log(1.0) == 0.0);
+    check(closeTo(math.log(math.e()), 1.0, 1e-14));
+    check(closeTo(math.log(2.0), 0.6931471805599453, 1e-14));
+    check(closeTo(math.log(1e-200), -460.51701859880916, 1e-12));
+    check(closeTo(math.log(1e300), 690.7755278982137, 1e-12));
+    check(closeTo(math.log(smallestSubnormal), -744.4400719213812, 1e-12));
+    check(math.log(0.0) == negativeInfinity);
+    check(math.log(-0.0) == negativeInfinity);
+    check(math.log(-1.0) != math.log(-1.0));
+    check(math.log(positiveInfinity) == positiveInfinity);
+    check(math.log(nan) != math.log(nan));
+
+    check(math.sqrt(0.0) == 0.0);
+    check(math.sqrt(-0.0).toString() == "-0");
+    check(math.sqrt(4.0) == 2.0);
+    check(closeTo(math.sqrt(2.0), 1.4142135623730951, 1e-15));
+    check(closeTo(math.sqrt(smallestSubnormal), 2.2227587494850775e-162, 1e-174));
+    check(math.sqrt(positiveInfinity) == positiveInfinity);
+    check(math.sqrt(-1.0) != math.sqrt(-1.0));
+    check(math.sqrt(nan) != math.sqrt(nan));
+
+    check(math.pow(2.0, 10.0) == 1024.0);
+    check(math.pow(2.0, -3.0) == 0.125);
+    check(math.pow(-2.0, 3.0) == -8.0);
+    check(math.pow(-2.0, 4.0) == 16.0);
+    check(closeTo(math.pow(2.0, 0.5), 1.4142135623730951, 1e-14));
+    check(math.pow(-2.0, 0.5) != math.pow(-2.0, 0.5));
+    check(math.pow(0.0, -2.0) == positiveInfinity);
+    check(math.pow(0.0, 0.0) == 1.0);
+
+    check(math.tanh(0.0) == 0.0);
+    check(closeTo(math.tanh(1.0), 0.7615941559557649, 1e-14));
+    check(math.tanh(positiveInfinity) == 1.0);
+    check(math.tanh(negativeInfinity) == -1.0);
+    check(math.tanh(nan) != math.tanh(nan));
+
+    check(math.floorFloat(1.75) == 1.0);
+    check(math.floorFloat(-1.25) == -2.0);
+    check(math.ceilFloat(1.25) == 2.0);
+    check(math.ceilFloat(-1.75) == -1.0);
+    check(math.absFloat(-3.5) == 3.5);
+    check(math.minFloat(2.0, 3.0) == 2.0);
+    check(math.maxFloat(2.0, 3.0) == 3.0);
+
+    var samples: Vec<float> = [1.0, 2.0, 3.0];
+    check(math.sumFloat(samples) == 6.0);
+    check(math.meanFloat(samples) == 2.0);
+    check(closeTo(math.varianceFloat(samples), 0.6666666666666666, 1e-15));
+    check(closeTo(math.stdDevFloat(samples), 0.816496580927726, 1e-15));
+    math.seedRandom(12345);
+    var first = math.random();
+    math.seedRandom(12345);
+    check(first == math.random());
+    check(first > 0.0 && first < 1.0);
+
+    println("PASS float math");
+}

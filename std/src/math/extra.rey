@@ -1,15 +1,10 @@
-pub func sqrt(x) {
-    return nativeSqrt(x);
-}
+// Compatibility entry points backed by the pure-Rey std::math implementation.
+import std::math;
 
-pub func pow(base, exp) {
-    return nativePow(base, exp);
-}
-
-pub func log(x) {
-    return nativeLog(x);
-}
-
-pub func random() {
-    return nativeRandom();
-}
+pub func exp(x: float): float { return math.exp(x); }
+pub func log(x: float): float { return math.log(x); }
+pub func sqrt(x: float): float { return math.sqrt(x); }
+pub func pow(base: float, exponent: float): float { return math.pow(base, exponent); }
+pub func tanh(x: float): float { return math.tanh(x); }
+pub func random(): float { return math.random(); }
+pub func seedRandom(seed: int): void { math.seedRandom(seed); }
