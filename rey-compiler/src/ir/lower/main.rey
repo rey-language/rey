@@ -14,6 +14,7 @@ struct FunctionPlan {
     pub declarationIndex: int,
     pub lambdaNodeId: int,
     pub hasEnvironmentParameter: bool,
+    pub hasReceiverParameter: bool,
     pub captures: Vec<CheckedCapture>,
     pub environmentLayout: int,
     pub declaration: FuncDeclStmt,
@@ -1015,7 +1016,7 @@ func buildManagedLayouts(checked: CheckedProgram): Result<ManagedCatalog, string
         index += 1;
     }
     index = 0;
-    loop { if index >= checked.symbols.len() { break; } var symbol = checked.symbols[index]; if symbol.kind == kindFunction && symbol.receiverPassing == litNone { var signature = symbol.signature; var parameterIndex = 0; loop { if parameterIndex >= signature.params.len() { break; } var parameterType = signature.params[parameterIndex]; if parameterType.kind != kindFunction && !managedTypeContainsAny(parameterType) { catalogEnsureType(checked, catalog, parameterType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } parameterIndex = parameterIndex + 1; } var maybeResultType = signature.ret; if maybeResultType != null { var resultType = requiredType(maybeResultType, managedUnknownType()); if resultType.kind != kindFunction && !managedTypeContainsAny(resultType) { catalogEnsureType(checked, catalog, resultType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } } } index = index + 1; }
+    loop { if index >= checked.symbols.len() { break; } var symbol = checked.symbols[index]; if symbol.kind == kindFunction { var signature = symbol.signature; var parameterIndex = 0; loop { if parameterIndex >= signature.params.len() { break; } var parameterType = signature.params[parameterIndex]; if parameterType.kind != kindFunction && !managedTypeContainsAny(parameterType) { catalogEnsureType(checked, catalog, parameterType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } parameterIndex = parameterIndex + 1; } var maybeResultType = signature.ret; if maybeResultType != null { var resultType = requiredType(maybeResultType, managedUnknownType()); if resultType.kind != kindFunction && !managedTypeContainsAny(resultType) { catalogEnsureType(checked, catalog, resultType); if catalog.error != emptyString { return Result.Err(lowerError(symbol.sourcePath, 0, catalog.error)); } } } } index = index + 1; }
     return Result.Ok(catalog);
 }
 
@@ -1040,8 +1041,8 @@ func buildFunctionSymbolIndex(checked: CheckedProgram): HashMap<string, int> {
     var i = 0;
     while i < checked.symbols.len() {
         var symbol = checked.symbols[i];
-        if symbol.kind == kindFunction && symbol.receiverPassing == litNone {
-            var key = bindingLookupKey(symbol.sourcePath, symbol.moduleId, symbol.declarationIndex.toString(), "");
+        if symbol.kind == kindFunction {
+            var key = bindingLookupKey(symbol.sourcePath, symbol.moduleId, symbol.declarationIndex.toString(), symbol.sourceName);
             if !index.has(key) { index.set(key, i); }
         }
         i += 1;
@@ -1049,8 +1050,10 @@ func buildFunctionSymbolIndex(checked: CheckedProgram): HashMap<string, int> {
     return index;
 }
 
-func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int>, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, catalog: ManagedCatalog): Result<FunctionPlan, string> {
-    var key = bindingLookupKey(sourcePath, moduleId, declarationIndex.toString(), "");
+func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int>, sourcePath: string, moduleId: string, declaration: FuncDeclStmt, declarationIndex: int, id: int, isEntrySource: bool, managed: bool, catalog: ManagedCatalog, owner: string): Result<FunctionPlan, string> {
+    var sourceName = declaration.name;
+    if owner != emptyString { sourceName = owner + "." + declaration.name; }
+    var key = bindingLookupKey(sourcePath, moduleId, declarationIndex.toString(), sourceName);
     if symbolIndex.has(key) {
     var symbol = checked.symbols[symbolIndex.get(key)];
     if symbol.signature.kind != kindFunction {
@@ -1062,8 +1065,15 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
     var parameterTypes: Vec<IRType> = [];
     var parameterLayouts: Vec<int> = [];
     var hasEnvironmentParameter = managed && !(isEntrySource && declaration.name == litMain);
+    var hasReceiverParameter = owner != emptyString;
     var environmentLayout = catalog.emptyEnvironmentLayoutId;
     if hasEnvironmentParameter { parameterTypes.push(ir.irRawAddress()); parameterLayouts.push(environmentLayout); }
+    if hasReceiverParameter {
+        if !managed { return Result.Err(lowerError(sourcePath, declaration.span.start, "struct methods require managed IR lowering")); }
+        if !managedTypeIsSupported(catalog, symbol.receiverType, false) { return Result.Err(lowerError(sourcePath, declaration.span.start, "method receiver has an unsupported managed type")); }
+        parameterTypes.push(managedIRType(catalog, symbol.receiverType));
+        parameterLayouts.push(managedLayoutId(catalog, symbol.receiverType));
+    }
     var parameterIndex = 0;
     loop {
         if parameterIndex >= declaration.params.len() { break; }
@@ -1110,6 +1120,7 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
         declarationIndex: declarationIndex,
         lambdaNodeId: -1,
         hasEnvironmentParameter: hasEnvironmentParameter,
+        hasReceiverParameter: hasReceiverParameter,
         captures: [],
         environmentLayout: environmentLayout,
         declaration: declaration,
@@ -1179,7 +1190,7 @@ func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, ma
     var returnLayout = 0;
     if managed { irResult = managedIRType(catalog, resultType); returnLayout = managedLayoutId(catalog, resultType); }
     var symbol = ResolvedSymbol { sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, llvmName: name, kind: kindFunction, intrinsicId: "", isPub: false, signature: info.ty, callShape: CallShape { requiredCount: params.len(), fixedCount: params.len(), variadicIndex: -1 }, declarationIndex: -1, receiverType: managedUnknownType(), receiverPassing: "None" };
-    return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, hasEnvironmentParameter: managed, captures: captures, environmentLayout: environmentLayout, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
+    return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, hasEnvironmentParameter: managed, hasReceiverParameter: false, captures: captures, environmentLayout: environmentLayout, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
 }
 
 func exprKindCode(expression: Expr): int {
@@ -4439,21 +4450,50 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
     if symbol.kind == "Local" && symbol.signature.kind == kindFunction {
         return lowerIndirectCall(lowerer, expression, callExpr, symbol.signature);
     }
-    if symbol.kind != kindFunction || symbol.receiverPassing != litNone || symbol.intrinsicId != emptyString {
-        return failExpression(lowerer, expression, "only calls to top-level source functions are supported");
+    var isMethodCall = symbol.kind == "Method" && symbol.receiverPassing == "HiddenFirstArg";
+    var isStaticCreate = symbol.kind == "StaticCreate";
+    if (symbol.kind != kindFunction && !isStaticCreate && !isMethodCall) || (symbol.receiverPassing != litNone && !isMethodCall) || symbol.intrinsicId != emptyString {
+        return failExpression(lowerer, expression, "only calls to source functions, checked struct constructors, and managed methods are supported");
+    }
+    var methodReceiver: LowerValue = LowerValue { id: -1, ty: irVoid() };
+    var methodReceiverLayout = 0;
+    if isMethodCall {
+        if !lowerer.managed { return failExpression(lowerer, expression, "struct methods require managed IR lowering"); }
+        match callExpr.callee {
+            Expr::FieldAccess(access) => {
+                methodReceiver = lowerExpr(lowerer, access.object);
+                if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+                var maybeReceiverInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, access.object);
+                if maybeReceiverInfo == null { return failExpression(lowerer, expression, "managed method receiver type metadata is missing"); }
+                var receiverInfo = requiredCheckedExprInfo(maybeReceiverInfo, lowerer.checked.expressions[0]);
+                methodReceiverLayout = managedLayoutId(lowerer.catalog, receiverInfo.ty);
+            },
+            _ => { return failExpression(lowerer, expression, "managed method call has no checked receiver expression"); },
+        }
     }
     var key = bindingLookupKey(symbol.sourcePath, symbol.moduleId, "", symbol.sourceName);
     if !lowerer.planIndices.has(key) {
-        if lowerer.managed { return failExpression(lowerer, expression, "resolved call target is not a top-level managed function in this source graph"); }
+        if lowerer.managed { return failExpression(lowerer, expression, "resolved call target is not a managed function in this source graph"); }
         return failExpression(lowerer, expression, "resolved call target is not a top-level scalar function in this source unit");
     }
     var target = lowerer.plans[lowerer.planIndices.get(key)];
     var targetParameterOffset = 0;
     if target.hasEnvironmentParameter { targetParameterOffset = 1; }
-    if lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteBytesFallback" && packedWriterFallbackShape(target) && packedWriterDependenciesChecked(lowerer, target) {
+    if isMethodCall {
+        if !target.hasReceiverParameter || targetParameterOffset >= target.parameterTypes.len() || methodReceiver.id < 0 || methodReceiver.ty.kind != target.parameterTypes[targetParameterOffset].kind {
+            return failExpression(lowerer, expression, "managed method receiver does not match its hidden parameter");
+        }
+        if methodReceiverLayout != target.parameterLayouts[targetParameterOffset] {
+            return failExpression(lowerer, expression, "managed method receiver layout does not match its checked declaration");
+        }
+        targetParameterOffset += 1;
+    } else if target.hasReceiverParameter {
+        return failExpression(lowerer, expression, "managed method declaration must be called with a receiver");
+    }
+    if !isMethodCall && lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteBytesFallback" && packedWriterFallbackShape(target) && packedWriterDependenciesChecked(lowerer, target) {
         return lowerPackedWriterFallback(lowerer, expression, callExpr, target);
     }
-    if lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteSegmentsFallback" && packedSegmentsFallbackShape(target) && packedSegmentsDependenciesChecked(lowerer, target) {
+    if !isMethodCall && lowerer.managed && checkedPackedOutput && target.sourceName == "__reyPackedWriteSegmentsFallback" && packedSegmentsFallbackShape(target) && packedSegmentsDependenciesChecked(lowerer, target) {
         return lowerPackedSegmentsFallback(lowerer, expression, callExpr, target);
     }
     var arguments: Vec<int> = [];
@@ -4462,6 +4502,7 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         appendInstruction(lowerer, ir.rawNull(nullEnvironment.id, spanRef(lowerer.sourcePath, exprSpan(expression))));
         arguments.push(nullEnvironment.id);
     }
+    if isMethodCall { arguments.push(methodReceiver.id); }
     var preparedArguments: Vec<LowerValue> = [];
     var preparedArgumentIndex = 0;
     var preparedParameterIndex = 0;
@@ -5372,7 +5413,7 @@ func containsContinue(statements: Vec<Stmt>): bool {
 func lowerFor(lowerer: FunctionLowerer, statement: ForStmt) {
     var bounds = rangeCallBounds(lowerer, statement.iterable);
     if !bounds.found {
-        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "for loops require a range(start, end) iterable");
+        lowerManagedForEach(lowerer, statement);
         return;
     }
     var start = lowerExpr(lowerer, bounds.start);
@@ -5457,6 +5498,145 @@ func lowerFor(lowerer: FunctionLowerer, statement: ForStmt) {
         var backArgs = blockArgsForKeys(lowerer, lowerer.scopes, headerEnvironment.bindingKeys, span.start);
         if lowerer.error != emptyString { return; }
         finishBlock(lowerer, jump(headerId, backArgs, spanRef(lowerer.sourcePath, span)));
+    }
+
+    lowerer.scopes = cloneScopes(exitEnvironment.scopes);
+    enterBlock(lowerer, exitId, exitEnvironment.params);
+}
+
+func lowerManagedForEach(lowerer: FunctionLowerer, statement: ForStmt) {
+    if !lowerer.managed {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in requires managed lowering");
+        return;
+    }
+    var maybeInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, statement.iterable);
+    if maybeInfo == null {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked Vec for-in type is missing");
+        return;
+    }
+    var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
+    var vectorType = managedExpressionType(lowerer, info.ty);
+    if vectorType.kind != kindArray {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "for-in requires a Vec or range, got " + vectorType.kind);
+        return;
+    }
+    var elementType = managedArrayElementType(vectorType);
+    if elementType.kind == kindUnknown || elementType.kind == "Any" || elementType.kind == "Float" {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in requires a supported concrete element type");
+        return;
+    }
+    var vectorLayout = managedLayoutId(lowerer.catalog, vectorType);
+    var elementLayout = managedLayoutId(lowerer.catalog, elementType);
+    if vectorLayout <= 0 || (elementLayout <= 0 && elementType.kind != kindInt && elementType.kind != kindBool && elementType.kind != kindChar) {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in element has no supported managed representation");
+        return;
+    }
+    var vector = lowerExprExpected(lowerer, statement.iterable, vectorType);
+    if lowerer.error != emptyString { return; }
+    if vector.id < 0 || vector.ty.kind != IRTypeKind::RawAddress {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in requires a canonical managed reference");
+        return;
+    }
+    var source = spanRef(lowerer.sourcePath, statement.span);
+    var length = managedCallHook(lowerer, "managedVecLength", irI64(), [vector.id], source);
+    if lowerer.error != emptyString { return; }
+    var zero = managedI64Constant(lowerer, 0, source);
+    var outside = cloneScopes(lowerer.scopes);
+    pushScope(lowerer);
+    var vectorName = hiddenName("for-vec", statement.span);
+    var endName = hiddenName("for-end", statement.span);
+    var indexName = hiddenName("for-index", statement.span);
+    bindLocal(lowerer, vectorName, vectorName, true, vectorLayout, irValue(vector.id, vector.ty));
+    bindLocal(lowerer, endName, endName, true, 0, irValue(length.id, length.ty));
+    bindLocal(lowerer, indexName, indexName, false, 0, zero);
+    if lowerer.error != emptyString { return; }
+
+    var loopScopes = cloneScopes(lowerer.scopes);
+    var headerEnvironment = makeBlockEnvironment(lowerer, loopScopes);
+    var bodyEnvironment = makeBlockEnvironment(lowerer, loopScopes);
+    var stepEnvironment = makeBlockEnvironment(lowerer, loopScopes);
+    var exitEnvironment = makeBlockEnvironment(lowerer, outside);
+    var headerId = reserveBlock(lowerer, headerEnvironment.params);
+    var bodyId = reserveBlock(lowerer, bodyEnvironment.params);
+    var needsStep = !alwaysTerminates(statement.body) || containsContinue(statement.body);
+    var stepId = headerId;
+    if needsStep { stepId = reserveBlock(lowerer, stepEnvironment.params); }
+    var exitId = reserveBlock(lowerer, exitEnvironment.params);
+    finishBlock(lowerer, jump(headerId, headerEnvironment.args, source));
+
+    lowerer.scopes = cloneScopes(headerEnvironment.scopes);
+    enterBlock(lowerer, headerId, headerEnvironment.params);
+    var cursor = findLocal(lowerer, indexName);
+    var limit = findLocal(lowerer, endName);
+    if cursor == null || limit == null {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "internal lowering error: Vec for-in bindings were lost");
+        return;
+    }
+    var cursorValue = requiredIRValue(cursor, irValue(-1, irVoid()));
+    var limitValue = requiredIRValue(limit, irValue(-1, irVoid()));
+    var compared = allocateValue(lowerer, irBool());
+    appendInstruction(lowerer, compareI64(compared.id, ir.compareSlt(), cursorValue.id, limitValue.id, source));
+    var bodyArgs = blockArgsForKeys(lowerer, lowerer.scopes, bodyEnvironment.bindingKeys, statement.span.start);
+    if lowerer.error != emptyString { return; }
+    var exitArgs = blockArgsForKeys(lowerer, lowerer.scopes, exitEnvironment.bindingKeys, statement.span.start);
+    if lowerer.error != emptyString { return; }
+    finishBlock(lowerer, branch(compared.id, bodyId, bodyArgs, exitId, exitArgs, source));
+
+    lowerer.loopTargets.push(LoopTarget { headerBlockId: headerId, exitBlockId: exitId, continueBlockId: stepId, bindingKeys: stepEnvironment.bindingKeys, exitKeys: exitEnvironment.bindingKeys });
+    lowerer.scopes = cloneScopes(bodyEnvironment.scopes);
+    enterBlock(lowerer, bodyId, bodyEnvironment.params);
+    var currentVector = findLocal(lowerer, vectorName);
+    var currentIndex = findLocal(lowerer, indexName);
+    if currentVector == null || currentIndex == null {
+        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "internal lowering error: Vec for-in body bindings were lost");
+        return;
+    }
+    var vectorValue = requiredIRValue(currentVector, irValue(-1, irVoid()));
+    var indexValue = requiredIRValue(currentIndex, irValue(-1, irVoid()));
+    var item = LowerValue { id: -1, ty: irVoid() };
+    if elementLayout > 0 {
+        item = managedCallHook(lowerer, "managedVecGetReference", ir.irRawAddress(), [vectorValue.id, indexValue.id], source);
+    } else {
+        var stored = managedCallHook(lowerer, "managedVecGetI64", irI64(), [vectorValue.id, indexValue.id], source);
+        if elementType.kind == kindBool { item = lowerManagedI64AsBool(lowerer, stored, source); }
+        else { item = stored; }
+    }
+    if lowerer.error != emptyString { return; }
+    pushScope(lowerer);
+    bindLocal(lowerer, statement.variable, "for:" + statement.span.start.toString(), true, elementLayout, irValue(item.id, item.ty));
+    if lowerer.error != emptyString { return; }
+    lowerStatements(lowerer, statement.body);
+    popScope(lowerer);
+    if lowerer.error != emptyString { return; }
+    if !lowerer.terminated && needsStep {
+        var stepArgs = blockArgsForKeys(lowerer, lowerer.scopes, stepEnvironment.bindingKeys, statement.span.start);
+        if lowerer.error != emptyString { return; }
+        finishBlock(lowerer, jump(stepId, stepArgs, source));
+    }
+    lowerer.loopTargets.pop();
+
+    if needsStep {
+        lowerer.scopes = cloneScopes(stepEnvironment.scopes);
+        enterBlock(lowerer, stepId, stepEnvironment.params);
+        var current = findLocal(lowerer, indexName);
+        if current == null {
+            lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "internal lowering error: Vec for-in index was lost");
+            return;
+        }
+        var currentValue = requiredIRValue(current, irValue(-1, irVoid()));
+        var one = allocateValue(lowerer, irI64());
+        appendInstruction(lowerer, constI64(one.id, 1, source));
+        var next = allocateValue(lowerer, irI64());
+        appendInstruction(lowerer, addCheckedI64(next.id, currentValue.id, one.id, source));
+        var location = findLocalLocation(lowerer.scopes, indexName);
+        if !location.found {
+            lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "internal lowering error: Vec for-in index was lost");
+            return;
+        }
+        updateLocal(lowerer, location, next);
+        var backArgs = blockArgsForKeys(lowerer, lowerer.scopes, headerEnvironment.bindingKeys, statement.span.start);
+        if lowerer.error != emptyString { return; }
+        finishBlock(lowerer, jump(headerId, backArgs, source));
     }
 
     lowerer.scopes = cloneScopes(exitEnvironment.scopes);
@@ -5565,6 +5745,11 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
                     lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "assignment has a different checked nominal managed layout");
                     return;
                 }
+            }
+            if location.binding.identity.startsWith("method-field:") {
+                var methodFieldValue = LowerValue { id: newValue.id, ty: newValue.ty };
+                storeMethodReceiverField(lowerer, location.binding.identity, methodFieldValue, statement.span);
+                if lowerer.error != emptyString { return; }
             }
             updateLocal(lowerer, location, irValue(newValue.id, newValue.ty));
         },
@@ -5705,6 +5890,57 @@ func unknownEffectsFor(parameters: int): EffectSummary {
     return effectSummary(factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), factUnknown(), escapes, escapeUnknown());
 }
 
+func bindMethodReceiverFields(lowerer: FunctionLowerer, receiver: IRValue): bool {
+    var receiverType = lowerer.plan.symbol.receiverType;
+    var maybeNominal = nominalLayoutForType(lowerer.checked, lowerer.catalog, receiverType);
+    if maybeNominal == null { lowerer.error = lowerError(lowerer.sourcePath, lowerer.plan.declaration.span.start, "method receiver has no checked struct layout"); return false; }
+    var nominal = requiredNominalLayout(maybeNominal, lowerer.checked.nominalLayouts[0]);
+    var layoutId = managedLayoutId(lowerer.catalog, receiverType);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
+    if maybeLayout == null { lowerer.error = lowerError(lowerer.sourcePath, lowerer.plan.declaration.span.start, "method receiver has no managed field layout"); return false; }
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
+    if nominal.fields.len() != layout.fields.len() { lowerer.error = lowerError(lowerer.sourcePath, lowerer.plan.declaration.span.start, "method receiver fields differ from its managed layout"); return false; }
+    var fieldIndex = 0;
+    while fieldIndex < nominal.fields.len() {
+        var checkedField = nominal.fields[fieldIndex];
+        var managedField = layout.fields[fieldIndex];
+        if checkedField.fieldIndex != fieldIndex || checkedField.name != managedField.name || managedField.kind != managedIRType(lowerer.catalog, checkedField.ty).kind || managedField.layoutId != managedLayoutId(lowerer.catalog, checkedField.ty) {
+            lowerer.error = lowerError(lowerer.sourcePath, lowerer.plan.declaration.span.start, "method receiver field differs from its verified managed layout");
+            return false;
+        }
+        var source = sourceRef(lowerer.sourcePath, lowerer.plan.declaration.span.start, lowerer.plan.declaration.span.end);
+        var value = lowerManagedFieldValue(lowerer, LowerValue { id: receiver.id, ty: receiver.ty }, managedField, checkedField.ty, source);
+        if lowerer.error != emptyString { return false; }
+        bindLocal(lowerer, checkedField.name, "method-field:" + checkedField.name, false, managedLayoutId(lowerer.catalog, checkedField.ty), irValue(value.id, value.ty));
+        if lowerer.error != emptyString { return false; }
+        fieldIndex += 1;
+    }
+    return true;
+}
+
+func storeMethodReceiverField(lowerer: FunctionLowerer, identity: string, value: LowerValue, span: Span): bool {
+    if !identity.startsWith("method-field:") { return false; }
+    var name = identity.slice(13, identity.len());
+    var receiver = findLocal(lowerer, "self");
+    if receiver == null { lowerer.error = lowerError(lowerer.sourcePath, span.start, "method field assignment has no receiver"); return true; }
+    var receiverValue = requiredIRValue(receiver, irValue(-1, irVoid()));
+    var layoutId = managedLayoutId(lowerer.catalog, lowerer.plan.symbol.receiverType);
+    var maybeLayout = findManagedLayout(lowerer.catalog.layouts, layoutId);
+    if maybeLayout == null { lowerer.error = lowerError(lowerer.sourcePath, span.start, "method field assignment has no managed receiver layout"); return true; }
+    var layout = requiredManagedLayout(maybeLayout, lowerer.catalog.layouts[0]);
+    var fieldIndex = 0;
+    while fieldIndex < layout.fields.len() {
+        var field = layout.fields[fieldIndex];
+        if field.name == name {
+            emitManagedFieldStore(lowerer, receiverValue, field, value, span);
+            return true;
+        }
+        fieldIndex += 1;
+    }
+    lowerer.error = lowerError(lowerer.sourcePath, span.start, "method field assignment does not match its managed receiver layout");
+    return true;
+}
+
 func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, managed: bool, catalog: ManagedCatalog, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
     var parameterValues: Vec<IRValue> = [];
     var parameterIndex = 0;
@@ -5778,6 +6014,14 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
     }
     var parameterOffset = 0;
     if plan.hasEnvironmentParameter { parameterOffset = 1; }
+    var receiverParameterIndex = -1;
+    if plan.hasReceiverParameter {
+        receiverParameterIndex = parameterOffset;
+        var receiver = parameterValues[receiverParameterIndex];
+        if receiver.ty.kind != IRTypeKind::RawAddress { return Result.Err(lowerError(plan.sourcePath, plan.declaration.span.start, "method receiver parameter is not a canonical managed reference")); }
+        bindLocal(lowerer, "self", "method-self", false, managedLayoutId(catalog, plan.symbol.receiverType), receiver);
+        parameterOffset += 1;
+    }
     var parameterIndex2 = 0;
     loop {
         if parameterIndex2 >= plan.declaration.params.len() { break; }
@@ -5785,6 +6029,7 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         bindLocal(lowerer, parameter.name, "parameter:" + parameterIndex2.toString(), false, plan.parameterLayouts[parameterIndex2 + parameterOffset], parameterValues[parameterIndex2 + parameterOffset]);
         parameterIndex2 = parameterIndex2 + 1;
     }
+    if plan.hasReceiverParameter && !bindMethodReceiverFields(lowerer, parameterValues[receiverParameterIndex]) { return Result.Err(lowerer.error); }
     if plan.sourcePath == checked.entryPath && plan.sourceName == litMain && lowerer.globalSlots.len() > 0 {
         emitGlobalSlab(lowerer);
         if lowerer.error != emptyString { return Result.Err(lowerer.error); }
@@ -6005,7 +6250,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
             match statement {
                 Stmt::FuncDecl(declaration) => {
                     var isEntrySource = unit.sourcePath == checked.entryPath;
-                    var maybePlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog);
+                    var maybePlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration, statementIndex, plans.len(), isEntrySource, managed, catalog, emptyString);
                     if maybePlan.isErr() { return Result.Err(maybePlan.unwrapErr()); }
                     var plan = maybePlan.unwrap();
                     var key = bindingLookupKey(plan.sourcePath, plan.moduleId, "", plan.sourceName);
@@ -6025,7 +6270,16 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
                 },
                 Stmt::StructDecl(declaration) => {
                     if !managed { return Result.Err(lowerError(unit.sourcePath, declaration.span.start, "struct declarations are unsupported by scalar IR lowering")); }
-                    if declaration.methods.len() > 0 { return Result.Err(lowerError(unit.sourcePath, declaration.span.start, "managed aggregate lowering does not support struct methods")); }
+                    var methodIndex = 0;
+                    while methodIndex < declaration.methods.len() {
+                        var maybeMethodPlan = preflightFunction(checked, symbolIndex, unit.sourcePath, unit.moduleId, declaration.methods[methodIndex], methodIndex, plans.len(), false, managed, catalog, declaration.name);
+                        if maybeMethodPlan.isErr() { return Result.Err(maybeMethodPlan.unwrapErr()); }
+                        var methodPlan = maybeMethodPlan.unwrap();
+                        var methodKey = bindingLookupKey(methodPlan.sourcePath, methodPlan.moduleId, "", methodPlan.sourceName);
+                        if !planIndices.has(methodKey) { planIndices.set(methodKey, plans.len()); }
+                        plans.push(methodPlan);
+                        methodIndex += 1;
+                    }
                 },
                 Stmt::EnumDecl(declaration) => {
                     if !managed { return Result.Err(lowerError(unit.sourcePath, declaration.span.start, "enum declarations are unsupported by scalar IR lowering")); }
