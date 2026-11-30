@@ -77,9 +77,19 @@ def write_bundle(source: Path, compiler: Path, evidence: Path, revision: str,
         },
     }
     artifact_hashes = {}
+    raw_directory = evidence / "logs"
+    raw_directory.mkdir()
     for gate, content in reports.items():
         name = gate + ".json"
-        report = {"gate": gate, "status": "pass", **values, **content}
+        raw_name = "logs/" + gate + ".log"
+        raw_path = evidence / raw_name
+        raw_path.write_text(
+            "gate=" + gate + "\nrevision=" + values["revision"] + "\nsource_sha256="
+            + values["source_sha256"] + "\ncompiler_sha256=" + values["compiler_sha256"] + "\n"
+        )
+        raw_hash = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+        report = {"gate": gate, "status": "pass", **values, **content,
+                  "raw_evidence": {raw_name: raw_hash}}
         path = evidence / name
         path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
         artifact_hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -182,6 +192,19 @@ def main() -> int:
     with (stale / "region.json").open("a") as stream:
         stream.write(" ")
     assert "stale or changed evidence" in reject_case(readiness, source, compiler, stale, revision, "stale evidence")
+
+    missing_raw = cases / "missing-raw"
+    clone_bundle(evidence_root, missing_raw)
+    (missing_raw / "logs/bootstrap.log").unlink()
+    assert "raw evidence file is missing" in reject_case(readiness, source, compiler, missing_raw, revision,
+                                                            "missing raw evidence")
+
+    stale_raw = cases / "stale-raw"
+    clone_bundle(evidence_root, stale_raw)
+    with (stale_raw / "logs/region.log").open("a") as stream:
+        stream.write("changed\n")
+    assert "raw evidence hash does not match" in reject_case(readiness, source, compiler, stale_raw, revision,
+                                                               "stale raw evidence")
 
     substituted = cases / "substituted"
     clone_bundle(evidence_root, substituted)

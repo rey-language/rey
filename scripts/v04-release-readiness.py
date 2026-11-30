@@ -173,6 +173,22 @@ def linux_x64_verify(source, compiler, evidence, revision):
         gate = Path(name).stem
         if report.get("gate") != gate:
             raise ReadinessError("evidence file names a different gate: " + name)
+        raw_evidence = report.get("raw_evidence")
+        if not isinstance(raw_evidence, dict) or not raw_evidence:
+            raise ReadinessError("evidence report has no hash-bound raw logs: " + name)
+        for relative, raw_hash in raw_evidence.items():
+            if not isinstance(relative, str):
+                raise ReadinessError("raw evidence path is not text: " + name)
+            raw_relative = Path(relative)
+            if raw_relative.is_absolute() or ".." in raw_relative.parts or relative in ("", "."):
+                raise ReadinessError("raw evidence path escapes its bundle: " + name)
+            raw_path = evidence / raw_relative
+            try:
+                raw_path.resolve(strict=True).relative_to(evidence)
+            except (OSError, ValueError) as exc:
+                raise ReadinessError("raw evidence file is missing or escapes its bundle: " + relative) from exc
+            if not raw_path.is_file() or not isinstance(raw_hash, str) or sha256_file(raw_path) != raw_hash:
+                raise ReadinessError("raw evidence hash does not match: " + relative)
         reports[name] = report
 
     if reports["bootstrap.json"].get("compiler_stage") != "S3":
