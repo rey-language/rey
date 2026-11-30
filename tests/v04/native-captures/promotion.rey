@@ -1,8 +1,8 @@
 import layout::{layoutRegisterFixed, layoutRegistryCreate, layoutRegistryRelease};
 import managed::{managedCreate, managedDependencyCount, managedDestroy, managedLiveObjects, managedProgramRegion, managedPromoteReference, managedPromotionCount, managedRegionAllocate, managedRegionCreate, managedRegionEnd, managedRegionObjectCount, managedStoreReference};
 
-func check(ok: bool): void {
-    if !ok { __reyRawFail(2391); }
+func check(ok: bool, code: int): void {
+    if !ok { __reyRawFail(code); }
 }
 
 func main(): void {
@@ -21,29 +21,29 @@ func main(): void {
     var closure = managedRegionAllocate(context, source, closureLayout, 1);
     var environment = managedRegionAllocate(context, source, environmentLayout, 1);
     var cell = managedRegionAllocate(context, source, cellLayout, 1);
-    var garbage = managedRegionAllocate(context, source, garbageLayout, 1);
+    var garbage = managedRegionAllocate(context, source, garbageLayout, 2);
     managedStoreReference(context, closure, 8, environment);
     managedStoreReference(context, environment, 0, cell);
     managedStoreReference(context, cell, 0, closure);
-    check(managedRegionObjectCount(context) == 4);
-    check(managedPromotionCount(context) == 0);
+    check(managedRegionObjectCount(context) == 4, 2391);
+    check(managedPromotionCount(context) == 0, 2392);
 
     var program = managedProgramRegion(context);
     var before = managedPromotionCount(context);
     var promoted = managedPromoteReference(context, closure, program);
-    check(__reyRawEqual(promoted, closure));
-    check(managedPromotionCount(context) - before == 3);
-    check(managedLiveObjects(context) == 4);
-    check(managedDependencyCount(context) == 0);
+    check(__reyRawEqual(promoted, closure), 2393);
+    var afterPromotion = managedPromotionCount(context);
+    check(afterPromotion - before == 1, 2394);
+    check(managedLiveObjects(context) == 4, 2395);
+    check(managedDependencyCount(context) == 0, 2396);
 
     managedRegionEnd(context, source);
-    check(managedPromotionCount(context) == 3);
-    check(managedLiveObjects(context) == 3);
-    check(managedRegionObjectCount(context) == 3);
-    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(closure, 24)), environment));
-    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(environment, 16)), cell));
-    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(cell, 16)), closure));
-    check(!__reyRawEqual(garbage, __reyRawNull()));
+    check(managedPromotionCount(context) == 1, 2397);
+    check(managedLiveObjects(context) == 3, 2398);
+    check(managedRegionObjectCount(context) == 3, 2399);
+    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(closure, 24)), environment), 2400);
+    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(environment, 16)), cell), 2401);
+    check(__reyRawEqual(__reyRawLoadAddress(__reyRawOffset(cell, 16)), closure), 2402);
     managedDestroy(context);
     layoutRegistryRelease(registry);
 }

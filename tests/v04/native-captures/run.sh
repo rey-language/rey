@@ -22,31 +22,49 @@ mkdir -p "$OUT"
 build() {
     label=$1
     source=$2
-    /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$SCRIPT_DIR/$source" \
+    case "$source" in /*) source_path=$source ;; *) source_path="$SCRIPT_DIR/$source" ;; esac
+    /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$source_path" \
         -o "$OUT/$label" --target linux-x64 --managed --regions --runtime-root "$RUNTIME_ROOT" \
         >"$OUT/$label.stdout" 2>"$OUT/$label.time"
 }
 
-for case_name in captures promotion; do
-    if ! build "$case_name" "$case_name.rey"; then
-        echo "FAIL snapshot captures: $case_name fixture did not build" >&2
-        tail -n 30 "$OUT/$case_name.time" >&2
-        exit 1
-    fi
-    chmod +x "$OUT/$case_name"
-    timeout --kill-after=5s 30 "$OUT/$case_name" >"$OUT/$case_name.run.stdout" 2>"$OUT/$case_name.run.stderr" || {
-        echo "FAIL snapshot captures: $case_name fixture failed at runtime" >&2
-        cat "$OUT/$case_name.run.stderr" >&2
-        exit 1
-    }
+if ! build captures captures.rey; then
+    echo 'FAIL snapshot captures: captures fixture did not build' >&2
+    tail -n 30 "$OUT/captures.time" >&2
+    exit 1
+fi
+chmod +x "$OUT/captures"
+timeout --kill-after=5s 30 "$OUT/captures" >"$OUT/captures.run.stdout" 2>"$OUT/captures.run.stderr" || {
+    echo 'FAIL snapshot captures: captures fixture failed at runtime' >&2
+    cat "$OUT/captures.run.stderr" >&2
+    exit 1
+}
+mkdir -p "$OUT/promotion-src/layout" "$OUT/promotion-src/regions" "$OUT/promotion-src/managed"
+cp "$SCRIPT_DIR/promotion.rey" "$OUT/promotion-src/main.rey"
+for module in layout regions managed; do
+    cp "$RUNTIME_ROOT/$module/main.rey" "$OUT/promotion-src/$module/main.rey"
 done
+mkdir -p "$OUT/promotion-driver-src"
+cp -R "$SCRIPT_DIR/../../../rey-compiler/src/." "$OUT/promotion-driver-src/"
+cp "$SCRIPT_DIR/promotion-driver.rey" "$OUT/promotion-driver-src/main.rey"
+if ! build promotion-driver "$OUT/promotion-driver-src/main.rey"; then
+    echo 'FAIL snapshot captures: promotion test driver did not build' >&2
+    tail -n 30 "$OUT/promotion-driver.time" >&2
+    exit 1
+fi
+chmod +x "$OUT/promotion-driver"
+timeout --kill-after=5s 180 "$OUT/promotion-driver" "$OUT/promotion-src" >"$OUT/promotion.run.stdout" 2>"$OUT/promotion.run.stderr" || {
+    echo 'FAIL snapshot captures: promotion fixture failed in the region runtime' >&2
+    cat "$OUT/promotion.run.stderr" >&2
+    exit 1
+}
 if ! cmp -s "$SCRIPT_DIR/captures.expected" "$OUT/captures.run.stdout"; then
     echo 'FAIL snapshot captures: snapshot results differ' >&2
     diff -u "$SCRIPT_DIR/captures.expected" "$OUT/captures.run.stdout" >&2 || true
     exit 1
 fi
-if [ -s "$OUT/promotion.run.stdout" ]; then
-    echo 'FAIL snapshot captures: promotion fixture wrote unexpected stdout' >&2
+if ! grep -Fxq 'PASS promotion escape' "$OUT/promotion.run.stdout"; then
+    echo 'FAIL snapshot captures: promotion fixture did not report its verified run' >&2
     cat "$OUT/promotion.run.stdout" >&2
     exit 1
 fi

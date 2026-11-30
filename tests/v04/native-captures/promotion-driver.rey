@@ -1,0 +1,29 @@
+import frontend::graph::{checkSourceFileGraphWithRuntime};
+import ir::{IRProgram};
+import ir::lower::{lowerProgram};
+import ir::verify::{verifyProgram};
+import ir::analysis::{inferEffects};
+import ir::eval::{evaluateProgram};
+
+func require(ok: bool, message: string): void {
+    if !ok { eprintln("FAIL " + message); exit(1); }
+}
+
+func main(): void {
+    var argv = args();
+    require(argv.len() == 2, "expected staged runtime source directory");
+    var root = argv[1];
+    var entryPath = root + "/main.rey";
+    var units: Vec<string> = [root + "/layout/main.rey", root + "/regions/main.rey", root + "/managed/main.rey", entryPath];
+    var checked = checkSourceFileGraphWithRuntime(entryPath, "", units);
+    if checked.isErr() { eprintln(checked.unwrapErr()); exit(1); }
+    var lowered = lowerProgram(checked.unwrap());
+    if lowered.isErr() { eprintln(lowered.unwrapErr()); exit(1); }
+    var program: IRProgram = lowered.unwrap();
+    var verified = verifyProgram(program);
+    require(verified.ok, "promotion fixture IR failed verification: " + verified.errors.join("\n"));
+    program = inferEffects(program);
+    var evaluated = evaluateProgram(program, 4000000, 64);
+    require(evaluated.ok && evaluated.isVoid, "promotion fixture failed: " + evaluated.error);
+    println("PASS promotion escape");
+}
