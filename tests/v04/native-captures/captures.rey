@@ -1,8 +1,10 @@
 struct Cell {
     pub value: int,
     pub next: Cell?,
-    pub reader: (() -> int)?,
+    pub reader: () -> int,
 }
+
+func unusedReader(): int { return 0; }
 
 func scalarSnapshot(): () -> int {
     var value = 7;
@@ -28,14 +30,14 @@ func aggregateSnapshot(): () -> int {
 }
 
 func sharedReference(): () -> int {
-    var cell = Cell { value: 3, next: null, reader: null };
+    var cell = Cell { value: 3, next: null, reader: unusedReader };
     var read = () => cell.value;
     cell.value = 22;
     return read;
 }
 
 func cyclicEnvironment(): () -> int {
-    var cell = Cell { value: 41, next: null, reader: null };
+    var cell = Cell { value: 41, next: null, reader: unusedReader };
     var read = () => cell.value;
     cell.next = cell;
     cell.reader = read;
