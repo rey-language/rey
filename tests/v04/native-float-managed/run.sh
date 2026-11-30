@@ -65,4 +65,27 @@ for fixture in \
     done
 done
 
+for mode in managed regions; do
+    flags='--managed'
+    if [ "$mode" = regions ]; then flags='--managed --regions'; fi
+    # Intentional word splitting passes the two compiler flags as separate arguments.
+    # shellcheck disable=SC2086
+    if ! timeout --kill-after=10s 1200 "$REY" build "$SCRIPT_DIR/../../../examples/numeric-proof/float-ml.rey" \
+        -o "$OUT/numeric-proof-$mode" --target linux-x64 $flags >"$OUT/numeric-proof-$mode.build.stdout" 2>"$OUT/numeric-proof-$mode.build.stderr"; then
+        echo "FAIL float managed storage: numeric proof $mode build failed" >&2
+        cat "$OUT/numeric-proof-$mode.build.stderr" >&2
+        exit 1
+    fi
+    if ! timeout --kill-after=5s 30 "$OUT/numeric-proof-$mode" >"$OUT/numeric-proof-$mode.stdout" 2>"$OUT/numeric-proof-$mode.stderr"; then
+        echo "FAIL float managed storage: numeric proof $mode executable failed" >&2
+        cat "$OUT/numeric-proof-$mode.stderr" >&2
+        exit 1
+    fi
+    if ! cmp -s "$SCRIPT_DIR/../../../examples/numeric-proof/float-ml.expected" "$OUT/numeric-proof-$mode.stdout"; then
+        echo "FAIL float managed storage: numeric proof $mode output differs" >&2
+        diff -u "$SCRIPT_DIR/../../../examples/numeric-proof/float-ml.expected" "$OUT/numeric-proof-$mode.stdout" >&2 || true
+        exit 1
+    fi
+done
+
 printf '%s\n' 'PASS float managed storage'
