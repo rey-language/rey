@@ -932,6 +932,7 @@ func maxSysvCallStackArguments(function: IRFunction, program: IRProgram, functio
                 var callee = findFunction(program, functionsById, instruction.functionId);
                 // IR verification matches call operands against this signature.
                 var stackCount = sysvStackArgumentCount(callee);
+                if stackCount > maximum { maximum = stackCount; }
             } else if instruction.kind == InstructionKind.CallIndirect {
                 var stackCount = sysvCallStackArgumentCount(instruction.indirectSignature);
                 if stackCount > maximum { maximum = stackCount; }
