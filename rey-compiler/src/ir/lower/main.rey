@@ -1069,7 +1069,7 @@ func preflightFunction(checked: CheckedProgram, symbolIndex: HashMap<string, int
     return Result.Err(lowerError(sourcePath, declaration.span.start, "checked function has no matching resolved symbol"));
 }
 
-func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, managed: bool, layouts: Vec<ManagedLayout>): Result<FunctionPlan, string> {
+func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, managed: bool, catalog: ManagedCatalog): Result<FunctionPlan, string> {
     var lambda = LambdaExpr { params: [], body: [], paramTypeExprs: [], bodyExpr: null, span: exprSpan(info.expression) };
     match info.expression { Expr::Lambda(value) => { lambda = value; }, _ => { return Result.Err(lowerError(info.sourcePath, exprSpan(info.expression).start, "lambda plan received a non-lambda expression")); } }
     var name = "__rey_lambda_" + info.nodeId.toString();
@@ -1083,11 +1083,11 @@ func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, ma
         var placeholder: Expr = info.expression;
         params.push(FuncParam { name: lambda.params[index], typeTag: "", typeExpr: typeExpr, default: placeholder, hasDefault: false, variadic: false });
         var checkedType = info.ty.params[index];
-        if managed && !managedTypeIsSupported(checked, layouts, checkedType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda parameter has unsupported managed type " + checkedType.kind)); }
+        if managed && !managedTypeIsSupported(catalog, checkedType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda parameter has unsupported managed type " + checkedType.kind)); }
         if !managed && !checkedTypeIsValue(checkedType) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda parameter has unsupported type " + checkedType.kind)); }
         var parameterIRType = toIRType(checkedType);
         var parameterLayout = 0;
-        if managed { parameterIRType = managedIRType(layouts, checkedType); parameterLayout = managedLayoutId(layouts, checkedType); }
+        if managed { parameterIRType = managedIRType(catalog, checkedType); parameterLayout = managedLayoutId(catalog, checkedType); }
         parameterTypes.push(parameterIRType);
         parameterLayouts.push(parameterLayout);
         index = index + 1;
@@ -1100,11 +1100,11 @@ func preflightLambda(checked: CheckedProgram, info: CheckedExprInfo, id: int, ma
     }
     var declaration = FuncDeclStmt { name: name, params: params, returnType: "", returnTypeExpr: null, isPub: false, body: body, span: lambda.span };
     var resultType = functionTypeResult(info.ty);
-    if managed && !managedTypeIsSupported(checked, layouts, resultType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda result has unsupported managed type " + resultType.kind)); }
+    if managed && !managedTypeIsSupported(catalog, resultType, false) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda result has unsupported managed type " + resultType.kind)); }
     if !managed && !checkedTypeIsSupported(resultType) { return Result.Err(lowerError(info.sourcePath, lambda.span.start, "lambda result has unsupported type " + resultType.kind)); }
     var irResult = toIRType(resultType);
     var returnLayout = 0;
-    if managed { irResult = managedIRType(layouts, resultType); returnLayout = managedLayoutId(layouts, resultType); }
+    if managed { irResult = managedIRType(catalog, resultType); returnLayout = managedLayoutId(catalog, resultType); }
     var symbol = ResolvedSymbol { sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, llvmName: name, kind: kindFunction, intrinsicId: "", isPub: false, signature: info.ty, callShape: CallShape { requiredCount: params.len(), fixedCount: params.len(), variadicIndex: -1 }, declarationIndex: -1, receiverType: managedUnknownType(), receiverPassing: "None" };
     return Result.Ok(FunctionPlan { id: id, sourcePath: info.sourcePath, moduleId: info.moduleId, sourceName: name, declarationIndex: -1, lambdaNodeId: info.nodeId, declaration: declaration, symbol: symbol, parameterTypes: parameterTypes, parameterLayouts: parameterLayouts, returnType: irResult, returnLayout: returnLayout });
 }
@@ -4213,7 +4213,7 @@ func lowerIndirectCall(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
         var argument = lowerExprExpected(lowerer, callExpr.args[index], signature.params[index]);
         if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
         var expected = toIRType(signature.params[index]);
-        if lowerer.managed { expected = managedIRType(lowerer.managedLayouts, signature.params[index]); }
+        if lowerer.managed { expected = managedIRType(lowerer.catalog, signature.params[index]); }
         if argument.id < 0 || argument.ty.kind != expected.kind { return failExpression(lowerer, callExpr.args[index], "indirect call argument type differs from the checked signature"); }
         arguments.push(argument.id);
         parameterTypes.push(expected);
@@ -4222,7 +4222,7 @@ func lowerIndirectCall(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
     if index != signature.params.len() || index != callExpr.args.len() { return failExpression(lowerer, expression, "indirect call arity differs from the checked signature"); }
     var resultType = functionTypeResult(signature);
     var returnIRType = toIRType(resultType);
-    if lowerer.managed { returnIRType = managedIRType(lowerer.managedLayouts, resultType); }
+    if lowerer.managed { returnIRType = managedIRType(lowerer.catalog, resultType); }
     var resultId = -1;
     if returnIRType.kind != IRTypeKind::Void { resultId = allocateValue(lowerer, returnIRType).id; }
     var source = spanRef(lowerer.sourcePath, exprSpan(expression));
@@ -5827,7 +5827,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
         var isLambda = false;
         match info.expression { Expr::Lambda(_) => { isLambda = true; }, _ => {} }
         if isLambda {
-            var plannedLambda = preflightLambda(checked, info, plans.len(), managed, catalog.layouts);
+            var plannedLambda = preflightLambda(checked, info, plans.len(), managed, catalog);
             if plannedLambda.isErr() { return Result.Err(plannedLambda.unwrapErr()); }
             plans.push(plannedLambda.unwrap());
         }
