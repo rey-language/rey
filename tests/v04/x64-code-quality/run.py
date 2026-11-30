@@ -221,7 +221,13 @@ def verify_existing_benchmark(
     require(record.get("source_sha256") == digest(source) and record.get("size") == expected_size,
             f"{workload}: benchmark source hash or size differs")
     expected_output = record.get("expected")
-    require(isinstance(expected_output, dict) and expected_output.get("processed") == expected_size,
+    expected_processed = expected_size if workload == "numeric" else expected_size * 32
+    require(isinstance(expected_output, dict)
+            and expected_output.get("processed") == expected_processed
+            and isinstance(expected_output.get("checksum"), int)
+            and expected_output.get("normalized") == (
+                f"checksum={expected_output['checksum']} processed={expected_processed}"
+            ),
             f"{workload}: independent output oracle is missing")
 
     def check_runs(side: dict[str, object], side_name: str) -> None:
