@@ -206,6 +206,17 @@ def main() -> int:
     assert "raw evidence hash does not match" in reject_case(readiness, source, compiler, stale_raw, revision,
                                                                "stale raw evidence")
 
+    symlink_raw = cases / "symlink-raw"
+    clone_bundle(evidence_root, symlink_raw)
+    linked_log = symlink_raw / "logs/bootstrap.log"
+    linked_log.unlink()
+    external_log = cases / "outside.log"
+    external_log.write_text("hash-bound content\n")
+    linked_log.symlink_to(external_log)
+    assert "raw evidence file must not be a symlink" in reject_case(
+        readiness, source, compiler, symlink_raw, revision, "symlink raw evidence",
+    )
+
     substituted = cases / "substituted"
     clone_bundle(evidence_root, substituted)
     other_compiler = fixture / "substituted-candidate"

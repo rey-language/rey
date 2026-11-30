@@ -119,7 +119,7 @@ def linux_x64_verify(source, compiler, evidence, revision):
     if revision != current_revision:
         raise ReadinessError("requested revision does not match the source checkout")
     manifest_path = evidence / "manifest.json"
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ReadinessError("missing evidence manifest.json")
     try:
         manifest = json.loads(manifest_path.read_text())
@@ -152,7 +152,7 @@ def linux_x64_verify(source, compiler, evidence, revision):
         if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
             raise ReadinessError("evidence artifact path must be a simple filename")
         path = evidence / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             raise ReadinessError("missing evidence file " + name)
         if not isinstance(expected_hash, str) or sha256_file(path) != expected_hash:
             raise ReadinessError("stale or changed evidence file " + name)
@@ -183,6 +183,8 @@ def linux_x64_verify(source, compiler, evidence, revision):
             if raw_relative.is_absolute() or ".." in raw_relative.parts or relative in ("", "."):
                 raise ReadinessError("raw evidence path escapes its bundle: " + name)
             raw_path = evidence / raw_relative
+            if raw_path.is_symlink():
+                raise ReadinessError("raw evidence file must not be a symlink: " + relative)
             try:
                 raw_path.resolve(strict=True).relative_to(evidence)
             except (OSError, ValueError) as exc:
