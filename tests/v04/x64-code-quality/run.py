@@ -134,8 +134,8 @@ def benchmark(args: argparse.Namespace, wrapper: Path, out: Path, workload: str)
     if workload == "numeric":
         command.extend(["--size", "10000000"])
     result = run_checked(command, 7200, cwd=args.source)
-    (out / "benchmark.stdout").write_text(result.stdout)
-    (out / "benchmark.stderr").write_text(result.stderr)
+    (out / "benchmark" / f"{workload}.stdout").write_text(result.stdout)
+    (out / "benchmark" / f"{workload}.stderr").write_text(result.stderr)
     files = sorted(benchmark_out.glob("results-*.json"))
     require(len(files) == 1, f"expected one benchmark report, found {len(files)}")
     return json.loads(files[0].read_text()), files[0]
