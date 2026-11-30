@@ -1,134 +1,41 @@
-# Rey Language Roadmap
+# Rey v0.4 Roadmap
 
----
+Rey v0.4 is developing a native compiler and runtime written in Rey. The current qualified native execution scope is Linux x64; other target names in the CLI do not establish platform qualification. The v0.4 release remains unqualified.
 
-## Where we are
+## Current position
 
-**v0.2.0 (current)** — Self-hosted native compiler. The Rey compiler is written in Rey, compiles to LLVM IR, and links against a C runtime. All e2e fixtures pass with identical output to the Rust reference interpreter.
+Completed work includes direct Linux x64 executable emission, typed and managed IR, checked runtime layouts, inferred regions and promotion, binary64 formatting, native callable values, and snapshot captures. Wave 9 / S02 fixes the tracked examples and documents the native build interface.
 
-Bootstrap chain:
-```
-Rust interpreter (rey-v0) → compiles main.rey → native binary → compiles Rey programs
-```
+The four example outputs and current SPEC anchors are recorded in [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md). The examples suite builds each source with the native compiler and executes the output directly.
 
----
+## Next planned slices
 
-## Known Limitations (near-term blockers)
+| Wave | Work | Acceptance focus |
+|------|------|------------------|
+| 10 / S03 | Recursive value equality | Structural tuple and tagged payload equality; reference identity at reference leaves; float equality at scalar leaves. |
+| 11 / S04 | Indexed compound assignment | Evaluate each lvalue base and index once, preserve write barriers, and keep bounds, overflow, and zero checks. |
+| 12 / X02 and Q01 | Measure one x64 code-generation change and prepare Linux x64 packaging | Keep or reject the candidate policy from measured results; package only a hash-matched proven compiler. |
+| 13 / Q02 | Qualify a final Linux x64 binary | Reproduce the required bootstrap, native correctness, performance, provenance, and package evidence. |
 
-### 1. Self-compile instability
+The native implementation contracts and broader execution context are in [`docs/V0.4-EXECUTION-PLAN.md`](docs/V0.4-EXECUTION-PLAN.md).
 
-The native compiler passes all e2e tests but panics when compiling its own source (a complex program). Root causes:
+## Qualification still ahead
 
-- Remaining untyped struct field accesses triggering wrong heuristic matches
-- Complex recursive codegen functions with many in-scope variables sharing alloca slots
+- The normal seed-to-S1-to-S2-to-S3 chain must complete with clean producer exits and byte-identical S2/S3 output.
+- The required native SPEC, region, teardown, ABI, and output-publication suites must pass on the frozen release candidate.
+- Linux x64 performance and resource budgets need current measurements.
+- The package must contain the same verified binary and pass the isolated install checks.
+- Other operating systems and CPU targets need their own current native execution evidence.
 
-**Fix:** Annotate all remaining untyped variables in `codegen/main.rey` with explicit type declarations. This is tedious but mechanical.
+The examples suite is a focused source and CLI check. It does not establish those release gates or complete language conformance.
 
-### 2. Type checker is a stub
+## Longer-term work
 
-All programs "pass" type checking. Type annotations are parsed and stored but not enforced.
+Future work includes broader native SPEC coverage, measured compiler and runtime optimization, additional platform backends, and distribution tooling. Each item needs a scoped acceptance gate and current execution evidence before it becomes a product claim.
 
-**Fix:** Implement bidirectional type inference. The AST already carries type tags on all declarations; the checker just needs to validate them.
+## Not currently claimed
 
-### 3. Dual-format enum checks
-
-The codegen contains checks like:
-```rey
-if kStr == "LiteralKind::String" || kStr == "0" {
-```
-because the Rust interpreter represents enums as strings and native code represents them as integers.
-
-**Fix:** Once the type checker enforces enum types, the codegen can emit proper `icmp eq i64` without string fallbacks.
-
-### 4. String ABI is `i8*`, everything else is `i64`
-
-Strings have a special ABI (`i8*` pointing to the data field) while all other heap values use `i64` (pointer cast to integer). This creates awkward coercions in the codegen and runtime.
-
-**Fix (long term):** Unify all heap values as `i64`; implement `rey_str_as_i64` / `rey_i64_as_str` helpers that the codegen emits. Or: change String to `i64` ABI and fix all call sites.
-
----
-
-## v0.3.0 — Full type checking
-
-**Goal:** Static type errors at compile time.
-
-- Bidirectional type inference for all expressions
-- Function signature checking at call sites
-- Struct field type validation
-- Enum exhaustiveness in `match`
-- Meaningful error messages with source location
-
----
-
-## v0.4.0 — Closures and captures
-
-**Goal:** First-class closures with proper capture semantics.
-
-Currently: lambdas are lifted to top-level functions. Captured variables must be immutable.
-
-- Closure environment struct generation
-- Mutable capture via reference
-- Recursion within lambdas
-
----
-
-## v0.5.0 — Generics (type-erased)
-
-**Goal:** Parameterized types without monomorphization.
-
-```rey
-func map<T, U>(v: Vec<T>, f: (T) -> U): Vec<U> { ... }
-```
-
-Strategy: type-erase to `i64` at the IR level (already the case), add generic syntax to the parser and type checker, validate instantiation sites.
-
----
-
-## v0.6.0 — Standard library
-
-**Goal:** A useful standard library written in Rey.
-
-- `std/string` — split, parse, format
-- `std/io` — buffered read/write, stdin
-- `std/math` — numeric utilities
-- `std/collections` — sorted map, set
-- `std/json` — JSON encode/decode
-- `std/process` — subprocess with stdin/stdout control
-
----
-
-## v0.7.0 — Optimization
-
-**Goal:** Emit optimized IR.
-
-- Pass `-O2` or `-O3` to `clang` in release mode
-- Inline small functions at the IR level
-- Constant folding for `const` expressions
-
----
-
-## v1.0.0 — Stable self-hosting
-
-**Goal:** The native compiler compiles itself (stage-3 fixed point).
-
-Requirements:
-- Full type checker
-- Native compiler survives compiling `main.rey` without crashes
-- Stage-2 and stage-3 binaries produce identical IR
-
----
-
-## Research directions
-
-- **WASM backend** — emit WASM instead of x86/arm64 for portable deployment
-- **Incremental compilation** — cache per-file IR, only recompile changed files
-- **Language server protocol (LSP)** — IDE integration (hover, go-to-definition, diagnostics)
-- **Package manager** — `rey add <package>`, module registry
-
----
-
-## Not planned (by design)
-
-- Borrow checker / ownership — Rey uses GC-friendly arena allocation
-- Async/await — out of scope for a learning compiler
-- `unsafe` blocks — the runtime handles low-level operations
+- Complete SPEC conformance.
+- A normal three-stage fixed point or a release-ready package.
+- Performance parity with C, C++, Rust, Zig, or Go.
+- Native qualification for every target accepted by the CLI.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint the v0.4 Linux x64 SPEC surface manifest without invoking a compiler."""
+"""Lint the SPEC manifest or run the focused native examples suite."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -19,8 +21,8 @@ EXAMPLES_BEGIN = "<!-- spec-examples-json:start -->"
 EXAMPLES_END = "<!-- spec-examples-json:end -->"
 
 # These byte strings are the frozen Wave 5 §7 stdout oracle. JSON decoding
-# below produces the exact bytes, including the final LF, that the examples
-# suite will compare in the later native execution slice.
+# below produces the exact bytes, including the final LF, that the native
+# examples suite compares after direct execution.
 EXPECTED_EXAMPLES = {
     "examples/basic/hello.rey": "hello, rey!\n",
     "examples/basic/variables.rey": (
@@ -230,14 +232,102 @@ def run_lint_self_test(
         raise ManifestError("lint self-test failed to reject a removed example stdout result")
 
 
+def write_process_output(path: Path, content: bytes) -> None:
+    path.write_bytes(content)
+
+
+def run_examples(root: Path, compiler: Path, output_dir: Path, expected: dict[str, str]) -> None:
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise ManifestError(f"compiler is not an executable file: {compiler}")
+
+    binary_dir = output_dir / "bin"
+    logs_dir = output_dir / "logs"
+    binary_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+
+    for index, (relative_source, expected_stdout) in enumerate(expected.items(), start=1):
+        source = root / relative_source
+        binary = binary_dir / Path(relative_source).stem
+        stem = f"{index:02d}-{Path(relative_source).stem}"
+        if binary.exists():
+            raise ManifestError(
+                f"example output already exists; use a fresh --out directory: {binary}"
+            )
+        command = [
+            str(compiler),
+            "build",
+            str(source),
+            "-o",
+            str(binary),
+            "--target",
+            "linux-x64",
+            "--regions",
+            "--managed",
+        ]
+        build = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        write_process_output(logs_dir / f"{stem}.build.stdout", build.stdout)
+        write_process_output(logs_dir / f"{stem}.build.stderr", build.stderr)
+        if build.returncode != 0:
+            detail = (build.stderr or build.stdout).decode("utf-8", errors="replace")
+            raise ManifestError(
+                f"native build failed for {relative_source} (exit {build.returncode}):\n{detail}"
+            )
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ManifestError(f"compiler did not emit an executable image for {relative_source}")
+
+        execution = subprocess.run([str(binary)], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        write_process_output(logs_dir / f"{stem}.run.stdout", execution.stdout)
+        write_process_output(logs_dir / f"{stem}.run.stderr", execution.stderr)
+        if execution.returncode != 0:
+            detail = execution.stderr.decode("utf-8", errors="replace")
+            raise ManifestError(
+                f"native example exited {execution.returncode}: {relative_source}\n{detail}"
+            )
+        expected_bytes = expected_stdout.encode("utf-8")
+        if execution.stdout != expected_bytes:
+            raise ManifestError(
+                f"native stdout differs for {relative_source}: expected {expected_bytes!r}, "
+                f"got {execution.stdout!r}"
+            )
+        results.append(
+            {
+                "source": relative_source,
+                "binary": str(binary.relative_to(output_dir)),
+                "command": command,
+                "exit_status": execution.returncode,
+                "stdout_sha256": hashlib.sha256(execution.stdout).hexdigest(),
+                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            }
+        )
+
+    report = {
+        "result": f"examples {len(results)}/4",
+        "compiler": str(compiler),
+        "compiler_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+        "target": "linux-x64",
+        "managed": True,
+        "regions": True,
+        "examples": results,
+    }
+    report_path = output_dir / "examples-results.json"
+    report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lint", action="store_true", help="lint manifest and run mutation self-tests")
+    parser.add_argument("--compiler", type=Path, help="native Rey compiler for executable suites")
+    parser.add_argument("--suite", choices=("examples",), help="native verification suite to run")
     parser.add_argument("--source", required=True, type=Path, help="source checkout root")
     parser.add_argument("--out", required=True, type=Path, help="external evidence directory")
     args = parser.parse_args()
-    if not args.lint:
-        parser.error("--lint is required for this slice")
+    if args.lint and args.suite is not None:
+        parser.error("--lint and --suite cannot be used together")
+    if not args.lint and args.suite != "examples":
+        parser.error("select --lint or --suite examples")
+    if args.suite == "examples" and args.compiler is None:
+        parser.error("--suite examples requires --compiler")
 
     root = args.source.resolve()
     spec_path = root / "SPEC.md"
@@ -258,34 +348,41 @@ def main() -> int:
 
         output_dir = args.out.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        manifest_bytes = doc_path.read_bytes()
-        report = {
-            "result": "PASS SPEC manifest",
-            "spec": "SPEC.md",
-            "spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
-            "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
-            "normative_families": len(families),
-            "example_stdout_records": len(examples),
-            "lint_self_tests": [
-                "removed coverage row rejected",
-                "removed negative expected result rejected",
-                "removed example stdout rejected",
-            ],
-        }
-        report_bytes = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        report_path = output_dir / (
-            "manifest-lint-" + hashlib.sha256(manifest_bytes).hexdigest()[:12] + ".json"
-        )
-        if report_path.exists():
-            if report_path.read_bytes() != report_bytes:
-                raise ManifestError(f"existing evidence differs: {report_path}")
+        if args.lint:
+            manifest_bytes = doc_path.read_bytes()
+            report = {
+                "result": "PASS SPEC manifest",
+                "spec": "SPEC.md",
+                "spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+                "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                "normative_families": len(families),
+                "example_stdout_records": len(examples),
+                "lint_self_tests": [
+                    "removed coverage row rejected",
+                    "removed negative expected result rejected",
+                    "removed example stdout rejected",
+                ],
+            }
+            report_bytes = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            report_path = output_dir / (
+                "manifest-lint-" + hashlib.sha256(manifest_bytes).hexdigest()[:12] + ".json"
+            )
+            if report_path.exists():
+                if report_path.read_bytes() != report_bytes:
+                    raise ManifestError(f"existing evidence differs: {report_path}")
+            else:
+                report_path.write_bytes(report_bytes)
         else:
-            report_path.write_bytes(report_bytes)
+            run_examples(root, args.compiler.resolve(), output_dir, examples)
     except (ManifestError, OSError, UnicodeError) as exc:
-        print(f"SPEC manifest: {exc}", file=sys.stderr)
+        label = "SPEC manifest" if args.lint else "native examples"
+        print(f"{label}: {exc}", file=sys.stderr)
         return 1
 
-    print("PASS SPEC manifest")
+    if args.lint:
+        print("PASS SPEC manifest")
+    else:
+        print(f"examples {len(examples)}/4")
     return 0
 
 

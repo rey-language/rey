@@ -4,70 +4,45 @@
 
 # Rey Programming Language
 
-**Rey** is a statically-typed, compiled programming language with clean syntax, built for clarity and hackability. The compiler is written in Rey itself — it bootstraps from a Rust reference interpreter and emits LLVM IR compiled to native binaries via `clang`.
-
-```rey
-func greet(name: String): String {
-    return "Hello, " + name + "!";
-}
-
-func main(): Void {
-    println(greet("Rey"));
-}
-```
-
----
+Rey is a statically typed compiled language. The v0.4 native compiler and runtime are written in Rey; the native CLI emits Linux x64 executables directly. The language and platform coverage are still being qualified. See the [Linux x64 native surface](docs/V0.4-LINUX-X64-SURFACE.md) for current coverage and named gaps.
 
 ## Status
 
-| Component | State |
-|-----------|-------|
-| Lexer | ✅ Complete |
-| Parser | ✅ Complete |
-| Type checker | 🚧 Stub (inference only) |
-| LLVM backend | ✅ Complete |
-| C runtime library | ✅ Complete |
-| Self-hosting | ✅ Phase H — native compiler passes all e2e tests |
+| Component | Current state |
+|-----------|---------------|
+| Native CLI | `rey build SOURCE -o OUTPUT --target linux-x64 --regions --managed` emits a Linux x64 executable. |
+| Type checking | Checked source and native lowering are active; coverage is tracked in the native surface ledger. |
+| Runtime | Managed values use the Rey runtime; runtime sources are embedded in the native compiler. |
+| Other targets | The CLI recognizes Linux ARM64, macOS ARM64/x64, and Windows x64 targets; this guide's execution checks cover Linux x64. |
+| Release | v0.4 is development work; a distributable release has not been qualified. |
 
-The native compiler (`rey-compiler/main.rey`) compiles to a standalone binary using `clang`. No Rust is required at runtime.
+## Quick Start: Linux x64 Native CLI
 
----
-
-## Quick Start
-
-### Prerequisites
-
-- macOS arm64 (other platforms: build from source)
-- `clang` on `PATH`
-
-### Pre-built binary (macOS arm64)
+Use a ready-to-run Linux x64 `rey` compiler binary. Build a source file, then run the emitted executable directly:
 
 ```sh
-# Use the pre-built binary from releases/
-chmod +x releases/0.2.0/rey-macos-arm64
-
-# Compile a program
-./releases/0.2.0/rey-macos-arm64 rey-compiler/main.rey build examples/basic/hello.rey
-
-# Run a program
-./releases/0.2.0/rey-macos-arm64 rey-compiler/main.rey run examples/basic/hello.rey
+./rey build examples/basic/hello.rey -o /tmp/hello --target linux-x64 --regions --managed
+/tmp/hello
 ```
 
-### Build from source
+The output is a native executable. The CLI has a `build` command; it does not interpret the source with a `run` subcommand.
+
+The same build form applies to the tracked examples:
+
+| Source | Behavior |
+|--------|----------|
+| `examples/basic/hello.rey` | Prints `hello, rey!`. |
+| `examples/basic/variables.rey` | Prints typed values, integer division, and a formatted float. |
+| `examples/basic/functions.rey` | Exercises default arguments, variadic arguments, and a capture-free lambda. |
+| `examples/advanced/self_cure_stub.rey` | Exercises an enum match, a struct constructor and method, and iteration over struct values. |
+
+To build and directly execute all four with exact stdout checks, use a fresh output directory:
 
 ```sh
-# 1. Build the Rust bootstrap interpreter
-cd compiler/v1 && cargo build --release && cd ../..
-
-# 2. Compile the Rey compiler using the bootstrap
-./compiler/v1/target/release/rey-v0 rey-compiler/main.rey build rey-compiler/main.rey
-
-# 3. Sign the output (macOS)
-codesign -s - rey-compiler/main.bin
-
-# 4. Run a Rey program with the native compiler
-./rey-compiler/main.bin rey-compiler/main.rey run examples/basic/hello.rey
+sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
 ```
+
+The build command requires `SOURCE`, `-o OUTPUT`, and `--target`. For managed Linux x64 programs, pass both `--regions` and `--managed` as above. `--help` lists the other development options.
 
 ---
 
@@ -77,7 +52,7 @@ codesign -s - rey-compiler/main.bin
 
 ```rey
 var x = 42;
-var name: String = "Rey";
+var name: string = "Rey";
 const PI: float = 3.14159;
 ```
 
@@ -120,8 +95,8 @@ var p = Point { x: 3, y: 4 };
 enum Color { Red, Green, Blue }
 
 match color {
-    Color.Red   => println("red"),
-    Color.Green => println("green"),
+    Color::Red   => println("red"),
+    Color::Green => println("green"),
     _           => println("other"),
 }
 ```
@@ -164,54 +139,42 @@ var ast    = parser.parse(tokens, "file.rey");
 
 ## Repository Layout
 
-```
-rey-lang/
-├── compiler/v1/          # Rust bootstrap interpreter (not needed at runtime)
-│   └── src/              # Lexer, parser, tree-walk interpreter
-├── rey-compiler/         # Self-hosted LLVM compiler (written in Rey)
-│   ├── main.rey          # Compiler entry point and pipeline
-│   ├── src/
-│   │   ├── lexer/        # Tokenizer
-│   │   ├── parser/       # Recursive-descent parser + AST definitions
-│   │   ├── typecheck/    # Type checker (stub)
-│   │   └── codegen/      # LLVM IR emitter
-│   ├── runtime/          # C runtime library (librey_rt)
-│   │   ├── rey_rt.h      # Public ABI header
-│   │   ├── string.c      # String operations
-│   │   ├── vec.c         # Dynamic arrays
-│   │   ├── hashmap.c     # Hash maps
-│   │   ├── result.c      # Result/Option/instanceof
-│   │   ├── io.c          # File I/O and process
-│   │   └── mem.c         # Allocator
-│   └── tests/e2e/        # End-to-end test suite
-├── releases/             # Pre-built binaries (by version)
-├── examples/             # Example Rey programs
-├── spec/                 # Language specification
-└── tests/                # Interpreter-level test fixtures
+```text
+rey/
+├── rey-compiler/native-main.rey  # Native CLI entry point
+├── rey-compiler/src/             # Frontend, checked IR, managed lowering, native backends
+├── runtime-rey/                  # Rey managed runtime and embedded source modules
+├── examples/                     # Tracked language examples
+├── tests/v04/linux-x64-spec/     # Native SPEC manifest and example runner
+├── docs/                         # Native contracts and coverage records
+└── SPEC.md                       # Normative language behavior
 ```
 
 ---
 
 ## Testing
 
-```sh
-# Build runtime first (only needed once)
-make -C rey-compiler/runtime
+Lint the Linux x64 coverage ledger and its mutation checks:
 
-# Run all e2e tests with the native compiler
-bash rey-compiler/tests/e2e/run.sh
+```sh
+sh tests/v04/linux-x64-spec/run.sh --lint --source . --out /tmp/rey-spec-lint
 ```
 
-Expected output: `OK`
+Compile and directly execute the four tracked examples with a native compiler:
+
+```sh
+sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
+```
 
 ---
 
 ## Docs
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — compiler pipeline and design
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — native compiler pipeline and runtime
+- [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md) — native coverage and exact example outputs
+- [`docs/V0.4-NATIVE-CONTRACT.md`](docs/V0.4-NATIVE-CONTRACT.md) — native target and executable contract
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — style guide and how to extend the language
-- [`ROADMAP.md`](ROADMAP.md) — future directions and known limitations
-- [`releases/0.2.0/RELEASE.md`](releases/0.2.0/RELEASE.md) — v0.2.0 release notes
+- [`ROADMAP.md`](ROADMAP.md) — current v0.4 development slices and known limits
 
 ---
 
