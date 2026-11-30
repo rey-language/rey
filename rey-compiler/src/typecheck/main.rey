@@ -3840,7 +3840,7 @@ func checkAssign(ctx: TypecheckContext, env: TypeEnv, stmt: AssignStmt) {
     if stmt.op == "=" { expectType(ctx, targetType, valueType, "assignment type mismatch", stmt.span.start); }
     else {
         var op = stmt.op.slice(0, stmt.op.len() - 1);
-        if indexedTarget && targetType.kind != kindInt { addError(ctx, "indexed compound assignment requires int elements", stmt.span.start); }
+        if indexedTarget && targetType.kind != kindInt && targetType.kind != kindFloat { addError(ctx, "indexed compound assignment requires int or float elements", stmt.span.start); }
         if op == "+" && (targetType.kind == kindString || valueType.kind == kindString) {
             if targetType.kind != kindString || valueType.kind != kindString { addError(ctx, "'+' not defined for " + arithmeticOperandLabel(targetType) + " and " + arithmeticOperandLabel(valueType) + "; mixed string + is not allowed; convert explicitly or use interpolation", stmt.span.start); }
         } else if !isNumeric(targetType) || !isNumeric(valueType) { addError(ctx, "compound assignment requires compatible numeric operands", stmt.span.start); }
