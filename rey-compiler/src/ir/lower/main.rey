@@ -209,6 +209,7 @@ struct FunctionLowerer {
     pub plan: FunctionPlan,
     pub plans: Vec<FunctionPlan>,
     pub planIndices: HashMap<string, int>,
+    pub equalityHelpers: HashMap<string, int>,
     pub sourcePath: string,
     pub moduleId: string,
     pub nextValueId: int,
@@ -2182,8 +2183,15 @@ func lowerManagedValueEqualRecursive(lowerer: FunctionLowerer, left: LowerValue,
     var guardKey = managedEqualityGuardKey(ty);
     if guardKey != emptyString {
         if managedEqualityPathContains(equalityPath, guardKey) {
-            lowerer.error = lowerError(lowerer.sourcePath, source.start, "managed recursive value equality is unsupported for recursive type " + guardKey);
-            return LowerValue { id: -1, ty: irVoid() };
+            if !lowerer.equalityHelpers.has(guardKey) {
+                lowerer.error = lowerError(lowerer.sourcePath, source.start, "recursive value equality has no generated helper for type " + guardKey);
+                return LowerValue { id: -1, ty: irVoid() };
+            }
+            var helperResult = allocateValue(lowerer, irBool());
+            appendInstruction(lowerer, call(helperResult.id, irBool(), lowerer.equalityHelpers.get(guardKey), [left.id, right.id], source));
+            var recursiveResult = LowerValue { id: helperResult.id, ty: helperResult.ty };
+            if negate { return lowerManagedBoolNot(lowerer, recursiveResult, source); }
+            return recursiveResult;
         }
         equalityPath = managedEqualityPathWith(equalityPath, guardKey);
     }
@@ -2258,10 +2266,133 @@ func lowerManagedValueEqualRecursive(lowerer: FunctionLowerer, left: LowerValue,
         if negate { return lowerManagedBoolNot(lowerer, LowerValue { id: comparedI64.id, ty: comparedI64.ty }, source); }
         return LowerValue { id: comparedI64.id, ty: comparedI64.ty };
     }
+    if left.ty.kind == IRTypeKind::F64 && right.ty.kind == IRTypeKind::F64 {
+        var comparedF64 = allocateValue(lowerer, irBool());
+        appendInstruction(lowerer, ir.compareF64(comparedF64.id, ir.compareEq(), left.id, right.id, source));
+        if negate { return lowerManagedBoolNot(lowerer, LowerValue { id: comparedF64.id, ty: comparedF64.ty }, source); }
+        return LowerValue { id: comparedF64.id, ty: comparedF64.ty };
+    }
     var equal = allocateValue(lowerer, irBool());
     appendInstruction(lowerer, ir.rawEqual(equal.id, left.id, right.id, source));
     if negate { return lowerManagedBoolNot(lowerer, LowerValue { id: equal.id, ty: equal.ty }, source); }
     return LowerValue { id: equal.id, ty: equal.ty };
+}
+
+func collectManagedEqualityType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type, activePath: Vec<string>, helperKeys: HashMap<string, bool>, types: Vec<Type>): Vec<Type> {
+    if ty.kind == kindNullable {
+        var maybeInner = ty.inner;
+        if maybeInner != null { return collectManagedEqualityType(checked, catalog, requiredType(maybeInner, ty), activePath, helperKeys, types); }
+        return types;
+    }
+    var key = managedEqualityGuardKey(ty);
+    if key == emptyString { return types; }
+    if managedEqualityPathContains(activePath, key) {
+        if !helperKeys.has(key) {
+            helperKeys.set(key, true);
+            types.push(ty);
+        }
+        return types;
+    }
+    activePath = managedEqualityPathWith(activePath, key);
+    if ty.kind == kindTuple {
+        var index = 0;
+        loop {
+            if index >= ty.params.len() { break; }
+            types = collectManagedEqualityType(checked, catalog, ty.params[index], activePath, helperKeys, types);
+            index = index + 1;
+        }
+    } else if ty.kind == kindEnum {
+        var maybeNominal = nominalLayoutForType(checked, catalog, ty);
+        if maybeNominal != null {
+            var nominal = requiredNominalLayout(maybeNominal, checked.nominalLayouts[0]);
+            var variantIndex = 0;
+            loop {
+                if variantIndex >= nominal.variants.len() { break; }
+                var payloadIndex = 0;
+                loop {
+                    if payloadIndex >= nominal.variants[variantIndex].payloadTypes.len() { break; }
+                    types = collectManagedEqualityType(checked, catalog, nominal.variants[variantIndex].payloadTypes[payloadIndex], activePath, helperKeys, types);
+                    payloadIndex = payloadIndex + 1;
+                }
+                variantIndex = variantIndex + 1;
+            }
+        }
+    } else if ty.kind == kindOption {
+        var maybeInnerType = ty.inner;
+        if maybeInnerType != null { types = collectManagedEqualityType(checked, catalog, requiredType(maybeInnerType, ty), activePath, helperKeys, types); }
+    } else if ty.kind == kindResult {
+        var maybeOk = ty.inner;
+        var maybeErr = ty.key;
+        if maybeOk != null { types = collectManagedEqualityType(checked, catalog, requiredType(maybeOk, ty), activePath, helperKeys, types); }
+        if maybeErr != null { types = collectManagedEqualityType(checked, catalog, requiredType(maybeErr, ty), activePath, helperKeys, types); }
+    }
+    return types;
+}
+
+func managedEqualityHelperTypes(checked: CheckedProgram, catalog: ManagedCatalog): Vec<Type> {
+    var types: Vec<Type> = [];
+    var helperKeys: HashMap<string, bool> = HashMap.new();
+    var expressionIndex = 0;
+    loop {
+        if expressionIndex >= checked.expressions.len() { break; }
+        var info = checked.expressions[expressionIndex];
+        match info.expression {
+            Expr::Binary(binary) => {
+                if binary.op == opEq || binary.op == opNe {
+                    var maybeLeft = findExprInfo(checked, info.sourcePath, info.moduleId, binary.left);
+                    var maybeRight = findExprInfo(checked, info.sourcePath, info.moduleId, binary.right);
+                    if maybeLeft != null { types = collectManagedEqualityType(checked, catalog, requiredCheckedExprInfo(maybeLeft, checked.expressions[0]).ty, [], helperKeys, types); }
+                    if maybeRight != null { types = collectManagedEqualityType(checked, catalog, requiredCheckedExprInfo(maybeRight, checked.expressions[0]).ty, [], helperKeys, types); }
+                }
+            },
+            _ => {},
+        }
+        expressionIndex = expressionIndex + 1;
+    }
+    return types;
+}
+
+func buildManagedEqualityHelper(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, equalityHelpers: HashMap<string, int>, catalog: ManagedCatalog, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>, ty: Type, helperId: int): Result<IRFunction, string> {
+    var source = sourceRef(checked.entryPath, 0, 0);
+    var leftParameter = irValue(0, ir.irRawAddress());
+    var rightParameter = irValue(1, ir.irRawAddress());
+    var parameters: Vec<IRValue> = [leftParameter, rightParameter];
+    var lowerer = FunctionLowerer {
+        checked: checked,
+        bindingIndex: bindingIndex,
+        managed: true,
+        catalog: catalog,
+        allocateFunctionId: allocateFunctionId,
+        storeReferenceFunctionId: storeReferenceFunctionId,
+        collectFunctionId: collectFunctionId,
+        hooks: hooks,
+        expectedType: null,
+        plan: plan,
+        plans: plans,
+        planIndices: planIndices,
+        equalityHelpers: equalityHelpers,
+        sourcePath: checked.entryPath,
+        moduleId: plan.moduleId,
+        nextValueId: 2,
+        currentBlockId: 0,
+        currentParams: [],
+        terminated: false,
+        currentInstructions: [],
+        blocks: [],
+        scopes: [],
+        loopTargets: [],
+        globalSlots: activeGlobalSlots,
+        globalIndices: activeGlobalIndices,
+        globalGetFunctionId: activeGlobalGetId,
+        globalSetFunctionId: activeGlobalSetId,
+        error: emptyString,
+    };
+    var equal = lowerManagedValueEqualRecursive(lowerer, LowerValue { id: leftParameter.id, ty: leftParameter.ty }, LowerValue { id: rightParameter.id, ty: rightParameter.ty }, ty, false, source, []);
+    if lowerer.error != emptyString { return Result.Err(lowerer.error); }
+    finishBlock(lowerer, returnValue(equal.id, source));
+    var signature = functionSignature([ir.irRawAddress(), ir.irRawAddress()], irBool());
+    var function = irFunction(helperId, functionKey("__rey_equality", emptyString, "equal_" + helperId.toString()), signature, parameters, lowerer.blocks, unknownEffectsFor(2));
+    return Result.Ok(pruneReachableBlocks(function));
 }
 
 func managedPatternVariantIndex(checked: CheckedProgram, catalog: ManagedCatalog, ty: Type, enumName: string, variantName: string): int {
@@ -5941,7 +6072,7 @@ func storeMethodReceiverField(lowerer: FunctionLowerer, identity: string, value:
     return true;
 }
 
-func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, managed: bool, catalog: ManagedCatalog, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
+func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<int>>, plan: FunctionPlan, plans: Vec<FunctionPlan>, planIndices: HashMap<string, int>, equalityHelpers: HashMap<string, int>, managed: bool, catalog: ManagedCatalog, allocateFunctionId: int, storeReferenceFunctionId: int, collectFunctionId: int, hooks: Vec<ManagedHook>): Result<IRFunction, string> {
     var parameterValues: Vec<IRValue> = [];
     var parameterIndex = 0;
     loop {
@@ -5962,6 +6093,7 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         plan: plan,
         plans: plans,
         planIndices: planIndices,
+        equalityHelpers: equalityHelpers,
         sourcePath: plan.sourcePath,
         moduleId: plan.moduleId,
         nextValueId: parameterValues.len(),
@@ -6337,11 +6469,21 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     var storeReferenceFunctionId = -1;
     var collectFunctionId = -1;
     var hooks: Vec<ManagedHook> = [];
+    var equalityTypes: Vec<Type> = [];
+    var equalityHelperIds: HashMap<string, int> = HashMap.new();
     if managed {
         allocateFunctionId = plans.len();
         storeReferenceFunctionId = plans.len() + 1;
         collectFunctionId = plans.len() + 2;
         hooks = buildManagedHooks(plans.len() + 3);
+        equalityTypes = managedEqualityHelperTypes(checked, catalog);
+        var equalityIndex = 0;
+        var firstEqualityHelperId = plans.len() + 3 + hooks.len();
+        loop {
+            if equalityIndex >= equalityTypes.len() { break; }
+            equalityHelperIds.set(managedTypeKey(equalityTypes[equalityIndex]), firstEqualityHelperId + equalityIndex);
+            equalityIndex = equalityIndex + 1;
+        }
     }
     activeGlobalSlots = globalSlots;
     activeGlobalIndices = buildGlobalSlotIndex(globalSlots);
@@ -6350,7 +6492,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     activeGlobalBytes = 0;
     if globalSlots.len() > 0 {
         var nextFunctionId = plans.len();
-        if managed { nextFunctionId = plans.len() + 3 + hooks.len(); }
+        if managed { nextFunctionId = plans.len() + 3 + hooks.len() + equalityTypes.len(); }
         activeGlobalGetId = nextFunctionId;
         activeGlobalSetId = nextFunctionId + 1;
         var rawBytes = (globalSlots.len() + 1) * 8;
@@ -6359,12 +6501,21 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     var functionIndex = 0;
     loop {
         if functionIndex >= plans.len() { break; }
-        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, planIndices, managed, catalog, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
+        var lowered = lowerFunction(checked, bindingIndex, plans[functionIndex], plans, planIndices, equalityHelperIds, managed, catalog, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks);
         if lowered.isErr() { return Result.Err(lowered.unwrapErr()); }
         functions.push(pruneReachableBlocks(lowered.unwrap()));
         functionIndex = functionIndex + 1;
     }
     if managed {
+        var equalityIndex2 = 0;
+        var firstEqualityHelperId2 = plans.len() + 3 + hooks.len();
+        loop {
+            if equalityIndex2 >= equalityTypes.len() { break; }
+            var equalityFunction = buildManagedEqualityHelper(checked, bindingIndex, plans[0], plans, planIndices, equalityHelperIds, catalog, allocateFunctionId, storeReferenceFunctionId, collectFunctionId, hooks, equalityTypes[equalityIndex2], firstEqualityHelperId2 + equalityIndex2);
+            if equalityFunction.isErr() { return Result.Err(equalityFunction.unwrapErr()); }
+            functions.push(equalityFunction.unwrap());
+            equalityIndex2 = equalityIndex2 + 1;
+        }
         functions.push(managedAllocateStub(allocateFunctionId));
         functions.push(managedStoreReferenceStub(storeReferenceFunctionId));
         functions.push(managedCollectStub(collectFunctionId));

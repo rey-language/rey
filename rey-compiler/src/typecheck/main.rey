@@ -269,6 +269,7 @@ struct TypecheckContext {
     pub enumIndices: HashMap<string, int>,
     pub namespaces: HashMap<string, string>,
     pub moduleSummaries: HashMap<string, ModuleSummary>,
+    pub nominalLayouts: Vec<CheckedNominalLayout>,
     pub importedOwners: HashMap<string, string>,
     pub errors: Vec<TypeError>,
     pub suppressErrors: bool,
@@ -419,6 +420,7 @@ func newContext(): TypecheckContext {
         enumIndices: HashMap.new(),
         namespaces: HashMap.new(),
         moduleSummaries: HashMap.new(),
+        nominalLayouts: [],
         importedOwners: HashMap.new(),
         errors: [],
         suppressErrors: false,
@@ -611,6 +613,82 @@ func typeEqual(a: Type, b: Type): bool {
         return true;
     }
     return true;
+}
+
+func equalityTypePathContains(path: Vec<string>, key: string): bool {
+    var index = 0;
+    loop { if index >= path.len() { break; } if path[index] == key { return true; } index = index + 1; }
+    return false;
+}
+
+func equalityTypePathWith(path: Vec<string>, key: string): Vec<string> {
+    var extended: Vec<string> = [];
+    var index = 0;
+    loop { if index >= path.len() { break; } extended.push(path[index]); index = index + 1; }
+    extended.push(key);
+    return extended;
+}
+
+func equalityNominalLayout(ctx: TypecheckContext, ty: Type): CheckedNominalLayout? {
+    if ty.moduleId == ctx.moduleId {
+        var localIndex = 0;
+        loop {
+            if localIndex >= ctx.nominalLayouts.len() { break; }
+            var localLayout = ctx.nominalLayouts[localIndex];
+            if localLayout.kind == kindEnum && localLayout.name == ty.name && localLayout.moduleId == ty.moduleId { return localLayout; }
+            localIndex = localIndex + 1;
+        }
+        return null;
+    }
+    if !ctx.moduleSummaries.has(ty.moduleId) { return null; }
+    var summary: ModuleSummary = ctx.moduleSummaries.get(ty.moduleId);
+    var index = 0;
+    loop {
+        if index >= summary.nominalLayouts.len() { break; }
+        var layout = summary.nominalLayouts[index];
+        if layout.kind == kindEnum && layout.name == ty.name && layout.moduleId == ty.moduleId { return layout; }
+        index = index + 1;
+    }
+    return null;
+}
+
+func equalityContainsFunction(ctx: TypecheckContext, ty: Type, enumPath: Vec<string>): bool {
+    if ty.kind == kindFunction { return true; }
+    if ty.kind == kindString || ty.kind == kindStruct || ty.kind == kindArray || ty.kind == kindDict { return false; }
+    if ty.kind == kindNullable || ty.kind == kindOption {
+        var maybeInner = ty.inner;
+        if maybeInner != null { return equalityContainsFunction(ctx, maybeInner, enumPath); }
+    }
+    if ty.kind == kindTuple {
+        var index = 0;
+        loop { if index >= ty.params.len() { break; } if equalityContainsFunction(ctx, ty.params[index], enumPath) { return true; } index = index + 1; }
+    }
+    if ty.kind == kindResult {
+        var maybeOk = ty.inner;
+        var maybeErr = ty.key;
+        if maybeOk != null && equalityContainsFunction(ctx, maybeOk, enumPath) { return true; }
+        if maybeErr != null && equalityContainsFunction(ctx, maybeErr, enumPath) { return true; }
+    }
+    if ty.kind == kindEnum {
+        var enumKey = ty.moduleId + ":" + ty.sourcePath + ":" + ty.name;
+        if equalityTypePathContains(enumPath, enumKey) { return false; }
+        var nextPath = equalityTypePathWith(enumPath, enumKey);
+        var maybeLayout = equalityNominalLayout(ctx, ty);
+        if maybeLayout == null { return false; }
+        var layout: CheckedNominalLayout = maybeLayout;
+        var variantIndex = 0;
+        loop {
+            if variantIndex >= layout.variants.len() { break; }
+            var payloadIndex = 0;
+            loop {
+                if payloadIndex >= layout.variants[variantIndex].payloadTypes.len() { break; }
+                if equalityContainsFunction(ctx, layout.variants[variantIndex].payloadTypes[payloadIndex], nextPath) { return true; }
+                payloadIndex = payloadIndex + 1;
+            }
+            variantIndex = variantIndex + 1;
+        }
+    }
+    return false;
 }
 
 func isUnknown(ty: Type): bool {
@@ -3500,7 +3578,7 @@ func inferExprCore(ctx: TypecheckContext, env: TypeEnv, expr: Expr): Type {
                 return makeType(kindBool);
             }
             if binary.op == "==" || binary.op == "!=" {
-                if !isUnknown(left) && !isUnknown(rightType) && (left.kind == kindFunction || rightType.kind == kindFunction) {
+                if !isUnknown(left) && !isUnknown(rightType) && (equalityContainsFunction(ctx, left, []) || equalityContainsFunction(ctx, rightType, [])) {
                     addError(ctx, "function values are not comparable", binary.span.start);
                     return makeType(kindBool);
                 }
@@ -4678,6 +4756,7 @@ func typecheckSingle(unit: SourceUnit, graph: SourceGraph, summaries: HashMap<st
     collectDeclarations(ctx, program);
     validateDeclarations(ctx, program);
     var nominalLayouts = collectNominalLayouts(ctx);
+    ctx.nominalLayouts = nominalLayouts;
     defineGlobalPlaceholders(ctx, program);
     inferGlobalTypes(ctx, program);
     inferFunctionReturns(ctx, program);
