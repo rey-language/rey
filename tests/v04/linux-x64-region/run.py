@@ -22,6 +22,7 @@ EXPECTED_RUNTIME_FILES = (
     "regions/main.rey",
     "managed/main.rey",
     "containers/main.rey",
+    "float/main.rey",
     "task/main.rey",
     "host/main.rey",
 )

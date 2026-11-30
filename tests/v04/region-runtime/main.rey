@@ -57,10 +57,11 @@ func exercise(fixtures: string, sourceDirectory: string, outputDirectory: string
     var regionsPath = sourceDirectory + "/regions/main.rey";
     var managedPath = sourceDirectory + "/managed/main.rey";
     var containersPath = sourceDirectory + "/containers/main.rey";
+    var floatPath = sourceDirectory + "/float/main.rey";
     var hostPath = sourceDirectory + "/host/main.rey";
     writeFile(entryPath, readFile(fixtures + "/" + name + ".rey"));
     require(checkSourceFileGraph(entryPath, "").isErr(), name + ": ordinary source checking must not authorize raw runtime units");
-    var units: Vec<string> = [layoutPath, regionsPath, managedPath, containersPath, hostPath, entryPath];
+    var units: Vec<string> = [layoutPath, regionsPath, managedPath, containersPath, floatPath, hostPath, entryPath];
     if name == "task-lifecycle" { units.push(sourceDirectory + "/task/main.rey"); }
     var checked = checkSourceFileGraphWithRuntime(entryPath, "", units);
     if checked.isErr() { eprintln(name + ": " + checked.unwrapErr()); exit(1); }

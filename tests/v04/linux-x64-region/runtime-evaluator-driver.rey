@@ -24,7 +24,7 @@ func main(): void {
     }
     var entryPath = sourceDirectory + "/main.rey";
     writeFile(entryPath, readFile(sourcePath));
-    var units: Vec<string> = [sourceDirectory + "/layout/main.rey", sourceDirectory + "/regions/main.rey", sourceDirectory + "/managed/main.rey", sourceDirectory + "/containers/main.rey", sourceDirectory + "/host/main.rey", entryPath];
+    var units: Vec<string> = [sourceDirectory + "/layout/main.rey", sourceDirectory + "/regions/main.rey", sourceDirectory + "/managed/main.rey", sourceDirectory + "/containers/main.rey", sourceDirectory + "/float/main.rey", sourceDirectory + "/host/main.rey", entryPath];
     if name == "task-lifecycle" { units.push(sourceDirectory + "/task/main.rey"); }
     var checked = checkSourceFileGraphWithRuntime(entryPath, "", units);
     if checked.isErr() { eprintln(sourcePath + ": " + checked.unwrapErr()); exit(1); }

@@ -36,7 +36,7 @@ func emitImage(program: IRProgram, path: string, label: string): void {
 }
 
 func compileRuntimeProgram(entryPath: string, sourceDirectory: string, task: bool): IRProgram {
-    var units: Vec<string> = [sourceDirectory + "/layout/main.rey", sourceDirectory + "/regions/main.rey", sourceDirectory + "/managed/main.rey", sourceDirectory + "/containers/main.rey", sourceDirectory + "/host/main.rey", entryPath];
+    var units: Vec<string> = [sourceDirectory + "/layout/main.rey", sourceDirectory + "/regions/main.rey", sourceDirectory + "/managed/main.rey", sourceDirectory + "/containers/main.rey", sourceDirectory + "/float/main.rey", sourceDirectory + "/host/main.rey", entryPath];
     if task { units.push(sourceDirectory + "/task/main.rey"); }
     var checked = checkSourceFileGraphWithRuntime(entryPath, "", units);
     if checked.isErr() { eprintln(entryPath + ": " + checked.unwrapErr()); exit(1); }
