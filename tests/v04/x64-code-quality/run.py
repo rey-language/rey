@@ -189,13 +189,17 @@ def summarize_measurement(payloads: dict[str, tuple[dict[str, object], Path]], r
     max_rss = max(summary[name]["compile_peak_rss_kib"]["regression_percent"] for name in summary)
     numeric_win = summary["numeric"]["runtime_seconds"]["improvement_percent"] >= 15.0
     budgets = max_compile <= 5.0 and max_rss <= 5.0
+    eligible = numeric_win and budgets
     summary["decision_inputs"] = {
         "target_workload": "numeric",
         "target_runtime_improvement_at_least_15_percent": numeric_win,
         "all_compile_medians_within_5_percent": max_compile <= 5.0,
         "all_compile_rss_medians_within_5_percent": max_rss <= 5.0,
-        "measured_policy_eligible_before_region_and_abi_gates": numeric_win and budgets,
-        "default_change": "pending full region/ABI gate results",
+        "measured_policy_eligible_before_region_and_abi_gates": eligible,
+        "default_change": (
+            "rejected by measured thresholds; retain old default"
+            if not eligible else "pending full region/ABI gate results"
+        ),
     }
     summary["benchmark_reports"] = report_paths
     return summary
@@ -274,7 +278,11 @@ def main() -> int:
         "measurement": measurement,
         "register_plan_counts": diagnostics,
         "differential": differential,
-        "default_policy": "unchanged pending full R01 region and ABI gates",
+        "default_policy": (
+            "measured policy rejected; retain old default"
+            if not measurement["decision_inputs"]["measured_policy_eligible_before_region_and_abi_gates"]
+            else "unchanged pending full R01 region and ABI gates"
+        ),
     }
     report_path = args.out / "x64-code-quality.json"
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
