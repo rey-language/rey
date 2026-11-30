@@ -9,21 +9,21 @@ enum Severity {
 }
 
 struct Diagnostic {
-    code: String,
-    message: String,
+    code: string,
+    message: string,
 
-    pub func create(c: String, m: String): Diagnostic {
-        return Diagnostic { code: c, message: m };
-    }
-
-    pub func display(): Void {
+    pub func display(): void {
         println(code + ": " + message);
     }
 }
 
-func main(): Void {
+pub func create(c: string, m: string): Diagnostic {
+    return Diagnostic { code: c, message: m };
+}
+
+func main(): void {
     // enum + match
-    var level = High;
+    var level = Severity::High;
     match level {
         Severity::Critical => { println("halt!"); },
         Severity::High => { println("fix soon"); },
