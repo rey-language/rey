@@ -122,15 +122,17 @@ def compile_run_pair(
     return observations
 
 
-def benchmark(args: argparse.Namespace, wrapper: Path, out: Path) -> tuple[dict[str, object], Path]:
-    benchmark_out = out / "benchmark"
+def benchmark(args: argparse.Namespace, wrapper: Path, out: Path, workload: str) -> tuple[dict[str, object], Path]:
+    benchmark_out = out / "benchmark" / workload
     command = [
         sys.executable, "-B", str(args.source / "benchmarks/v04/run.py"),
-        "--languages", "rey", "--workloads", "numeric,churn",
+        "--languages", "rey", "--workloads", workload,
         "--rey", str(wrapper), "--baseline-rey", str(args.base),
         "--warmups", "2", "--repeats", str(args.repeats), "--timeout", "600",
         "--output-dir", str(benchmark_out),
     ]
+    if workload == "numeric":
+        command.extend(["--size", "10000000"])
     result = run_checked(command, 7200, cwd=args.source)
     (out / "benchmark.stdout").write_text(result.stdout)
     (out / "benchmark.stderr").write_text(result.stderr)
@@ -154,12 +156,13 @@ def measure_stats(
     return parse_stats(report)
 
 
-def summarize_measurement(payload: dict[str, object], report_path: Path) -> dict[str, object]:
-    results = payload["results"]
-    require(isinstance(results, list) and len(results) == 2, "benchmark report must contain numeric and churn cells")
+def summarize_measurement(payloads: dict[str, tuple[dict[str, object], Path]], repeats: int) -> dict[str, object]:
     summary: dict[str, object] = {}
-    for record in results:
-        name = str(record["workload"])
+    report_paths = {}
+    for name, (payload, report_path) in payloads.items():
+        results = payload["results"]
+        require(isinstance(results, list) and len(results) == 1, f"{name}: benchmark report must contain one cell")
+        record = results[0]
         require(record["status"] == "complete", f"{name}: benchmark cell is incomplete")
         base = record["baseline"]
         candidate_build = record["build"]["summary"]["median"]
@@ -178,8 +181,10 @@ def summarize_measurement(payload: dict[str, object], report_path: Path) -> dict
                                      "regression_percent": 100.0 * (candidate_rss / base_rss - 1.0)},
             "runtime_seconds": {"base": base_run, "reuse_slots": candidate_run,
                                 "improvement_percent": 100.0 * (1.0 - candidate_run / base_run)},
-            "samples": args.repeats,
+            "samples": repeats,
+            "size": record["size"],
         }
+        report_paths[name] = str(report_path)
     max_compile = max(summary[name]["compile_seconds"]["regression_percent"] for name in summary)
     max_rss = max(summary[name]["compile_peak_rss_kib"]["regression_percent"] for name in summary)
     numeric_win = summary["numeric"]["runtime_seconds"]["improvement_percent"] >= 15.0
@@ -192,7 +197,7 @@ def summarize_measurement(payload: dict[str, object], report_path: Path) -> dict
         "measured_policy_eligible_before_region_and_abi_gates": numeric_win and budgets,
         "default_change": "pending full region/ABI gate results",
     }
-    summary["benchmark_report"] = str(report_path)
+    summary["benchmark_reports"] = report_paths
     return summary
 
 
@@ -212,8 +217,11 @@ def main() -> int:
 
     wrapper = args.out / "rey-reuse-slots"
     make_policy_wrapper(wrapper, args.rey)
-    payload, benchmark_report = benchmark(args, wrapper, args.out)
-    measurement = summarize_measurement(payload, benchmark_report)
+    benchmark_payloads = {
+        workload: benchmark(args, wrapper, args.out, workload)
+        for workload in ("numeric", "churn")
+    }
+    measurement = summarize_measurement(benchmark_payloads, args.repeats)
 
     fixtures = HERE / "fixtures"
     expected = (fixtures / "spills-branches-syscalls.expected").read_bytes()

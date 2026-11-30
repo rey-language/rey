@@ -6,7 +6,7 @@ Run from the source tree with a pinned baseline compiler and a fresh candidate c
 sh tests/v04/x64-code-quality/run.sh "$BASE" "$REY" "$SRC" "$W/codegen" --repeats 9
 ```
 
-The candidate wrapper enables the existing `--reuse-slots` policy while the baseline keeps its prior default. Numeric and churn each use two warmups and nine measured executions, matched source, the independent checksum oracle, nine compilation samples, and GNU time compile/RSS reports. `x64-code-quality.json` preserves the input compiler hashes, benchmark report, per-workload medians, the default-policy threshold inputs, differential results, and the planner counts.
+The candidate wrapper enables the existing `--reuse-slots` policy while the baseline keeps its prior default. Numeric (10,000,000 iterations) and churn (256 rounds) each use two warmups and nine measured executions, matched source, the independent checksum oracle, nine compilation samples, and GNU time compile/RSS reports. `x64-code-quality.json` preserves the input compiler hashes, benchmark reports, per-workload medians, the default-policy threshold inputs, differential results, and the planner counts.
 
 `--register-plan-stats PATH` writes the planner outcome for the just-emitted image after exact readback. It reports planned functions, functions that fell back to the spill-only emitter after the bounded planning attempt failed, and f64 functions that deliberately remain on the spill-only path. The per-function planning work limit remains one million charged operations. This flag does not affect normal builds.
 
