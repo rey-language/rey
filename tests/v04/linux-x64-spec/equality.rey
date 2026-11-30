@@ -1,0 +1,53 @@
+struct Box {
+    pub value: int,
+}
+
+enum List {
+    End,
+    More(value: int, next: List?),
+}
+
+enum RefValue {
+    Empty,
+    Has(box: Box, marker: (int, string)),
+}
+
+func main(): void {
+    var left: List = List::More(1, List::More(2, List::More(3, List::End)));
+    var same: List = List::More(1, List::More(2, List::More(3, List::End)));
+    var changed: List = List::More(1, List::More(2, List::More(4, List::End)));
+    var otherTag: List = List::End;
+    println(otherTag == left);
+    println(left == same);
+    println(left == changed);
+    println(List::More(1, null) == List::More(2, null));
+
+    var shared: Box = Box { value: 7 };
+    var alias: Box = shared;
+    var distinct: Box = Box { value: 7 };
+    var refLeft: RefValue = RefValue::Has(shared, (8, "same"));
+    var refAlias: RefValue = RefValue::Has(alias, (8, "same"));
+    var refDistinct: RefValue = RefValue::Has(distinct, (8, "same"));
+    println(refLeft == refAlias);
+    println(refLeft == refDistinct);
+
+    var nestedLeft: ((int, bool), (string, Box)) = ((4, true), ("nested", shared));
+    var nestedAlias: ((int, bool), (string, Box)) = ((4, true), ("nested", alias));
+    var nestedDistinct: ((int, bool), (string, Box)) = ((4, true), ("nested", distinct));
+    println(nestedLeft == nestedAlias);
+    println(nestedLeft == nestedDistinct);
+
+    var positiveZero: float = 0.0;
+    var negativeZero: float = -0.0;
+    println(positiveZero == negativeZero);
+    println((positiveZero, "zero") == (negativeZero, "zero"));
+
+    var largest: float = "1.7976931348623157e308".toFloat();
+    var infinity: float = largest * 2.0;
+    var notNumber: float = infinity - infinity;
+    println(notNumber == notNumber);
+    println(notNumber != notNumber);
+    println((notNumber, 1) == (notNumber, 1));
+    println((notNumber, 1) != (notNumber, 1));
+    return;
+}

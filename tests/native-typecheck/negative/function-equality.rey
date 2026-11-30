@@ -5,4 +5,7 @@ func id(value: int): int {
 func main(): void {
     var same = id == id;
     println(same);
+    var nested: (int, (int) -> int) = (1, id);
+    var nestedSame = nested == nested;
+    println(nestedSame);
 }

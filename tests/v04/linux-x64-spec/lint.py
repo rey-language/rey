@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint the SPEC manifest or run the focused native examples suite."""
+"""Lint the SPEC manifest or run focused native Linux x64 suites."""
 
 from __future__ import annotations
 
@@ -314,20 +314,110 @@ def run_examples(root: Path, compiler: Path, output_dir: Path, expected: dict[st
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def run_equality(root: Path, compiler: Path, output_dir: Path) -> None:
+    fixture = root / "tests/v04/linux-x64-spec/equality.rey"
+    expected_path = root / "tests/v04/linux-x64-spec/equality.expected"
+    negative = root / "tests/native-typecheck/negative/function-equality.rey"
+    expected_negative = root / "tests/native-typecheck/negative/function-equality.expect_check_fail"
+    if not fixture.is_file() or not expected_path.is_file():
+        raise ManifestError("structural equality fixture or expected stdout is missing")
+    if not negative.is_file() or not expected_negative.is_file():
+        raise ManifestError("function equality rejection fixture or expectation is missing")
+
+    logs_dir = output_dir / "logs"
+    binary_dir = output_dir / "bin"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    binary_dir.mkdir(parents=True, exist_ok=True)
+    binary = binary_dir / "equality"
+    command = [
+        str(compiler),
+        "build",
+        str(fixture),
+        "-o",
+        str(binary),
+        "--target",
+        "linux-x64",
+        "--regions",
+        "--managed",
+    ]
+    build = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    write_process_output(logs_dir / "equality.build.stdout", build.stdout)
+    write_process_output(logs_dir / "equality.build.stderr", build.stderr)
+    if build.returncode != 0:
+        detail = (build.stderr or build.stdout).decode("utf-8", errors="replace")
+        raise ManifestError(f"native structural equality fixture did not build:\n{detail}")
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ManifestError("compiler did not emit an executable structural equality fixture")
+
+    execution = subprocess.run([str(binary)], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    write_process_output(logs_dir / "equality.run.stdout", execution.stdout)
+    write_process_output(logs_dir / "equality.run.stderr", execution.stderr)
+    if execution.returncode != 0:
+        detail = execution.stderr.decode("utf-8", errors="replace")
+        raise ManifestError(f"structural equality fixture exited {execution.returncode}:\n{detail}")
+    expected_stdout = expected_path.read_bytes()
+    if execution.stdout != expected_stdout:
+        raise ManifestError(
+            f"structural equality stdout differs: expected {expected_stdout!r}, got {execution.stdout!r}"
+        )
+
+    check = subprocess.run(
+        [
+            str(compiler),
+            "build",
+            str(negative),
+            "-o",
+            str(binary_dir / "function-equality"),
+            "--target",
+            "linux-x64",
+            "--regions",
+            "--managed",
+        ],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    write_process_output(logs_dir / "function-equality.build.stdout", check.stdout)
+    write_process_output(logs_dir / "function-equality.build.stderr", check.stderr)
+    if check.returncode == 0:
+        raise ManifestError("function equality unexpectedly passed native typechecking")
+    actual_diagnostic = (check.stdout + check.stderr).decode("utf-8", errors="replace")
+    required_diagnostic = expected_negative.read_text(encoding="utf-8").strip()
+    if required_diagnostic not in actual_diagnostic:
+        raise ManifestError(
+            f"function equality rejection diagnostic differs: expected {required_diagnostic!r}, "
+            f"got {actual_diagnostic!r}"
+        )
+
+    report = {
+        "result": "PASS structural equality",
+        "compiler": str(compiler),
+        "compiler_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+        "target": "linux-x64",
+        "positive_stdout_sha256": hashlib.sha256(execution.stdout).hexdigest(),
+        "positive_binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "function_equality_rejected": True,
+        "function_equality_diagnostic": required_diagnostic,
+    }
+    (output_dir / "equality-results.json").write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lint", action="store_true", help="lint manifest and run mutation self-tests")
     parser.add_argument("--compiler", type=Path, help="native Rey compiler for executable suites")
-    parser.add_argument("--suite", choices=("examples",), help="native verification suite to run")
+    parser.add_argument("--suite", choices=("examples", "equality"), help="native verification suite to run")
     parser.add_argument("--source", required=True, type=Path, help="source checkout root")
     parser.add_argument("--out", required=True, type=Path, help="external evidence directory")
     args = parser.parse_args()
     if args.lint and args.suite is not None:
         parser.error("--lint and --suite cannot be used together")
-    if not args.lint and args.suite != "examples":
-        parser.error("select --lint or --suite examples")
-    if args.suite == "examples" and args.compiler is None:
-        parser.error("--suite examples requires --compiler")
+    if not args.lint and args.suite not in ("examples", "equality"):
+        parser.error("select --lint or --suite examples|equality")
+    if args.suite in ("examples", "equality") and args.compiler is None:
+        parser.error(f"--suite {args.suite} requires --compiler")
 
     root = args.source.resolve()
     spec_path = root / "SPEC.md"
@@ -373,16 +463,21 @@ def main() -> int:
             else:
                 report_path.write_bytes(report_bytes)
         else:
-            run_examples(root, args.compiler.resolve(), output_dir, examples)
+            if args.suite == "examples":
+                run_examples(root, args.compiler.resolve(), output_dir, examples)
+            else:
+                run_equality(root, args.compiler.resolve(), output_dir)
     except (ManifestError, OSError, UnicodeError) as exc:
-        label = "SPEC manifest" if args.lint else "native examples"
+        label = "SPEC manifest" if args.lint else "native " + str(args.suite)
         print(f"{label}: {exc}", file=sys.stderr)
         return 1
 
     if args.lint:
         print("PASS SPEC manifest")
-    else:
+    elif args.suite == "examples":
         print(f"examples {len(examples)}/4")
+    else:
+        print("PASS structural equality")
     return 0
 
 
