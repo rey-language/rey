@@ -21,12 +21,22 @@ pub struct X64Code {
     pub bytes: Vec<int>,
     pub entryOffset: int,
     pub functions: Vec<X64FunctionOffset>,
+    pub registerPlanStats: X64RegisterPlanStats,
+}
+
+pub struct X64RegisterPlanStats {
+    pub attempted: bool,
+    pub plannedFunctions: int,
+    pub fallbackFunctions: int,
+    pub skippedF64Functions: int,
+    pub fallbackReason: string,
 }
 
 pub struct PackedX64Code {
     pub bytes: PackedBuffer,
     pub entryOffset: int,
     pub functions: Vec<X64FunctionOffset>,
+    pub registerPlanStats: X64RegisterPlanStats,
 }
 
 pub struct X64FixupStats {
@@ -121,6 +131,7 @@ struct Emitter {
     pub imports: Vec<X64Import>,
     pub frames: Vec<X64Frame>,
     pub maxFrame: int,
+    pub registerPlanStats: X64RegisterPlanStats,
 }
 
 func noteFixupSlots(emitter: Emitter): void {
@@ -1793,14 +1804,31 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
     }
     var planned = ProgramSlots { functions: [] };
     var registerPlan = ProgramRegisterPlan { functions: [] };
+    var registerPlanStats = X64RegisterPlanStats {
+        attempted: false,
+        plannedFunctions: 0,
+        fallbackFunctions: 0,
+        skippedF64Functions: 0,
+        fallbackReason: "",
+    };
     if reuse {
         var result = planSlots(program);
         if result.isErr() { return Result.Err("native x64: " + result.unwrapErr()); }
         planned = result.unwrap();
         if planned.functions.len() != program.functions.len() { return Result.Err("native x64: incomplete storage plan"); }
         if canonical == "linux-x64" && !programHasF64(program) {
+            registerPlanStats.attempted = true;
             var allocated = planRegistersFromSlots(program, planned, true);
-            if allocated.isOk() { registerPlan = allocated.unwrap(); }
+            if allocated.isOk() {
+                registerPlan = allocated.unwrap();
+                registerPlanStats.plannedFunctions = registerPlan.functions.len();
+            } else {
+                registerPlanStats.fallbackFunctions = program.functions.len();
+                registerPlanStats.fallbackReason = allocated.unwrapErr();
+            }
+        } else if canonical == "linux-x64" {
+            registerPlanStats.skippedF64Functions = program.functions.len();
+            registerPlanStats.fallbackReason = "f64 program uses the spill-only x64 path";
         }
     }
     var noneRelocations: Vec<X64Relocation> = Vec.new();
@@ -1820,7 +1848,8 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
         peakLiveFixupSlots: 0, controlPeakFixupSlots: 0, controlResolvedLocalFixups: 0,
         maxLocalFixupsPerFunction: 0, maxRetainedLocalFixupsAtFunctionEnd: 0,
         localFixupsThisFunction: 0, recycleLocalFixups: recycleLocalFixups,
-        error: "", convention: convention, os: os, relocations: noneRelocations, imports: noneImports, frames: noneFrames, maxFrame: 0
+        error: "", convention: convention, os: os, relocations: noneRelocations, imports: noneImports, frames: noneFrames, maxFrame: 0,
+        registerPlanStats: registerPlanStats
     };
     var exitNumber = 60;
     if canonical == "darwin-x64" { exitNumber = 33554433; }
@@ -1909,7 +1938,7 @@ pub func emitProgramFixupControl(program: IRProgram, target: string): Result<X64
     var emitted = emitEmitterInternal(program, target, false, false, false);
     if emitted.isErr() { return Result.Err(emitted.unwrapErr()); }
     var emitter = emitted.unwrap();
-    return Result.Ok(X64Code { bytes: emitter.bytes, entryOffset: 0, functions: emitter.functions });
+    return Result.Ok(X64Code { bytes: emitter.bytes, entryOffset: 0, functions: emitter.functions, registerPlanStats: emitter.registerPlanStats });
 }
 
 func emitImageVerifiedInternal(program: IRProgram, target: string, reuse: bool): Result<X64Image, string> {
@@ -1928,7 +1957,7 @@ func emitImageVerifiedInternal(program: IRProgram, target: string, reuse: bool):
         stackMetadata = "sysv;frame-pointer;red-zone-unused;exit-syscall=33554433;loader=dyld;dylib=libSystem";
     }
     return Result.Ok(X64Image {
-        code: X64Code { bytes: emitter.bytes, entryOffset: 0, functions: emitter.functions },
+        code: X64Code { bytes: emitter.bytes, entryOffset: 0, functions: emitter.functions, registerPlanStats: emitter.registerPlanStats },
         target: canonical,
         convention: convention,
         relocations: emitter.relocations,
@@ -1977,7 +2006,7 @@ func emitProgramPackedInternal(program: IRProgram, target: string, reuse: bool, 
     var packed = emitter.packedBytes;
     if packed != null {
         var bytes: PackedBuffer = packed;
-        return Result.Ok(PackedX64Code { bytes: bytes, entryOffset: 0, functions: emitter.functions });
+        return Result.Ok(PackedX64Code { bytes: bytes, entryOffset: 0, functions: emitter.functions, registerPlanStats: emitter.registerPlanStats });
     }
     return Result.Err("native x64: packed emitter lost its output buffer");
 }

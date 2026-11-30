@@ -9,7 +9,7 @@ import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::arm64::{Arm64Code, emitArm64, emitArm64WithReuse};
 import native::image::{buildMachOArm64, buildElfArm64};
-import native::x64::{X64Code, X64Image, X64FunctionOffset, PackedX64Code, emitProgram, emitProgramWithReuse, emitProgramVerified, emitProgramVerifiedWithReuse, emitProgramPacked, emitProgramPackedWithReuse, emitProgramPackedVerified, emitProgramPackedVerifiedWithReuse, emitImage, emitImageWithReuse};
+import native::x64::{X64Code, X64Image, X64FunctionOffset, PackedX64Code, X64RegisterPlanStats, emitProgram, emitProgramWithReuse, emitProgramVerified, emitProgramVerifiedWithReuse, emitProgramPacked, emitProgramPackedWithReuse, emitProgramPackedVerified, emitProgramPackedVerifiedWithReuse, emitImage, emitImageWithReuse};
 import native::image::x64::{buildElfX64Owned, buildElfX64HeaderForLength, buildMachOX64};
 import native::image::pe::{buildPeX64};
 import native::output::{writeCheckedCompilerOutputBytes, writeVerifiedCompilerOutputBytes, writeVerifiedCompilerOutputPackedSegments, writeVerifiedCompilerOutputs};
@@ -73,17 +73,29 @@ func packedImageBytes(header: Vec<int>, body: PackedBuffer): Vec<int> {
     return result;
 }
 
+func registerPlanStatsText(stats: X64RegisterPlanStats): string {
+    var lines: Vec<string> = [
+        "policy=reuse-slots",
+        "register_plan_attempted=" + stats.attempted.toString(),
+        "register_plan_planned_functions=" + stats.plannedFunctions.toString(),
+        "register_plan_fallback_functions=" + stats.fallbackFunctions.toString(),
+        "register_plan_skipped_f64_functions=" + stats.skippedF64Functions.toString(),
+        "fallback_reason=" + stats.fallbackReason,
+    ];
+    return lines.join("\n") + "\n";
+}
+
 func main(): void {
     var argv = args();
     if argv.len() == 2 && (argv[1] == "--help" || argv[1] == "-h") {
-        println("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--reuse-slots] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
+        println("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
         println("Managed runtime sources are embedded; --runtime-root overrides them.");
         println("--checked-packed-output binds the compiler's private writer to bounded, readback-checked Linux x64 output hooks.");
         println("--packed-x64 stores Linux x64 instruction bytes in packed lanes and verifies the completed image.");
         return;
     }
     if argv.len() < 7 || argv[1] != "build" || argv[3] != "-o" || argv[5] != "--target" {
-        eprintln("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--reuse-slots] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
+        eprintln("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
         exit(2);
         return;
     }
@@ -101,6 +113,8 @@ func main(): void {
     var regionFlag = 0;
     var symbolMapPath = "";
     var hasSymbolMap = false;
+    var registerPlanStatsPath = "";
+    var hasRegisterPlanStats = false;
     var optionIndex = 7;
     while optionIndex < argv.len() {
         if argv[optionIndex] == "--std-root" && !hasStdRoot {
@@ -115,6 +129,13 @@ func main(): void {
         } else if argv[optionIndex] == "--reuse-slots" && !reuse {
             reuse = true;
             optionIndex = optionIndex + 1;
+        } else if argv[optionIndex] == "--register-plan-stats" && !hasRegisterPlanStats {
+            if optionIndex + 1 >= argv.len() || argv[optionIndex + 1] == "" || argv[optionIndex + 1].startsWith("--") {
+                eprintln("expected --register-plan-stats <path>"); exit(2); return;
+            }
+            registerPlanStatsPath = argv[optionIndex + 1];
+            hasRegisterPlanStats = true;
+            optionIndex += 2;
         } else if argv[optionIndex] == "--managed" && !forceManaged {
             forceManaged = true;
             optionIndex += 1;
@@ -157,6 +178,9 @@ func main(): void {
     if packedX64 && target != "linux-x64" {
         eprintln("--packed-x64 requires linux-x64"); exit(2); return;
     }
+    if hasRegisterPlanStats && (!reuse || target != "linux-x64") {
+        eprintln("--register-plan-stats requires --reuse-slots on linux-x64"); exit(2); return;
+    }
     var os = "";
     if target == "darwin-arm64" { os = "darwin"; }
     else if target == "linux-arm64" { os = "linux"; }
@@ -181,6 +205,12 @@ func main(): void {
             eprintln("symbol map must differ from the source and output paths"); exit(2); return;
         }
         if !forceManaged || !checkedOutput { eprintln("symbol map requires managed checked output publication"); exit(2); return; }
+    }
+    if hasRegisterPlanStats {
+        var normalizedStats = canonicalSourcePath(registerPlanStatsPath);
+        if normalizedStats == normalizedPath || normalizedStats == normalizedOutput || (hasSymbolMap && normalizedStats == canonicalSourcePath(symbolMapPath)) {
+            eprintln("register plan stats path must differ from the source, output, and symbol map"); exit(2); return;
+        }
     }
     if !fileExists(path) { eprintln(path + ": error: source file not found"); exit(1); return; }
     var embeddedStd: Vec<EmbeddedSource> = [];
@@ -247,6 +277,16 @@ func main(): void {
         else { image = buildElfArm64(code.unwrap()); }
     }
     if !packedX64 && image.isErr() { eprintln(image.unwrapErr()); exit(1); return; }
+    if hasRegisterPlanStats {
+        var stats = X64RegisterPlanStats { attempted: false, plannedFunctions: 0, fallbackFunctions: 0, skippedF64Functions: 0, fallbackReason: "" };
+        if packedX64 { stats = emittedPackedCode.unwrap().registerPlanStats; }
+        else { stats = emittedX64Code.unwrap().registerPlanStats; }
+        var report = registerPlanStatsText(stats);
+        writeFile(registerPlanStatsPath, report);
+        if !fileExists(registerPlanStatsPath) || readFile(registerPlanStatsPath) != report {
+            eprintln("register plan stats report failed exact readback"); exit(1); return;
+        }
+    }
     var written: Result<bool, string> = Result.Err("output not written");
     if hasSymbolMap {
         var functions: Vec<X64FunctionOffset> = [];
