@@ -248,6 +248,21 @@ def main() -> int:
     assert "SPEC exclusion lacks" in reject_case(readiness, source, compiler, exclusion, revision,
                                                     "unapproved SPEC exclusion")
 
+    false_full_claim = cases / "false-full-spec-claim"
+    approved = [{"section": "SPEC §99", "approved": True, "owner": "language team", "issue": "REY-999"}]
+    write_bundle(source, compiler, false_full_claim, revision, approved)
+    spec_path = false_full_claim / "spec.json"
+    spec = json.loads(spec_path.read_text())
+    spec["full_spec_claim"] = True
+    spec_path.write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n")
+    false_manifest_path = false_full_claim / "manifest.json"
+    false_manifest = json.loads(false_manifest_path.read_text())
+    false_manifest["artifacts"]["spec.json"] = hashlib.sha256(spec_path.read_bytes()).hexdigest()
+    false_manifest_path.write_text(json.dumps(false_manifest, indent=2, sort_keys=True) + "\n")
+    assert "full SPEC claim requires zero" in reject_case(
+        readiness, source, compiler, false_full_claim, revision, "full SPEC claim with exclusions",
+    )
+
     stale_source = cases / "stale-source"
     write_bundle(source, compiler, stale_source, revision,
                  identity_override={"source_sha256": "0" * 64})
