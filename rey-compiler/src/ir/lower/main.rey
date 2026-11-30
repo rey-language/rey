@@ -28,6 +28,7 @@ struct FunctionPlan {
 struct LoweredCore {
     pub program: IRProgram,
     pub plans: Vec<FunctionPlan>,
+    pub equalityTypes: Vec<Type>,
     pub allocateFunctionId: int,
     pub storeReferenceFunctionId: int,
     pub collectFunctionId: int,
@@ -6532,7 +6533,7 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
         functions.push(buildGlobalGet(activeGlobalGetId));
         functions.push(buildGlobalSet(activeGlobalSetId));
     }
-    return Result.Ok(LoweredCore { program: irProgram(entryFunctionId, functions), plans: plans, allocateFunctionId: allocateFunctionId, storeReferenceFunctionId: storeReferenceFunctionId, collectFunctionId: collectFunctionId, variableLayouts: catalog.variableLayouts, hooks: hooks });
+    return Result.Ok(LoweredCore { program: irProgram(entryFunctionId, functions), plans: plans, equalityTypes: equalityTypes, allocateFunctionId: allocateFunctionId, storeReferenceFunctionId: storeReferenceFunctionId, collectFunctionId: collectFunctionId, variableLayouts: catalog.variableLayouts, hooks: hooks });
 }
 
 func managedAllocateStub(functionId: int): IRFunction {
@@ -6691,7 +6692,7 @@ func appendReferenceValue(values: Vec<int>, seen: HashMap<string, bool>, valueId
     }
 }
 
-func managedFunctionMetadata(function: IRFunction, plan: FunctionPlan, constants: HashMap<string, int>): ManagedFunction {
+func managedFunctionMetadataWithLayouts(function: IRFunction, parameterLayouts: Vec<int>, returnLayout: int, constants: HashMap<string, int>): ManagedFunction {
     var references: Vec<int> = [];
     var seen: HashMap<string, bool> = HashMap.new();
     var parameterIndex = 0;
@@ -6717,10 +6718,14 @@ func managedFunctionMetadata(function: IRFunction, plan: FunctionPlan, constants
         }
         blockIndex = blockIndex + 1;
     }
-    return ManagedFunction { functionId: function.id, referenceValues: references, parameterLayouts: plan.parameterLayouts, returnLayout: plan.returnLayout };
+    return ManagedFunction { functionId: function.id, referenceValues: references, parameterLayouts: parameterLayouts, returnLayout: returnLayout };
 }
 
-func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, allocateFunctionId: int): Result<ManagedAnnotations, string> {
+func managedFunctionMetadata(function: IRFunction, plan: FunctionPlan, constants: HashMap<string, int>): ManagedFunction {
+    return managedFunctionMetadataWithLayouts(function, plan.parameterLayouts, plan.returnLayout, constants);
+}
+
+func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, equalityTypes: Vec<Type>, equalityHelperBase: int, catalog: ManagedCatalog, allocateFunctionId: int): Result<ManagedAnnotations, string> {
     var functions: Vec<ManagedFunction> = [];
     var allocations: Vec<ManagedAllocation> = [];
     var derived: Vec<ManagedDerived> = [];
@@ -6764,6 +6769,41 @@ func collectManagedAnnotations(program: IRProgram, plans: Vec<FunctionPlan>, all
         }
         functionIndex = functionIndex + 1;
     }
+    var equalityIndex = 0;
+    loop {
+        if equalityIndex >= equalityTypes.len() { break; }
+        var helperId = equalityHelperBase + equalityIndex;
+        var helperKey = helperId.toString();
+        if !functionIndices.has(helperKey) { return Result.Err("managed lowering lost a recursive equality helper while collecting metadata"); }
+        var helperFunction = program.functions[functionIndices.get(helperKey)];
+        var helperLayout = managedLayoutId(catalog, equalityTypes[equalityIndex]);
+        if helperLayout <= 0 { return Result.Err("managed equality helper parameter has no nominal layout"); }
+        var parameterLayouts: Vec<int> = [helperLayout, helperLayout];
+        var helperConstants: HashMap<string, int> = HashMap.new();
+        functions.push(managedFunctionMetadataWithLayouts(helperFunction, parameterLayouts, 0, helperConstants));
+        var helperBlockIndex = 0;
+        loop {
+            if helperBlockIndex >= helperFunction.blocks.len() { break; }
+            var helperBlock = helperFunction.blocks[helperBlockIndex];
+            var helperInstructionIndex = 0;
+            loop {
+                if helperInstructionIndex >= helperBlock.instructions.len() { break; }
+                var helperInstruction = helperBlock.instructions[helperInstructionIndex];
+                if helperInstruction.kind == InstructionKind::RawOffset && helperInstruction.resultId >= 0 && helperInstruction.operands.len() == 2 {
+                    derived.push(ManagedDerived { functionId: helperFunction.id, valueId: helperInstruction.resultId, ownerId: helperInstruction.operands[0] });
+                } else if helperInstruction.kind == InstructionKind::Call && helperInstruction.functionId == allocateFunctionId && helperInstruction.resultId >= 0 && helperInstruction.operands.len() == 1 {
+                    var helperConstantKey = helperInstruction.operands[0].toString();
+                    var helperAllocationLayout = -1;
+                    if helperConstants.has(helperConstantKey) { helperAllocationLayout = helperConstants.get(helperConstantKey); }
+                    if helperAllocationLayout <= 0 { return Result.Err("managed equality helper allocation has no constant positive layout ID"); }
+                    allocations.push(ManagedAllocation { functionId: helperFunction.id, blockId: helperBlock.id, resultId: helperInstruction.resultId, layoutId: helperAllocationLayout });
+                }
+                helperInstructionIndex = helperInstructionIndex + 1;
+            }
+            helperBlockIndex = helperBlockIndex + 1;
+        }
+        equalityIndex = equalityIndex + 1;
+    }
     return Result.Ok(ManagedAnnotations { functions: functions, allocations: allocations, derived: derived });
 }
 
@@ -6781,7 +6821,8 @@ pub func lowerManagedProgram(checked: CheckedProgram): Result<ManagedProgram, st
     var coreResult = lowerProgramCore(checked, true, catalog);
     if coreResult.isErr() { return Result.Err(coreResult.unwrapErr()); }
     var core = coreResult.unwrap();
-    var annotationResult = collectManagedAnnotations(core.program, core.plans, core.allocateFunctionId);
+    var equalityHelperBase = core.plans.len() + 3 + core.hooks.len();
+    var annotationResult = collectManagedAnnotations(core.program, core.plans, core.equalityTypes, equalityHelperBase, catalog, core.allocateFunctionId);
     if annotationResult.isErr() { return Result.Err(annotationResult.unwrapErr()); }
     var annotations = annotationResult.unwrap();
     return Result.Ok(ManagedProgram {
