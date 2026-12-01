@@ -1,10 +1,8 @@
 # Rey v0.4.0 — Linux x86-64
 
-This package contains the standalone Linux x86-64 compiler binary, its license,
-and `SHA256SUMS`. The compiler is a statically linked ELF executable. It does
-not need clang or LLVM to compile Rey programs.
+This archive contains the existing Wave 14 S2 compiler image, its license, and `SHA256SUMS`. The compiler is a statically linked ELF executable. It emits native Linux x86-64 programs without LLVM, Clang, or an external linker.
 
-## Install
+## Verify and install
 
 ```sh
 sha256sum -c rey-v0.4.0-linux-x64.tar.gz.sha256
@@ -15,18 +13,13 @@ mkdir -p "$HOME/.local/bin"
 install -m 0755 rey "$HOME/.local/bin/rey"
 ```
 
-Build and run a program:
+Add `$HOME/.local/bin` to `PATH` if needed.
+
+## Build and run
 
 ```sh
-rey build hello.rey -o hello
+rey build hello.rey -o hello --target linux-x64 --regions --managed
 ./hello
 ```
 
-The packaged compiler's embedded `--version` label still says `rey 0.3.1`;
-the v0.4.0 identity and provenance are bound by the package checksums and the
-bootstrap records in `RELEASE-NOTES-v0.4.0.md`. The section 7 peak-memory gate
-did not pass.
-
-The release directory's `rey-v0.4.0-linux-x64.tar.gz.sha256` sidecar contains
-the archive checksum. This is a Linux x86-64 package; v0.4.0 has no macOS or
-Windows executable.
+The compiler requires a source path, `-o OUTPUT`, and `--target`. This v0.4.0 package targets Linux x86-64. Its compiler image is the existing Wave 14 S2 build; only packaging and documentation changed for this release.

@@ -1,5 +1,7 @@
 # Performance / self-compile fix — 2026-11-03
 
+> Historical implementation note from before the v0.4.0 release. Its proposed measurements and follow-up tasks are not the current release status; see [`releases/v0.4.0.md`](../releases/v0.4.0.md) and [`benchmarks/results/v0.4.0/`](../benchmarks/results/v0.4.0/).
+
 ## One thing breaking
 The optimizer passes (fold, propagate, copy, dead, range, inline, bounds, loops, loads, zero, fuse) exist in `rey-compiler/src/ir/optimize/` but the production `native-main.rey` / `ir-main.rey` drivers only call `foldConstants`. Region/lifetime metadata is not updated by passes, so they are excluded from the region runtime path entirely. The self-hosted x64 emitter (S1→S2→S3) therefore emits un-optimized code, producing ~21 ms numeric / ~23 ms churn vs v3 LLVM's ~6 ms / ~2.5 ms, and the full bootstrap teardown is unverified because fast-exit skips integrity checks. Binary writer also omits `chmod +x`.
 

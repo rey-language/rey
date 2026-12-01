@@ -59,4 +59,4 @@ sh tests/v04/linux-x64-spec/run.sh --lint --source . --out /tmp/rey-spec-lint
 sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
 ```
 
-Passing the examples suite is focused evidence for those four programs. It is not a complete SPEC, multi-target, bootstrap, package, or release qualification.
+Passing the examples suite is focused evidence for those four programs. It is not a complete SPEC, multi-target, bootstrap, or package qualification. The current release target, package, and known limits are recorded in [`docs/V0.4-RELEASE-READINESS.md`](docs/V0.4-RELEASE-READINESS.md).

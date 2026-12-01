@@ -1,47 +1,23 @@
-# Functions — Rey v0
+# Functions — Rey v0.4.0
 
-## Function Declaration
-
-Functions are declared using the `func` keyword.
-
-Syntax:
-```rey
-func name(parameters) : returnType {
-    body
-}
-func greet(name: string) : string {
-    return name;
-}
-```
-## Parameters
-
-Parameters MAY be annotated with types.
-
-Untyped parameters are dynamically typed.
-
-Typed parameters MUST receive type-compatible arguments.
+A function uses `func`, optional parameter types, an optional return type, and a block body.
 
 ```rey
-
-func echo(x) {
-    return x;
+pub func greet(name: string, punctuation: string = "!"): string {
+    return "Hello, {name}{punctuation}";
 }
 
-func add(a: int, b: int) : int {
-    return a + b;
+func sum(first: int, rest: ...int): int {
+    var total = first;
+    for value in rest { total += value; }
+    return total;
 }
 ```
 
-## Return Types
-
-A function MAY declare a return type.
-
-If declared, all return paths MUST produce a compatible value.
-
-Violations MUST result in a compile-time error.
+Default parameters must be trailing. A variadic parameter is last and has a vector type in the function body. Lambdas have expression bodies and explicit parameter types:
 
 ```rey
-func bad() : int {
-    return "hello";   // compile-time error
-}
+const double = (value: int) => value * 2;
 ```
+
+Immutable `const` captures are supported by the managed path; mutable `var` captures are rejected. See [`syntax.md`](../syntax.md#functions-parameters-and-lambdas) for the complete rules.

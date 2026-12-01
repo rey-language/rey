@@ -1,5 +1,7 @@
 # Runtime string value ABI handoff
 
+> Historical v0.3 runtime ABI note. The v0.4.0 compiler uses the direct native backend and embedded Rey runtime; see the [release notes](../releases/v0.4.0.md).
+
 ## Legacy compatibility bridge
 
 The public ABI in `rey-compiler/runtime/rey_rt.h` still declares

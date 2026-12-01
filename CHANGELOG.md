@@ -1,6 +1,18 @@
 # Changelog
 
-## [unreleased] — performance work in progress
+## [0.4.0] — 2026-12-01
+
+Rey v0.4.0 is released for Linux x86-64. It ships the existing Wave 14 S2 self-hosted compiler and region-managed runtime, and emits ELF executables directly without LLVM, Clang, or an external linker.
+
+- Documented the current language contract and syntax/API reference, with examples for declarations, types, control flow, patterns, modules, built-ins, and the standard library.
+- Added inferred program, invocation, and iteration regions with escape promotion for managed allocations. Region end reclaims storage that remains owned by that region.
+- Published the Linux x86-64 compiler package and SHA-256 checksums. The release reused the existing compiler image; it was not rebuilt.
+- Published single-core, checksum-verified results for 14 classic benchmarks. Rey uses less peak RAM than both C and Go in 9 of 14 workloads; the runtime geomeans are about 43x Go and 68x C, and compile time is about 60 seconds per program. Allocation-heavy cases have substantial memory growth.
+- Release notes and benchmark data: [`releases/v0.4.0.md`](releases/v0.4.0.md) and [`benchmarks/results/v0.4.0/`](benchmarks/results/v0.4.0/).
+
+The following sections are pre-release development logs. Their measurements and status statements describe historical checkpoints, not the v0.4.0 release state.
+
+### Historical pre-release snapshot — performance work in progress
 - Updated direct region fixtures to assert registry-wide program and child serials, and authorized the `float` runtime unit in direct-region drivers that compile container fixtures.
 - Region handles now combine the owning registry's live mapping identity with a registry-wide serial, including a unique serial for each program region. This prevents stale handles from resolving after context destruction, context address reuse, or across distinct live registries while the registry remains live. Added native Linux x64 regressions for region and program handles. Handles are scoped to the registry lifetime.
 - Changed region slab free lists to retain released blocks beyond the old 128-block cap, added slab/cache byte counters, and reduced promotion scratch arrays. Added bounded local lifetime proofs for some large-program allocations, managed call-graph pruning, indexed function lookups, an x64 adjacent-result reload optimization, and a trusted output path without image readback. See `docs/V0.4-PERFORMANCE-WORK.md` for focused verification and remaining work.
@@ -22,7 +34,7 @@
 - IR codec prototype checksum controls used the same isolated candidate H executable and snapshot (859,717 bytes, 301 functions) in sequential runs while S3 ran concurrently. Load-plus-verify took 33.54 s / 683,720 KiB, checksum/read/conversion alone took 25.26 s / 26,056 KiB, and decode-plus-verify took 35.44 s / 156,360 KiB; all exited 0. The 1.90 s difference between load-plus-verify and decode-plus-verify is approximate arithmetic, and contention affected the measurements. The codec remains a prototype, not production; these results support no performance attribution. Artifacts: `/tmp/rey-ir-codec-proto.2xX56W`.
 - On the corrected RawOffset source, H-to-S1 exited 0 in 1:32.58 / 9,175,972 KiB with SHA-256 `54db04707ed0366bef2d07930d290b899dc70e8150c4fa1b6ebbbbb5fb0c486c`. S1-to-S2 using trusted fast exit exited 0 in 31:34.02 / 9,299,496 KiB; S2 hash `42768dfa4869997127f3a54fad95916d64de3b9325771f73ce8bfede36ec6733` differs from S1. S2 `--help` and scalar smoke pass; other experiments were concurrent, and fast exit bypasses normal teardown and its integrity checks. The later S2-to-S3 attempt was stopped at 11:48 before output as source improved, so no fixed point is established. Full normal teardown remains unverified. Artifacts: `/tmp/rey-v04-rawoffset-integration.rSOrPT`.
 
-## [unreleased] — v0.4 implementation
+### Historical pre-release snapshot — v0.4 implementation
 - Ran the matched baseline suite against six languages and three Rey compilers (v0.3 seed, v0.4 H3, v0.4 S1) on Linux x64, five measured runs and two warmups per case with independent checksum verification. Numeric medians: C 5.46 ms, Rust 5.32, Zig 5.32, seed 5.87, C++ 6.00, Go 6.51, H3 21.50, S1 21.50, Python 150.08; churn: C 1.75, seed 1.99, Rust 2.00, C++ 2.28, Go 2.93, Zig 3.72, S1 22.77, H3 23.03, Python 18.2. Build medians: C 75 ms, Go 124, Rust 136, seed 172, C++ 400, H3 2.648 s, Zig 13.9 s, S1 76.565 s. H3 and S1 emit the same program images (`b1935e44…`), so the gap against C is backend/runtime cost, not compiler identity. Reports: `build/v04/benchmarks/20261116-all/`; details: `docs/V0.4-PERFORMANCE-WORK.md`. Two synthetic workloads, warm caches, one host; not a language ranking.
 - Replaced the production managed path with compiler-inferred invocation/program regions and address-preserving allocation-group promotion. The region runtime has no tracing collector, GC roots/safepoints, reference counting, or public heap allocation; unknown persistent escapes reach the program region, ending a region releases its remaining groups, and the compiler verifies placement, stores, region-end dominance and cycles before lowering. Added return promotion before region end (including nullable returns and a null no-op), container current-region allocation, a fail-closed legacy region builder, and a region-only source harness. Final region matrix passes 967 checks with 124 Darwin and 124 Linux ARM64 images; direct runtime 17/17; compiler static 21; frontend candidate 70/70; scalar/native 240; raw 444; optimization/reuse 396; historical fixed heap/GC 402; x64 structural 8; seed conformance 154/154, E2E 11/11 and probes 2/2. Container methods and unknown callees remain conservative program-region escapes, so caller-region retention and RSS/timing are not claimed. Retired managed-runtime/managed-containers suites require explicit `--historical-managed`; the default memory harness is fixed heap/GC only. See [region validation](docs/V0.4-REGION-VALIDATION.md).
 - Historical managed-root batch (superseded by region-only correction): added compiler-generated precise roots, exact tracing layouts for structs/tuples/tagged values/strings/vectors/maps, managed collection safepoints, inferred fixed-layout regions and construction in caller destinations. Main source integration passes 1,429 checks with 370 native images, supplemental generics 534 with 160 images, and managed runtime 191 per slot mode, including actual Darwin/Linux ARM64 execution and native teardown assertions. Added bounded root-cell sharing, per-function liveness/storage budgets, sixteen-machine-argument support and malformed reference-tail rejection. Recursive immutable equality fails explicitly; uncertain lifetimes use the tracing heap. Full v0.4 release, self-hosting and performance validation remain ahead.
@@ -37,7 +49,7 @@
 - Added a direct scalar ARM64 emitter and pure Rey Mach-O/ELF image writer, including embedded Mach-O signing and OS loader metadata. The first native gate passes 114 checks and 24 real macOS arm64 executions, including source builds with compiler tools absent from PATH. ELF AArch64 is structurally checked only. Full language/native runtime support, self-hosting, collector, regions, tasks and release ports remain pending.
 - The pinned seed passes 154 conformance and 11 native E2E cases. The focused frontend baseline retains six failures; details and artifact paths are recorded in `docs/V0.4-PARALLEL-PHASES.md`.
 
-## [unreleased] — v0.4 execution plan
+### Historical pre-release snapshot — v0.4 execution plan
 - Added `docs/V0.4-EXECUTION-PLAN.md` for a pure Rey compiler/backend/runtime, explicit seed-to-native bootstrap, correct reclamation, inferred regions and promotion, incremental Capy builds, and all five platform gates.
 - Marked the earlier LLVM/C-based v0.4 proposal historical and updated contributor handoff/context links. This is documentation only; performance targets and milestones are not implementation results.
 
@@ -47,7 +59,7 @@
 - The five-target release workflow rebuilds the tracked Rust source bootstrap, builds stage 1, and uses stage 1 to rebuild the packaged native compiler. Every target rebuilds the runtime from tracked sources; Windows uses Win32-native file and process I/O with matching MSYS2 LLVM tools. The compiler requires `rey 0.3.1` and emits the host triple. Manual dispatch builds packages without publishing; tag publication requires all five builds.
 - All five hosted package-build preflight targets pass: macOS arm64/x86-64, Linux x86-64/AArch64, and Windows x86-64. The tag-triggered publication workflow repeats the builds and requires all five assets. No conformance test suites were run for this patch.
 
-## [unreleased] — performance
+### Historical development note — performance
 - Capy skips the per-command `rey --version` subprocess during normal toolchain resolution; `capy doctor` still checks the actual compiler version.
 
 ## [release] v0.3.0 — 2026-10-20

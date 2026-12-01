@@ -1,5 +1,7 @@
 # Build environment
 
+> Historical v0.3-era environment handoff. Follow the v0.4.0 [installation instructions](../releases/v0.4.0.md) for the released native compiler.
+
 This checkout is on the mounted SSD at `$REPO_ROOT` (macOS arm64). Use this path as the source of truth. The sibling standard library is available at `$STD_ROOT`; the repo's compiler and runtime work must not modify that out-of-scope checkout.
 
 There are stale references to the former home-directory checkout under `$HOME/Developer/rey-language/`. In particular, `git rev-parse --show-toplevel` can resolve this SSD checkout while `git status` fails because linked-worktree metadata still names `$HOME/Developer/rey-language/rey-lang/.git/worktrees/...`. Treat the mounted SSD path as current; do not try to repair Git metadata manually while the designated recovery work is in progress. `scripts/doctor.sh` reports the live result on each run.

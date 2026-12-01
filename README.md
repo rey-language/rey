@@ -1,183 +1,104 @@
-<p align="center">
-  <img src="assets/logo.png" width="128" height="128" alt="Rey Programming Language Logo" />
-</p>
+# Rey v0.4.0
 
-# Rey Programming Language
+<picture>
+  <source srcset="assets/rey-logo.svg" type="image/svg+xml">
+  <img src="assets/rey-logo.png" alt="Rey logo" width="128">
+</picture>
 
-Rey is a statically typed compiled language. The v0.4 native compiler and runtime are written in Rey; the native CLI emits Linux x64 executables directly. The language and platform coverage are still being qualified. See the [Linux x64 native surface](docs/V0.4-LINUX-X64-SURFACE.md) for current coverage and named gaps.
+PNG fallback: [assets/rey-logo.png](assets/rey-logo.png).
 
-## Status
+Rey is a statically typed compiled language. Version 0.4.0 ships a self-hosted compiler for Linux x86-64. The compiler is written in Rey and emits native ELF executables directly; building a Rey program does not require LLVM, Clang, or a system linker.
 
-| Component | Current state |
-|-----------|---------------|
-| Native CLI | `rey build SOURCE -o OUTPUT --target linux-x64 --regions --managed` emits a Linux x64 executable. |
-| Type checking | Checked source and native lowering are active; coverage is tracked in the native surface ledger. |
-| Runtime | Managed values use the Rey runtime; runtime sources are embedded in the native compiler. |
-| Other targets | The CLI recognizes Linux ARM64, macOS ARM64/x64, and Windows x64 targets; this guide's execution checks cover Linux x64. |
-| Release | v0.4 is development work; a distributable release has not been qualified. |
+The release includes one qualified platform package: Linux x86-64. Other target names and implementation work in the repository do not imply downloadable or fully qualified packages for those platforms.
 
-## Quick Start: Linux x64 Native CLI
+## Install
 
-Use a ready-to-run Linux x64 `rey` compiler binary. Build a source file, then run the emitted executable directly:
+Download the archive and its checksum from the [v0.4.0 GitHub release](https://github.com/rey-language/rey/releases/tag/v0.4.0):
 
 ```sh
-./rey build examples/basic/hello.rey -o /tmp/hello --target linux-x64 --regions --managed
-/tmp/hello
+curl -LO https://github.com/rey-language/rey/releases/download/v0.4.0/rey-v0.4.0-linux-x64.tar.gz
+curl -LO https://github.com/rey-language/rey/releases/download/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256
+sha256sum -c rey-v0.4.0-linux-x64.tar.gz.sha256
+tar -xzf rey-v0.4.0-linux-x64.tar.gz
+cd rey-v0.4.0-linux-x64
+sha256sum -c SHA256SUMS
+mkdir -p "$HOME/.local/bin"
+install -m 0755 rey "$HOME/.local/bin/rey"
 ```
 
-The output is a native executable. The CLI has a `build` command; it does not interpret the source with a `run` subcommand.
+Add `$HOME/.local/bin` to `PATH` if it is not already there.
 
-The same build form applies to the tracked examples:
-
-| Source | Behavior |
-|--------|----------|
-| `examples/basic/hello.rey` | Prints `hello, rey!`. |
-| `examples/basic/variables.rey` | Prints typed values, integer division, and a formatted float. |
-| `examples/basic/functions.rey` | Exercises default arguments, variadic arguments, and a capture-free lambda. |
-| `examples/advanced/self_cure_stub.rey` | Exercises an enum match, a struct constructor and method, and iteration over struct values. |
-
-To build and directly execute all four with exact stdout checks, use a fresh output directory:
+## Build and run
 
 ```sh
-sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
+cat > hello.rey <<'EOF_REY'
+func main(): void {
+    println("hello, rey!");
+}
+EOF_REY
+
+rey build hello.rey -o hello --target linux-x64 --regions --managed
+./hello
 ```
 
-The build command requires `SOURCE`, `-o OUTPUT`, and `--target`. For managed Linux x64 programs, pass both `--regions` and `--managed` as above. `--help` lists the other development options.
+The compiler writes an executable image. Run that file directly; the CLI does not provide a source interpreter `run` command. `--regions` and `--managed` enable the managed Linux x86-64 path used by this release.
 
----
+## Language
 
-## Language Features
-
-### Variables and constants
+Rey includes typed variables and constants, functions and lambdas, structs and methods, enums, pattern matching, vectors, string-keyed maps, tuples, `Option` and `Result`, modules and imports, interpolation, and structured control flow.
 
 ```rey
-var x = 42;
-var name: string = "Rey";
-const PI: float = 3.14159;
-```
+const greeting = "Hello";
 
-### Functions and lambdas
-
-```rey
-func add(a: int, b: int): int {
-    return a + b;
+func twice(value: int): int {
+    return value * 2;
 }
 
-var double = (x: int) => x * 2;
-```
-
-### Control flow
-
-```rey
-if x > 0 { println("positive"); } else { println("non-positive"); }
-
-while i < 10 { i = i + 1; }
-
-loop { if done { break; } }
-
-for item in [1, 2, 3] { println(item.toString()); }
-```
-
-### Structs
-
-```rey
 struct Point {
     pub x: int,
     pub y: int,
 }
 
-var p = Point { x: 3, y: 4 };
-```
+enum Reply { Empty, Text(string) }
 
-### Enums and match
-
-```rey
-enum Color { Red, Green, Blue }
-
-match color {
-    Color::Red   => println("red"),
-    Color::Green => println("green"),
-    _           => println("other"),
+var point = Point { x: twice(2), y: 3 };
+match Reply::Text("ready") {
+    Reply::Text(message) => println("{greeting}, {message}: {point.x}"),
+    _ => println("empty"),
 }
 ```
 
-### Collections
+See the [language specification](SPEC.md) and the [syntax and API reference](syntax.md) for lexical rules, types, declarations, statements, expressions, operators, patterns, imports, built-ins, and standard library exports.
 
-```rey
-var v = Vec.new();
-v.push("a");
-v.push("b");
-println(v.join(", "));   // a, b
+## Runtime memory
 
-var m = HashMap.new();
-m.set("count", 42);
-println(m.get("count").toString());
-```
+Managed allocations use compiler-inferred regions. The compiler places values according to their lifetimes and promotes references that must outlive a shorter region. Ending a region releases storage it still owns. Rey v0.4.0 does not use tracing garbage collection or reference counting on this path, and it does not expose manual pointer or region controls in ordinary source code.
 
-### Result and Option
+## Benchmarks
 
-```rey
-var r = readFile("data.txt");
-if r.isOk() {
-    println(r.unwrap());
-} else {
-    println("error: " + r.unwrapOr("unknown"));
-}
-```
+The single-core Wave 14 report covers 14 classic workloads and includes raw samples and checksum records. Rey is slower overall in this comparison: its runtime geometric mean is 43.27x Go and 67.70x the C baseline. It uses less peak RAM than both Go and C in 9 of 14 workloads, while allocation-heavy cases remain a significant limitation. See the [benchmark method and summary](benchmarks/results/v0.4.0/README.md) and [full tables](benchmarks/results/v0.4.0/FINAL-TABLES.md).
 
-### Imports
+## Repository and docs
 
-```rey
-import lexer;
-import parser;
+- [`syntax.md`](syntax.md) — complete syntax and API reference.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — native compiler pipeline and runtime.
+- [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md) — release target coverage and named gaps.
+- [`docs/V0.4-RELEASE-READINESS.md`](docs/V0.4-RELEASE-READINESS.md) — current package and platform status.
+- [`releases/v0.4.0.md`](releases/v0.4.0.md) — release notes, benchmark results, checksums, limitations, and v0.4.1 work.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — source layout and contribution workflow.
 
-var tokens = lexer.tokenize(source, "file.rey");
-var ast    = parser.parse(tokens, "file.rey");
-```
+Historical v0.3 documents remain in `docs/` for provenance. They describe older compiler and runtime paths and are not the current v0.4 backend specification.
 
----
+## Focused native example check
 
-## Repository Layout
-
-```text
-rey/
-├── rey-compiler/native-main.rey  # Native CLI entry point
-├── rey-compiler/src/             # Frontend, checked IR, managed lowering, native backends
-├── runtime-rey/                  # Rey managed runtime and embedded source modules
-├── examples/                     # Tracked language examples
-├── tests/v04/linux-x64-spec/     # Native SPEC manifest and example runner
-├── docs/                         # Native contracts and coverage records
-└── SPEC.md                       # Normative language behavior
-```
-
----
-
-## Testing
-
-Lint the Linux x64 coverage ledger and its mutation checks:
-
-```sh
-sh tests/v04/linux-x64-spec/run.sh --lint --source . --out /tmp/rey-spec-lint
-```
-
-Compile and directly execute the four tracked examples with a native compiler:
+With a Linux x86-64 compiler available as `./rey`, compile and run the tracked examples with exact output checks:
 
 ```sh
 sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
 ```
 
----
-
-## Docs
-
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — native compiler pipeline and runtime
-- [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md) — native coverage and exact example outputs
-- [`docs/V0.4-NATIVE-CONTRACT.md`](docs/V0.4-NATIVE-CONTRACT.md) — native target and executable contract
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — style guide and how to extend the language
-- [`ROADMAP.md`](ROADMAP.md) — current v0.4 development slices and known limits
-
----
+See the [release status](docs/V0.4-RELEASE-READINESS.md) for current validation scope.
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).

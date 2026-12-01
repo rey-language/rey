@@ -1,14 +1,8 @@
-# Rey language syntax and API reference
+# Rey v0.4.0 language syntax and API reference
 
-> **Repository snapshot:** 2026-10-22; current **rey-compiler** frontend and **std/src** in this checkout.
-> This page describes what the checked-in compiler parses and typechecks, and separately inventories
-> the checked-in standard-library exports. It does not imply that every checked declaration works in
-> every code-generation backend.
+> This reference describes the current Rey lexer, parser, typechecker, built-ins, and standard-library exports. The released compiler target is Linux x86-64; the exact native coverage and named gaps are tracked in [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md).
 >
-> The older [SPEC.md](SPEC.md) is the v0.3.0 language contract and explicitly records that implementation may
-> differ. The compiler behavior below was checked against the [lexer](rey-compiler/src/lexer/main.rey),
-> [parser](rey-compiler/src/parser/main.rey), and [typechecker](rey-compiler/src/typecheck/main.rey). The v0.4 managed-IR pipeline is experimental and narrower than the established
-> frontend/backend path.
+> [`SPEC.md`](SPEC.md) is the v0.4.0 language contract. This page supplies the detailed syntax, examples, APIs, and compact grammar. A source form appearing here does not imply that every target or every standard-library export is covered by the released native compiler.
 
 ## Contents
 
@@ -379,7 +373,7 @@ source. They are not imported from **std**.
 | **mkdir(path: string): void** | Creates a directory. |
 | **listDir(path: string): Vec<string>** | Lists names; backend behavior differs on errors. |
 | **getEnv(name: string): Option<string>** | Environment lookup; backend support is incomplete. |
-| **exec(command: string): Result<string, string>** | Runs a shell command in the LLVM backend. |
+| **exec(command: string): Result<string, string>** | Host process execution; behavior depends on the selected native runtime. |
 | **args(): Vec<string>** | Returns process arguments. |
 | **exit(code: int): void** | Terminates the process. |
 | **int(value: any): int** | Checker permits the integer/char/any family; backend conversions differ. |
@@ -394,13 +388,13 @@ source. They are not imported from **std**.
 | **floor(value: number): int** | Numeric conversion. |
 | **ceil(value: number): int** | Numeric conversion. |
 | **round(value: number): int** | Numeric conversion. |
-| **sqrt(value: number): float** | LLVM backend includes domain checks. |
+| **sqrt(value: number): float** | Numeric function; target support is tracked in the native surface ledger. |
 | **pow(base: number, exponent: number): float** | Returns a float. |
-| **log(value: number): float** | LLVM backend includes domain checks. |
+| **log(value: number): float** | Numeric function; target support is tracked in the native surface ledger. |
 | **sin(value: number): float** | Numeric function. |
 | **cos(value: number): float** | Numeric function. |
 | **tan(value: number): float** | Numeric function. |
-| **random(): float** | Registered by the checker; LLVM emission is incomplete. |
+| **random(): float** | Registered by the checker; the v0.4.0 native coverage ledger does not claim it for every target. |
 
 **number** above is documentation shorthand for **int | float**, not a declared Rey type. The
 typechecker initially registers permissive **any** signatures for several conversion/math built-ins and
@@ -1240,61 +1234,19 @@ pub func stringify(table: HashMap<string, any>): string
 
 ## Compiler-only names and implementation gaps
 
-The checked-in source has two distinct compilation paths:
+The v0.4.0 release command is `rey build SOURCE -o OUTPUT --target linux-x64 --regions --managed`. It emits a native Linux x86-64 ELF executable directly. This path uses the self-hosted native backend and does not invoke LLVM, Clang, a C compiler, or an external linker.
 
-- The established **rey-compiler/main.rey** path typechecks source and emits LLVM/C-runtime output.
-- **rey-compiler/ir/lower/main.rey** lowers a narrower experimental managed-IR subset.
+The frontend and standard-library source catalog are broader than the release-tested native surface. Built-ins and exported library functions may have target or backend limitations; consult [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md) for the current Linux x86-64 anchors and named gaps. The catalog below records declarations and source signatures, not a guarantee that every declaration compiles in every context.
 
-A typechecker accepting a call does not mean both paths can emit it. Important current gaps include:
+The following names are not registered as ordinary global built-ins: **typeof**, **exp**, **wrapAdd**, **wrapSub**, **wrapMul**, **bitAnd**, **bitOr**, **bitXor**, **bitNot**, **bitShl**, **bitShr**, **copyFile**, **moveFile**, **isFile**, **isDir**, **mkdirAll**, **removeDir**, **removeDirAll**, **listDirPaths**, **pathJoin**, **basename**, **dirname**, **extname**, **setEnv**, **unsetEnv**, **envAll**, **cwd**, **chdir**, **tempDir**, **execDetailed**, **which**, and **sleepMs**. Some are public functions under **std::fs**, **std::process**, **std::env**, **std::os**, or **std::time**; see the standard-library catalog for their module path. They are not globals.
 
-- **input**, **range**, and **random** are registered by the checker but have no LLVM call emission.
-  **getEnv** is typed as **Option<string>** but has no LLVM call emission; the existing C helper returns
-  a string, not an Option.
-- The managed-IR path does not lower many global I/O, process, and numeric built-ins that the frontend
-  recognizes.
-- Output built-ins differ between backends in accepted renderable values and separators; the checker
-  does not treat every possible **any** value as printable.
-- Conversion support differs: LLVM and managed lowering do not accept the same values for **int**,
-  **float**, **string**, or **char**. LLVM represents **char** as a one-byte string at the runtime
-  boundary, while managed lowering uses an integer representation. String indexing is typed as **char**,
-  but backend representations and out-of-range behavior differ.
-- **HashMap.entries()** has a checker/runtime shape mismatch. **Vec.reverse()** has checker/codegen
-  behavior differences, so its return and mutation behavior are not a portable guarantee.
-- Standard-library declarations are ordinary source, not injected built-ins. Several source modules
-  call helper names such as **nativeArgs**, **nativeSetEnv**, **nativeExecDetailed**, **nativeMkdirAll**,
-  **nativeSqrt**, **nativeRandom**, or **nativeSleepMs**. These names are not registered in ordinary
-  user compilation, so some exported declarations cannot currently be compiled as written.
-- Some std modules rely on host programs or OS behavior. Their presence in the public catalog is a
-  source/API inventory, not a portability guarantee.
-
-The following names from the older **syntax.md** are not registered as ordinary compiler built-ins:
-**typeof**, **exp**, **wrapAdd**, **wrapSub**, **wrapMul**, **bitAnd**, **bitOr**, **bitXor**, **bitNot**,
-**bitShl**, **bitShr**, **copyFile**, **moveFile**, **isFile**, **isDir**, **mkdirAll**, **removeDir**,
-**removeDirAll**, **listDirPaths**, **pathJoin**, **basename**, **dirname**, **extname**, **setEnv**,
-**unsetEnv**, **envAll**, **cwd**, **chdir**, **tempDir**, **execDetailed**, **which**, and **sleepMs**.
-Some are public functions under **std::fs**, **std::process**, **std::env**, **std::os**, or **std::time**;
-the standard-library catalog records their real module path. They are not globals.
-
-There are no **LinkedList**, **Stack**, or **Queue** built-in types in this compiler frontend. Runtime C
-symbols and conditional raw-runtime intrinsics are compiler internals, not source-level APIs. The
-private raw intrinsic names include **__reyRawNull**, **__reyRawMap**, **__reyRawUnmap**,
-**__reyRawOffset**, **__reyRawLoadI64**, **__reyRawStoreI64**, **__reyRawLoadByte**,
-**__reyRawStoreByte**, **__reyRawEqual**, **__reyRawLoadAddress**, **__reyRawStoreAddress**,
-**__reyRawFail**, **__reyRawFromInt**, **__reyRawToInt**, **__reyRawSyscall**, **__reyRawArgCount**,
-and **__reyRawArg**. They are conditionally registered for compiler-authorized runtime units and are
-not available to ordinary application code.
+There are no **LinkedList**, **Stack**, or **Queue** built-in types in the source frontend. Compiler-authorized raw runtime intrinsics such as **__reyRawNull**, **__reyRawMap**, **__reyRawUnmap**, **__reyRawOffset**, **__reyRawLoadI64**, **__reyRawStoreI64**, **__reyRawLoadByte**, **__reyRawStoreByte**, **__reyRawEqual**, **__reyRawLoadAddress**, **__reyRawStoreAddress**, **__reyRawFail**, **__reyRawFromInt**, **__reyRawToInt**, **__reyRawSyscall**, **__reyRawArgCount**, and **__reyRawArg** are implementation interfaces. They are not available to ordinary application code.
 
 ## Memory-management surface
 
-Ordinary Rey source has no pointer type or syntax for manual pointer arithmetic, **malloc/free**,
-ownership or borrowing annotations, explicit region scopes, or promotion statements. There is no
-user-facing collector-control API. Programs express values and references; placement and lifetime
-management belong to compiler/runtime implementation.
+Ordinary Rey source has no pointer type or syntax for manual pointer arithmetic, **malloc/free**, ownership or borrowing annotations, explicit region scopes, or promotion statements. There is no user-facing collector-control API.
 
-The v0.4 design target for this branch is automatic compiler-inferred regions with escape promotion,
-without a trailing tracing collector. Region inference and promotion do not introduce source keywords.
-The managed-IR implementation is experimental, so this syntax reference does not claim that the full
-memory model or every backend is complete.
+The v0.4.0 managed runtime uses compiler-inferred program, invocation, and iteration regions with escape promotion. The compiler selects placement from value lifetimes; a reference that must outlive its source region is promoted to a longer-lived region. Ending a region releases the allocations it still owns. Region inference introduces no source keywords. Conservative decisions may retain values longer than their apparent local scope, especially where calls or aggregate effects are uncertain.
 
 ## Compact grammar
 

@@ -1,186 +1,74 @@
-# Primer — rey-lang
+# Rey v0.4.0 primer
 
-## Matched benchmark — 2026-11-16
+This is the current contributor and user handoff for the v0.4.0 release. The Linux x86-64 package, syntax reference, release notes, benchmark report, and validation scope are linked below.
 
-- Ran `benchmarks/v04/run.py` for six baselines plus three Rey compilers on this host, five measured runs and two warmups (three/two for S1), numeric 1,000,000 iterations and churn 256×32. Every run is checksum-verified by the harness.
-- Runtime medians, numeric: C 5.46 ms, Rust 5.32, Zig 5.32, v0.3 seed 5.87, C++ 6.00, Go 6.51, H3 21.50, S1 21.50, Python 150.08. Churn: C 1.75, seed 1.99, Rust 2.00, C++ 2.28, Go 2.93, Zig 3.72, S1 22.77, H3 23.03, Python 18.2.
-- Build medians: C 75 ms, Go 124, Rust 136, seed 172, C++ 400, H3 2.648 s, Zig 13.9 s, S1 76.565 s. Numeric peak RSS 0.82 MB (S1) and 0.95 MB (H3) versus 1.68 MB C/seed and 10.96 MB Python; images 1.02 MB managed versus 22 KB seed and 16 KB C.
-- H3 and S1 emit byte-identical program images (`b1935e44…`, 1,017,842 bytes), so the 3.9x numeric and 13x churn gap against C is backend and runtime behavior, not the producing compiler. H3 is only a 29x faster compiler for the same bytes.
-- The legacy seed stays within 8% (numeric) and 14% (churn) of C, so the region runtime accounts for most of the remaining gap under this harness.
-- The runner still speaks the seed CLI: it needs `/tmp/opencode/h3-wrapper` (adds `--target linux-x64`, drops `--runtime-dir`) and `/tmp/opencode/s1-wrapper` (drops `--runtime-dir`). Teaching `run.py` the v0.4 CLI is unstarted work.
-- Reports: `build/v04/benchmarks/20261116-all/{baseline,rey-seed,rey-h3,rey-s1}`. Dashboard generator: `/tmp/opencode/make-bench-html.py` (ephemeral, reads the gitignored reports).
-- S2/S3 were not benchmarked separately. S1 and S2 are byte-identical, so an S2→S3 rebuild reproduces the same bytes; a formal three-stage rerun is still optional work.
+## Release at a glance
 
-## Fast compiler delivery — 2026-11-15
+- Rey's compiler is written in Rey and emits Linux x86-64 ELF executables directly. Compiling a Rey program does not invoke LLVM, Clang, or an external linker.
+- Managed allocation uses compiler-inferred regions and promotion. Region end releases storage that remains owned by that region; ordinary source has no manual region or pointer syntax.
+- Linux x86-64 is the released package target. Other targets have source implementation work, but v0.4.0 does not ship qualified binaries for them.
+- The binary in `release/v0.4.0/rey` is the existing Wave 14 S2 image, SHA-256 `35b411330c4c92b7cca7fbb0fc20ca995e8d1837dc76d33aeee5748f2577e122`. The adjacent tarball packages that same executable.
 
-- Delivered `build/v04/rey`: stage H of the documented chain, rebuilt from the merged source by `scripts/build-fast-compiler.sh` (v0.3.1 seed + clang). It compiles all twelve `tests/v04/selfhost` fixtures, writes them with mode 755, and they run. A 6-line `println` program takes 2.17 s, 250 scalar functions 0.35 s, and the compiler source itself 80 s.
-- Fixed point reverified with that binary: H3 built native S1 in 84.6 s, S1 built S2 in 27:44.71 with `--selfhost-fast-exit`, and S1/S2 are byte-identical (SHA-256 `64c8bbe4…`, 27,412,699 bytes). S2 `--help` and a managed smoke build exit 0.
-- Measured the native compiler's slowness: S1..S3 need 68.98 s / 1.36 GB for the 6-line program and 165.69 s for 264 KB of scalar code, about 48 ms per function with near-linear scaling. A symbolized perf profile puts about 34% of samples inside the managed allocator (`regionAllocate`, `regionWriteObject`, `regionContextValidateFast`, `containersHeapLayout`, `layoutPayloadSizeValid`, `regionFindGroup`); every allocation revalidates the registry and walks region metadata, and the remaining time is spread over lexing, type checking, lowering, verification and emission. Stage H is 16-36x faster because clang optimizes the same source.
-- Executable output: managed compiler images open with mode 0755 (`managedWriteBytes`, `managedWritePackedSegments`); the legacy C runtime chmods 0755 when `writeFile` content has an ELF, Mach-O or PE magic; `writeVerifiedCompilerOutputBytes` writes through the image writer and then verifies the bytes. The compiler no longer prints its nine `phase:` progress lines.
-- Normal-teardown bootstrap: S0→H passed in 4:27 and H→S1 in 1:29. S1 wrote and verified S2 (`S2 --help` passes), but normal teardown swapped 15+ GB and was stopped at 37:18. This 15.6 GB machine still cannot complete normal teardown of a full self-build; completed full builds remain fast-exit chains.
-- Building stage H needs a fresh runtime archive. A stale `build/runtime/librey_rt.a` (Oct 20) made earlier rebuild attempts swap 20 GB; `scripts/build-fast-compiler.sh` now rebuilds the archive every time.
+## Read next
 
-## Post-merge verification — 2026-11-15
+- [README](README.md) — install and build a program.
+- [SPEC.md](SPEC.md) — language-level contract.
+- [syntax.md](syntax.md) — syntax, API, and compact grammar.
+- [Architecture](ARCHITECTURE.md) — compiler stages and runtime.
+- [Linux x86-64 surface](docs/V0.4-LINUX-X64-SURFACE.md) — implemented anchors and gaps.
+- [Release notes](releases/v0.4.0.md) — highlights, benchmark summary, limits, checksums, and v0.4.1 plans.
+- [Benchmarks](benchmarks/results/v0.4.0/README.md) — single-core method and full data.
 
-- PR #35 (`v0.4 implementation merge`) is merged into `master` at `1d9c9d0`; local `master` is synced with `origin/master`. No open PRs remain.
-- Verified the merged tree: `compiler/v1` release build succeeds and `cargo test` passes 166/166.
-- Verified the merged native artifacts from `/tmp/rey-pr-v04-finalfix-20261105`: S1, S2, S3 are byte-identical (SHA-256 `48953e3f8703ba1f3936750fd28daaa8a2686d786e2b2a8f23a0e0effc17d98a`). S3 compiled `tests/v04/selfhost/add.rey` in normal (non-fast-exit) mode with exit 0 and no swap; the produced binary exited 0 after the known `chmod +x` step.
-- Remaining known gaps (unchanged): full self-build normal-teardown completion, exact final ABA fixture rerun, generated Unix executables still need `chmod +x`, and the v0.4 release gates in `docs/V0.4-RELEASE-READINESS.md` remain blocked.
-- This verification made no code changes. The local untracked `--help/`, `perf.data`, and `perf.data.old` remain preserved, and this primer edit is intentionally uncommitted because commits to `master` are forbidden.
+## Build a program
 
-## Current session — 2026-11-05
-
-- User asked to open and merge the current v4 branch PR. The checkout is `codex-v0.4`; origin's default branch is `master` (there is no `main`), and the user authorized using the default. Commit `b164516` records the current 213-file change; follow-up primer commit `542548c` was pushed to origin. The compare page reports the branches are mergeable, but GitHub is signed out in the available browser, so no PR has been opened yet.
-- Fixed stale region-handle reuse by identifying handles with the owning registry mapping and allocating serials registry-wide, including program regions. Earlier native Linux x64 runs passed address-reuse and stale child/program-handle rejection before the final equal-serial namespace assertion; a reviewer confirmed that assertion isolates the registry namespace, but the exact final fixture rerun did not complete.
-- Full S0→H→S1→S2→S3 verification passed from `/tmp/rey-pr-v04-finalfix-20261105`. S2→S3 took 27:08 at 9,524,552 KiB peak RSS; S2 and S3 were byte-identical. S2's six smoke fixtures passed. Builds used `--selfhost-fast-exit`; a normal-teardown test-driver build and a direct fixture compile were stopped after they remained in cleanup/analysis for over 15 minutes. Treat normal teardown and the final namespace assertion as not yet verified.
-- The release-readiness document still marks v0.4 release gates blocked: native hardware coverage across five platforms, full conformance, clean normal-teardown bootstrap, package evidence, and performance scorecard are not established. Keep any PR description explicit that this is development work, not a release.
-
-## Current session follow-up — 2026-11-04
-
-- Follow-up on v4 speed and independence: the existing LLVM driver and v4 region-aware native driver are separate pipelines. LLVM lowering consumes checked source and links a prebuilt C runtime; the v4 driver builds completed region IR and emits native images directly. LLVM remains useful as a temporary reference/bootstrap path, but routing v4 through it would bypass region/promotion lowering. The next milestone is a clean normal-teardown direct-native S2/S3 baseline, followed by safe optimizer integration and matched performance/memory measurements. Details: `docs/IMPLEMENT-PERF-FIX.md`. This documentation update did not run tests or benchmarks.
-
-## Current session — 2026-11-03
-
-- Continuation: the Linux x64 bootstrap and focused region checks are recorded below. The earlier corrected-source S2-to-S3 attempt was deliberately stopped at 11:48 before output when the source improved, so it did not establish a fixed point. Compact-source S1-to-S2 passed with trusted fast exit. Compact S2-to-S3 used trusted fast exit and wrote an S3 image byte-identical to S2 (SHA-256 `c05638d77cf4de4528fc7e35d034e7a1f7749efd3179594f3445800e3cd5a0ed`). The S3 smoke suite passed with `PATH` empty: `--help` and all six Linux x64 fixtures passed; the overflow case produced its expected exit 1, and variadic managed+regions passed. Results: `/tmp/rey-v04-compact-s3-smoke.cAW6Yi/results.txt`. The monitoring session was interrupted; the process is gone, the original producer exit status and peak metrics are unavailable, and its log reached the image output path. These smoke results verify the produced S3 binary, but successful producer exit, normal full-build teardown, and a fixed point remain unverified. The mixed uncommitted `codex-v0.4` worktree is intact.
-- An earlier pre-fix normal-teardown S1-to-S2 attempt wrote S2 with SHA-256 `320dfc449acbc68e0b3944b80b95dc29a8183b8a5fc8e26571db82f6cb12aa6a`, different from S1 (`1635693c5d3650e4f554a40c30061794b84edf55932aef76db11433d554bd373`). S2 `--help` and scalar smoke pass. The producer was deliberately sent SIGTERM after 20 minutes of swap-heavy normal teardown; total elapsed time was 48:30.47, with 1,876,575 major faults and 9,347,456 KiB peak RSS. The log says “Command terminated by signal 15” despite `/usr/bin/time` reporting exit status 0, so clean exit is unverified. This source snapshot predates the x64 `RawOffset` sign fix below. Artifacts: `/tmp/rey-v04-current-integration.Di6IKZ`.
-- Fixed native x64 `RawOffset` to reject negative bases and offsets before checked addition. The seed-built evaluator and native fixture passed valid address/offset, negative base, negative offset, overflow, and null cases; ordinary, verified, reuse, and packed emitters also matched byte-for-byte. Native exits were 103 for valid and 1 for each invalid case. A fresh build from frozen pre-fix source reproduced negative-base exit 255 and negative-offset exit 50, confirming the old mismatch. Logs and stages: `/tmp/rey-v04-rawoffset-contract-20261103d` and `/tmp/rey-v04-rawoffset-baseline-20261103a`. This focused fix does not resolve the still-unverified current-source full bootstrap or clean normal-teardown completion.
-- The compact x64 `RawOffset` check is live, independently reviewed, and passed the Linux seed native fixture (`/tmp/rey-v04-live-raw-offset.0ROICe`). It saves 18 bytes and two fixups per offset versus the initial correctness fix in focused cases. A matched synthetic loop retained valid/trap behavior and changed code size from 620 to 602 bytes and fixups from 16 to 14; five-run medians were 27.221 ms before and 27.273 ms after, so there was no measurable runtime improvement. The run overlapped bootstrap work; no general speed claim follows. Evidence: `/tmp/rey-v04-raw-offset-compact-live.wPf8d3`.
-- Compact-source H-to-S1 exited 0 in 1:31.41 with 9,391,992 KiB peak RSS; S1 SHA-256 is `d82f9253fbcb20d88044b7e93e3076b822e22f923d928cdd4bdf01d261c808c4`. S1 `--help` and scalar smoke pass. A cyclic-container graph passed under `--promotion-stress`; ordinary/packed CLI outputs and symbol maps matched, and both binaries ran. Artifacts: `/tmp/rey-v04-compact-integration.dJlsyX`, `/tmp/rey-v04-compact-s1-promotion.ocHSWx`, and `/tmp/rey-v04-packed-x64-cli-w6c07089`.
-- Compact-source S1-to-S2 with trusted fast exit exited 0 in 27:50.78 at 9,271,312 KiB peak RSS and 39,215 major faults. S2 SHA-256 `c05638d77cf4de4528fc7e35d034e7a1f7749efd3179594f3445800e3cd5a0ed` differs from S1; S2 `--help` and scalar smoke pass. Fast exit skips normal context teardown and its integrity checks, so clean full self-build teardown is unverified. S2 passed a cyclic-container graph under `--promotion-stress` with normal teardown. Ordinary and packed images and symbol maps matched, and both outputs ran. Compact S2-to-S3 used trusted fast exit and wrote an S3 image byte-identical to S2 (SHA-256 `c05638d77cf4de4528fc7e35d034e7a1f7749efd3179594f3445800e3cd5a0ed`). The S3 smoke suite passed with `PATH` empty: `--help` and all six Linux x64 fixtures passed; the overflow case produced its expected exit 1, and variadic managed+regions passed. Results: `/tmp/rey-v04-compact-s3-smoke.cAW6Yi/results.txt`. The monitoring session was interrupted; the process is gone, the original producer exit status and peak metrics are unavailable, and its log reached the image output path. These smoke results verify the produced S3 binary, but successful producer exit, normal full-build teardown, and a fixed point remain unverified. Artifacts: `/tmp/rey-v04-compact-integration.dJlsyX`, `/tmp/rey-v04-compact-s2-promotion.SlKeTR`, and `/tmp/rey-v04-packed-x64-cli-azaaf863`.
-- The compact and prior sign-corrected self-build source snapshots differ only in `native/x64/main.rey`. Emitted code changed from 29,410,615 to 27,416,458 bytes (-1,994,157), and fixups from 949,350 to 727,261 (-222,089). This is a code-size comparison, not a matched speed comparison. The accidental untracked `--help/readiness.json` artifact is preserved under the no-deletion rule.
-- Two isolated prototypes passed focused review/tests but remain unadopted. The x64 RawOffset-wrapper prototype improved a synthetic median from 38.03 ms to 25.35 ms at the cost of 40 extra bytes per callsite; it has no full-compiler integration or benchmark. The IR codec round-tripped a 301-function real runtime program in an 859,717-byte payload. In checksum controls using the same isolated candidate H executable, sequentially during a concurrent S3 build, load-plus-verify took 33.54 s / 683,720 KiB, checksum/read/conversion alone took 25.26 s / 26,056 KiB, and decode-plus-verify took 35.44 s / 156,360 KiB. All exited 0 and used the same 859,717-byte, 301-function snapshot. The 1.90 s load/decode difference is approximate arithmetic; contention affected the measurements, so they support no performance attribution. The codec remains a prototype, not production. Earlier codec measurements and artifacts are under `/tmp/rey-ir-codec-proto.2xX56W`; the wrapper prototype is under `/tmp/rey-v04-rawoffset-proto.xrfSJs`. The earlier corrected-source S2-to-S3 attempt was stopped before output at 11:48 as source improved; it did not establish a fixed point. Compact-source S1-to-S2 passed; compact S2-to-S3 later wrote matching output bytes and passed the S3 smoke suite; producer exit and peak-metric details remain unavailable as recorded above.
-- This continuation verified a frozen packed S1-to-S2 build: byte-identical SHA-256 `400c7431647b4f2571ff7e6274ffbf314d29c36ccb8bc9f1bb857f13263827e3`, exit 0, 27:27.85, 9,281,216 KiB peak RSS. It used trusted fast exit, which skips normal context teardown and integrity checks; this is not a latest-source full-bootstrap or normal-teardown result. Five current-runtime x64 reclamation fixtures passed, including active destruction under 16 MiB and 512 direct chunks; a temp-only `used > capacity` corruption case was rejected. The packed writer's EINTR, short-write, and persistent-failure checks passed. The scalar pass uses scan-based use counts again: the unmeasured numeric count index was reverted, and the focused managed-native scalar fixture passed (`/tmp/rey-v04-scalar-index-review/run9.log`). The read-only audit found no concrete valid-IR issue but did not independently build or test. The full managed packed-x64 emitter fixture timed out at 15 minutes. Sparse emitter verification remains pending; the current-source S2 image was written, but clean normal teardown is unverified (see latest result above).
-- On the corrected RawOffset source, H-to-S1 exited 0 in 1:32.58 with 9,175,972 KiB peak RSS; S1 SHA-256 is `54db04707ed0366bef2d07930d290b899dc70e8150c4fa1b6ebbbbb5fb0c486c`. S1-to-S2 using trusted fast exit exited 0 in 31:34.02 with 9,299,496 KiB peak RSS; S2 SHA-256 is `42768dfa4869997127f3a54fad95916d64de3b9325771f73ce8bfede36ec6733`, different from S1. S2 `--help` and scalar smoke pass. These builds overlapped other experiments; fast exit skips normal context teardown and integrity checks, so normal full teardown remains unverified. The later S2-to-S3 attempt was stopped before output at 11:48 when the source improved; no fixed point was established. Artifacts: `/tmp/rey-v04-rawoffset-integration.rSOrPT`. The standalone stdlib fixture also passed with an empty `PATH` in 1:19.76 at 1,505,548 KiB peak RSS.
-- Corrected S2 also compiled and ran a cyclic-container graph under `--promotion-stress` with normal teardown. Ordinary and packed managed binaries and symbol maps matched, and both binaries ran. Artifacts: `/tmp/rey-v04-corrected-s2-promotion.LyKbvq` and `/tmp/rey-v04-packed-x64-cli-64yep535`. The later S2-to-S3 attempt used trusted fast exit but was deliberately stopped at 11:48 before output as source improved; no fixed point is claimed.
-- Earlier pre-fix S1 checks also passed for managed assertion with normal teardown, returned-container and cyclic-graph promotion-stress fixtures, and byte-for-byte ordinary-versus-packed CLI binaries and symbol maps. The pre-fix normal-teardown S1-to-S2 attempt wrote S2, but its producer did not complete teardown as recorded above.
-- Preliminary 10-million numeric samples at `/tmp/rey-v04-current-numeric.eURTyB`: ordinary execution median 0.1965 s, `--reuse-slots` 0.1591 s, and clang `-O3` C 0.03625 s. The ordinary compiler build took 1:53.88 and 1,462,796 KiB peak RSS; `--reuse-slots` took 2:41.63 and 2,030,604 KiB. A self-build ran concurrently, and these are workload-only samples, not general performance results.
-- A separate matched comparison against the actual clang-based v0.3 seed used byte-identical source and output. The 10-million workload build took 0.09 s / 78,624 KiB with the seed, 1:53.88 / 1,462,796 KiB with S1 ordinary, and 2:41.63 / 2,030,604 KiB with `--reuse-slots`; runtime medians were 0.04071 s, 0.19819 s, and 0.16285 s respectively. All runs overlapped an S2 build; the options, toolchain, and runtime differ, so these preliminary results support no general ranking. Artifacts: `/tmp/rey-v04-current-numeric.eURTyB`.
-- An unresolved output-path safety issue remains: lexical guards cover only the entry source and cannot detect relative or absolute path aliases, symlinks, hard links, imported user sources, or explicit runtime sources. An output path may therefore alias and overwrite one of those inputs.
-- Implementing the requested region-memory and native compiler performance improvements on the existing `codex-v0.4` working tree. The tree contains extensive earlier uncommitted work; preserve it. Misbah was told when the implementation pass was ready, and focused verification is underway.
-- The previous Linux x64 chain reached byte-identical S2/S3, but its retained artifacts show roughly 48–50 minute self-builds and 13–14 GiB peak RSS. The >512 managed-function fallback and slab reuse are investigation targets; their exact contribution remains unmeasured.
-- Working changes include occupancy-aware slab reclamation, indexed promotion membership, bounded large-program lifetime proofs, managed call-graph pruning, target host sources, embedded runtime and standard-library sources, packed compiler output and string literals, and opt-in x64 and ARM64 register plans. The seed-built Linux x64 compiler passed six self-host smoke programs, packed-literal boundary cases, managed assertion and global-reference cases, an embedded standard-library import, the native register/packed-output fixture, and focused region reclamation and lifetime-safety fixtures. All 16 region-source programs passed native Linux x64 in normal and promotion-stress modes. Both embedding generators pass consistency checks. See `docs/V0.4-PERFORMANCE-WORK.md` for scope and limitations.
-- For one 8192-byte literal, packing literal stores reduced compile time from 4.17 to 2.15 seconds and peak RSS from 1,531,488 to 772,076 KiB in single runs; both output programs ran. This is not a general benchmark. A prior self-build was stopped after swapping heavily during x64 emission; the packed-literal retry produced an S1 in 1:21.37 with 9,457,912 KiB peak RSS at `/tmp/rey-v04-selfhost-packed.SjKswu`. S1 compiled and ran scalar add, forced-managed add, packed-literal and boundary cases, embedded stdlib, managed assert, and a global reference. Scalar add with embedded sources took 0.13 seconds; forced-managed add took roughly a minute. S1 wrote an S2 byte-identical to S1; S2's `--help` and scalar add build/run pass with an empty tool path. The producing process was stopped after 51:55 during slow, swap-heavy teardown, so its clean exit is unverified; a newer bulk teardown patch passes focused runtime tests; this earlier snapshot did not reach S2-to-S3. Direct native promotion identity, cycle, region-basic, group-separation and container-accounting fixtures pass after correcting obsolete fixed chunk-size expectations; the other seven updated accounting fixtures now pass natively as well; the strengthened container-accounting assertion also passed. Artifacts: `/tmp/rey-v04-remaining-runtime.tHQ5IyEz`.
-- The experimental escape-summary option is off by default and requires embedded runtime hooks; it also recognizes bounded, acyclic leaf functions that create and read temporary containers and call-free phase blocks for locally proven fixed allocations. Most large-program container and phase lifetimes still fall back conservatively. Compiler-managed region handles detect reuse within a live context; raw handles and cross-context address reuse still have ABA limitations. Windows managed host integration is incomplete and fails closed. Generated Unix executables currently require `chmod +x`. Broader regression, cross-platform execution, bootstrap reproducibility and matched benchmarks remain open.
-- The later bulk context teardown change passed the native active-context stress case under a 16 MiB address-space limit, plus slab reclamation, direct mapping, stale-handle, promotion identity and cycle, region-basic, group-separation and container-accounting checks. The seed rebuilt the updated H in 2:52.74; managed smoke and four region-source promotion-stress cases passed. H built the updated S1 in 1:20.80, and S1 built and ran the isolated embedded-stdlib fixture with a clean exit in 1:10.46 (1,501,224 KiB peak RSS). Updated S1 wrote an S2 byte-identical to itself, but the producing process was stopped at 39:48 after 12 minutes of swap-bound shutdown; its clean exit is unverified. Artifacts are in `/tmp/rey-v04-bulk-bootstrap.XWZ3Yo`; its source snapshot includes the new teardown but predates the lexer cache and self-host fast-exit option.
-- Lexer byte caching was added after the bulk-teardown snapshot. Old and cached lexers produced identical token/error bytes and spans in seed and managed-native comparisons, including long inputs with NUL, high bytes, UTF-8 bytes, and lookahead. One concurrent repeated-tokenization run measured 82.75 seconds/520,692 KiB peak RSS before, 74.55 seconds/427,000 KiB with a one-entry cache, and 62.04 seconds/348,160 KiB with the adopted adaptive table. For 256 tiny tokenizations, three runs were 0.24–0.25 seconds with the one-entry cache and 0.26–0.27 seconds with the adaptive table. Treat these as preliminary. Artifacts: `/tmp/rey-v04-lexer-differential.702tw8`.
-- The compiler restores normal output readback verification and adds opt-in `--selfhost-fast-exit` for trusted self-host builds. This option exits only after the output write and skips explicit region teardown and its integrity checks; it is off by default. The compiler rebuilt S1 in 1:20.77. S1 rejects the fast-exit flag without trust, fails a normal write to an unwritable existing file, and produces byte-identical managed add executables in normal and trusted fast-exit modes. S1 built S2 with fast exit and returned status 0 in 27:15.31 (9,468,928 KiB peak RSS); S1 and S2 are byte-identical and S2 passes a scalar smoke. Artifacts: `/tmp/rey-v04-current-bootstrap.d8fSPS`. This snapshot uses the one-entry cache; later adaptive-cache results are recorded below.
-- A later S1 including the adaptive cache built successfully in 1:21.47 at `/tmp/rey-v04-adaptive-bootstrap.motmdc` and passed the native lexer regression. Its trusted fast-exit S1-to-S2 build completed in 26:35.95 with 9,511,636 KiB peak RSS; S1 and S2 are byte-identical (SHA-256 `2330f3c0343ba6f029419539b7a38f9ef858c6aafec70e08d086991dc6f7c12a`). S2 built and ran a scalar program with an empty tool path. S2-to-S3 completed in 26:43.18 with 9,508,904 KiB peak RSS, and S1/S2/S3 are byte-identical. S3 passed six Linux x64 self-host smoke cases. Normal full compiler teardown and cross-platform gates remain unverified. The adaptive cache was also compared with the original lexer in seed and managed-native tests.
-- The Linux self-host script now uses a fresh source stage without deleting old artifacts, creates its shared lock directory, and reports GNU time's indented metrics. A fake-seed stage test, shell syntax checks, and full dry run passed. A proposed executable-permission hook was removed after review found permission and trust-boundary problems; generated Unix images still need `chmod +x`.
-- Next: finish per-phase/container lifetime inference, a real packed internal byte buffer, normal teardown performance, safe executable permissions and target-specific runtime support; run the full regression and cross-platform gates plus matched performance benchmarks. No commit or push was made because the working tree contains extensive mixed preexisting work and these release gates remain open.
-
-## Active v0.4 implementation — 2026-10-21
-
-- **Region-only correction (current, 2026-10-21):** Production managed memory is compiler-inferred regions with address-preserving group promotion, a program region for unknown persistent escapes, and no tracing collection or reference counting. Final region source matrix passes 967 checks with 124 Darwin and 124 Linux ARM64 images; direct runtime 17/17, compiler static 21, frontend candidate 70/70 (baseline 64/70), scalar/native 240, raw 444, optimization/reuse 396, historical fixed heap/GC 402, x64 structural 8, seed conformance 154/154, E2E 11/11 and probes 2/2. Container methods/unknown callees conservatively place containers in the program region; correctness, identity, cycles and promotion are verified, but caller-region retention and RSS/timing are not claimed. Committed on `codex-v0.4`; not pushed. See [region validation](docs/V0.4-REGION-VALIDATION.md).
-- **Historical managed-root batch (superseded):** Completed batch after `e1b9f29`: compiler-generated roots, managed aggregate families, regions and caller-destination construction. Three GPT-6 Luna medium workers wrote all implementation and fixtures before execution. Frozen sources: liveness `89dd6c47`, storage `bf60a89e`, lowerer `5ef22c96`, roots `b3db0a8c`, runtime layout `d5066bbb`. Final main source matrix passes 1,429 checks/370 native images, supplemental matrix 534/160, managed runtime 191 per slot mode, fixed heap/collector 402 per mode, raw/layout 444, scalar 240, optimization 396, storage 69 and machine arguments 68. Source inputs and native Darwin/Linux executions are verified; failed/interrupted candidates remain preserved. Next: controlled compile/runtime/RSS benchmarks, broader source coverage and native self-hosting. Moving existing aliased graphs and recursive immutable equality remain unsupported. This is an experimental checkpoint, not a v0.4 release; see managed validation and the parallel ledger.
-- Historical checkpoint `e1b9f29`: fixed-layout heap and explicit-root collector pass 402 parent checks per mode, covering 44 allocator and 10 collector fixtures with 54 native executions on each ARM64 OS in default and slot-reuse modes (216 runtime executions total). The native-only 128-node forced-collection case passes both OSs/modes; all other cases retain bounded interpreter checks. Conservative `--reuse-slots` also passes 396 source checks and 69 direct-IR checks; the chain frame is 336 bytes by default versus 16 with reuse. The existing 240-check regression passes. Pure Rey balanced binary encoding fixes quadratic seed-harness copying. Evidence: `build/v04/memory-integration/parent-{default,reuse}-2/result.json` and the parallel ledger. That checkpoint was pushed on `codex-v0.4`; its managed-root, aggregate and region follow-on is completed above. Native self-hosting remains a later gate. No broad speed/RSS or complete v0.4 claim.
-- Prior checkpoint `2330ddb`: restart recovery verified the fixed layout registry, SSA liveness and optional scalar folding. The coordinator's runtime gate passes 444 checks with 77 executions per ARM64 OS; folding integration passes 367 checks, including 26 Darwin executions and 24 executions per Linux target (x64 emulated). The independent arithmetic gate passes 150 exact cases and four Darwin executions; existing scalar/native regression passes 240 checks. See the parallel ledger for frozen evidence. The heap/explicit-root collector and slot reuse extension is recorded above.
-- User authorized phased parallel implementation using GPT-6 Luna at medium effort. All workers must finish implementation and fixtures before the coordinator opens the global test barrier; integration repairs require fresh relevant results. The coordinator owns review, integration and Git.
-- Integration branch: `codex-v0.4`, starting at plan commit `b236b22`. Worker scopes are exclusive; only the coordinator changes shared contracts/driver wiring and performs Git operations.
-- The expanded arithmetic/module-graph native gate passes 238 checks including 59 macOS arm64 executions. An independent source oracle passes 55 programs (227 process checks), and nine emitted ELF programs pass 31 checks in a Linux arm64 VM. Source builds run with compiler tools absent from PATH. The pinned seed baseline passes 154 conformance and 11 E2E fixtures and retains six focused frontend failures. See `docs/V0.4-PARALLEL-PHASES.md` for scope and artifacts.
-- ARM64/x86-64 instructions, Mach-O/ELF headers and signatures are emitted in Rey. macOS requires OS dyld/libSystem startup; no Rey C runtime or external build linker is used in generated programs. The Linux x64 target passes 196 checks across 64 source programs under emulation, plus two direct-IR ABI executables; native x64 hardware remains unverified. Trusted raw-memory primitives are integrated as recorded below. Full source coverage, runtime reclamation/self-hosting, regions/promotion, structured tasks, caching/Capy, and remaining platform/release gates are pending.
-- No v0.4 performance or native-independence claim is established by this handoff. Record observed gates as implementation proceeds.
-- Trusted raw-memory checking, IR semantics and ARM64 primitives pass 145 coordinator checks including 32 Darwin and 32 Linux arm64 executions. The source pipeline exercises all bytes and signed extrema; unauthorized raw use is rejected. This is manual raw ownership, not collection/regions. The next workers implement owned byte buffers and an independent old/new frontend comparison. See `build/v04/integration-raw-1/result.json` and the parallel ledger.
-- Owned raw byte buffers and direct runtime failure now pass the expanded 261-check gate, including 47 executions per ARM64 OS and 300 repeated ownership cycles in the evaluator. The standalone frontend comparison retains identical 62/70 expected results before/after raw checking, no regressions, distinct from the released-seed baseline. Next workers implement tracing-layout metadata, liveness analysis and conservative scalar folding. See `build/v04/integration-raw-buffer-1/result.json` and `build/v04/frontend-regression/parent-status-gate-1/results.json`.
-
-## Current v0.4 planning handoff — 2026-10-21
-
-- This session delivers a written plan, not compiler/runtime implementation. The contributor branch is `codex-v0.4-plan`, based on the released source at `0003e19`; the existing divergent `codex` branch and performance branch history are preserved.
-- [docs/V0.4-EXECUTION-PLAN.md](docs/V0.4-EXECUTION-PLAN.md) is the forward proposal: a compiler, optimizer, native backend, executable writer/linker, and runtime in Rey, with no Clang/LLVM/C compiler/external linker in production builds or native self-rebuilds.
-- Order: reproducible baseline; typed IR; direct ARM64/Mach-O and minimal Rey runtime; correct tracing reclamation; native self-hosting; escape analysis/stack placement/regions/destination construction/promotion; data-movement optimization; incremental compiler and Capy; all five platform ports and concurrency gates; packaging/release.
-- The old v0.4 document is marked historical. Source semantics remain in SPEC.md. Low-level trusted primitives, bootstrap boundaries, alias preservation, precise roots, and measurable exit conditions are specified in the plan. Numerical performance goals are targets, not observations.
-- Next implementation work is M0 baseline/seed-capability validation followed by M1's smallest verified IR slice. This planning session is documentation only. Validation covers five documents, nine local links, ordered M0-M9 milestones, ten exit conditions, and the staged Git diff; compiler/runtime suites were not run for this documentation change. Git publication is reported in the session result.
-- Historical notes below predate completed v0.3.1 publication and must not be treated as current release status. Rey v0.3.1 and Capy v0.1.1 publication completed in the parent session; the current release workflow history is the source of build evidence.
-
-## Current release repair — 2026-10-20, v0.3.1
-
-- Preserved the shared `perf-build-memory` branch, all unrelated local edits, and the existing Vec realloc change. No tests, commits, pushes, or tags were run during this repair.
-- Recovered the missing native checker and checked-program codegen as a matching pair from the retained `rey-bootstrap.3atk9E` source copy after comparing both bootstrap copies, tracked driver/parser APIs, and available Git history. This is a large source recovery, not a small API stub patch; see `docs/BOOTSTRAP-SOURCE-RECOVERY.md` for provenance and limits.
-- The recovered source builds on macOS arm64 and reports exactly `rey 0.3.1`. The release builder rebuilds the tracked Rust interpreter, builds stage 1, then uses stage 1 to rebuild the packaged native compiler. It retains the matching v0.3.0 runtime archive with only `vec.o` replaced.
-- All five release targets remain in the workflow. macOS x86_64, Linux x86_64/aarch64, and Windows x86_64 still need their native CI runs. Manual workflow dispatch builds without publishing; tag publication is gated on all five package builds. No renewed conformance or cross-platform readiness claim is made.
-- Parent handles review, commits, tags, and publishing. Local build outputs and original edited-file backups are retained under ignored `build/` directories.
-
-## Current handoff — 2026-10-20, performance iteration
-
-- Active compiler branch: `perf-build-memory`; active Capy branch: `codex/perf-build-memory`.
-- Rey Vec growth now uses `realloc` and only initializes live kind metadata. This cut peak RSS by 36–48% on the large sieve/vector/stream/transpose workloads in the current native benchmark run.
-- Capy toolchain discovery now uses the pinned bundled version on the normal path; `capy doctor` checks the live compiler version when requested.
-- Current macOS arm64 comparison: matching checksums on all 10 workloads. Rey is faster than C/Rust/C++/Zig on 6/10 and still trails on sieve, stream, transpose, and pointer chase. Capy build median is 0.394s versus 0.143s for direct `rey build`.
-- Benchmark artifacts: `comparison/.build/perf-all-languages.csv`, `comparison/.build/perf-rebenchmark.csv`, and the associated metadata files. The comparison runner now honors `REY_RUNTIME_DIR` and includes Zig.
-- Verification: runtime `make test` reports `ALL OK`; Vec regression has 6,687 assertions; typed-value normal and sanitizer runs pass; 70/70 language/workload checksum rows pass.
-- Remaining work: reduce Capy command/build overhead, narrow the remaining Vec-heavy runtime gaps, and address process-lifetime allocations. No commit or push was made.
-
-## Historical handoff — 2026-10-17, superseded by v0.3 release
-
-- Read `docs/HANDOFF-2026-10-17.md` for the full last-day work report, exact stop fingerprints, evidence paths, and prioritized remaining work. The historical notes below are preserved, not current release claims.
-- Both active agents and the orphaned compiler self-check were stopped. Do not resume development until the owner asks.
-- Latest completed Rust checkpoint: 154 unit tests passed; all 124 complete reference conformance cases passed. Strict conformance still fails on the unapproved malformed discovery directory.
-- Real native smoke, enum/match, and multi-unit programs ran. No Stage 1/Stage 2 compiler or full native conformance pass is verified.
-- Current codegen is interrupted mid-integration: it references `CheckedNominalLayout` / `CheckedProgram.nominalLayouts`, but the checker has not added that metadata. Finish producer/consumer consistency before treating current source as buildable.
-- No commits, pushes, tags, publishing, resets, or cleanup are authorized. Preserve existing WIP/stashes/artifacts. The sprint charter documents the in-place workflow override.
-
-## Preserved historical primer
-
-Last updated: Apr 10, 2026 (interpreter stabilization + bootstrap alignment)
-
-## Session objective
-Stabilize and align the Rust interpreter (`compiler/v1`) with syntax spec expectations and bootstrap behavior, starting with parser consistency and core runtime semantics.
-
-## What was done this session
-
-### Phase 1 - Syntax consistency (DONE)
-- Standardized missing semicolon parser error to `error[syntax]: expected ';'`.
-- Enforced comma separators between:
-  - struct fields
-  - enum variants
-  - match arms
-- Added parser regression coverage:
-  - `compiler/v1/src/tests/syntax_missing_semicolon.rey`
-  - `compiler/v1/src/tests/match_missing_comma.rey`
-  - `compiler/v1/src/tests/enum_missing_comma.rey`
-- Verified diagnostic output includes file + line + column via CLI path.
-
-### Phase 2/3 - Runtime and match stabilization (PARTIAL DONE)
-- Added array/string bounds diagnostics:
-  - `index out of bounds (i=..., len=...)`
-- Added runtime null guard in expression operations:
-  - `null dereference at line <n>`
-- Implemented equality semantics in runtime binary evaluation:
-  - primitives and strings: value equality
-  - arrays: reference equality
-  - structs: reference equality
-- Updated match fallback failure message to:
-  - `error[match]: non-exhaustive patterns`
-- Added runtime regression coverage:
-  - `compiler/v1/src/tests/runtime_ref_equality.rey`
-  - `compiler/v1/src/tests/runtime_index_oob.rey`
-  - `compiler/v1/src/tests/match_non_exhaustive.rey`
-  - direct executor-level null dereference unit assertion in `compiler/v1/src/main.rs`
-
-## Verification run
-- `cargo build --release` (pass)
-- `cargo test` (pass, 14 tests)
-
-## What's working now (v0.2.0+)
-- Integer division, struct mutation, enum match, imports
-- String indexing, parameter reassignment, return from nested blocks
-- Vec: push, pop, len, get, set, contains, indexOf, map/filter/reduce, reverse/sort/slice/join
-- HashMap: set, get, delete, has, len, keys/values/entries
-- Stack: push, pop, peek, isEmpty, len
-- Queue: enqueue, dequeue, peek, isEmpty, len
-- Option: Some, None, unwrap, unwrapOr, isSome, isNone
-- Result: Ok, Err, unwrap, unwrapOr, isOk, isErr
-- `assert(condition, message)` builtin
-- Math builtins: `floor`, `ceil`, `round`, `sqrt`, `pow`, `log`, `sin`, `cos`, `tan`
-
-## Bootstrap compiler status
-The bootstrap compiler is still **experimental**. It can compile the e2e fixtures under `rey-compiler/tests/e2e/` to native binaries using LLVM IR.
-
-Run:
-```bash
-rey-compiler/tests/e2e/run.sh
+```sh
+rey build examples/basic/hello.rey -o /tmp/hello --target linux-x64 --regions --managed
+/tmp/hello
 ```
 
-## Blockers
-- Self-hosting is not reached yet: native codegen/runtime needs a real lowering/runtime for `Vec`, `HashMap`, strings, IO/process, and more of the language surface.
+A source file uses `.rey`. Simple statements end with semicolons; blocks do not. `main` is optional, but if present it has no parameters and returns `void`.
 
-(End file)
+```rey
+func twice(value: int): int {
+    return value * 2;
+}
+
+const addOne = (value: int) => value + 1;
+
+struct Point {
+    pub x: int,
+    pub y: int,
+}
+
+enum State { Idle, Ready(string) }
+
+func main(): void {
+    var point = Point { x: twice(2), y: 3 };
+    match State::Ready("go") {
+        State::Ready(message) => println("{message}: {point.x}"),
+        _ => println("idle"),
+    }
+}
+```
+
+The language includes variables and constants, typed functions and expression lambdas, structs and methods, enums, `match`, `if`, `while`, `loop`, `for`, vectors, dictionaries, tuples, interpolation, imports, `Option`, and `Result`. Exact limits and every syntax form are in `syntax.md`.
+
+## Backend and memory model
+
+The Linux x86-64 compiler lowers checked source through typed IR, links managed runtime hooks, performs region and lifetime analysis, emits x86-64 instructions, and writes an ELF image. The runtime source is embedded in the compiler. No system linker is needed for a Rey build.
+
+Compiler analysis assigns values to program, invocation, and iteration lifetimes where it can prove their use. It promotes values that outlive a shorter region. Uncertain escapes are retained conservatively, which can increase memory use. The release path is not a tracing collector or reference-counted heap.
+
+## Performance and current limits
+
+The 14 single-core classic benchmarks show a runtime geometric-mean ratio of 43.27x Go and 67.70x C, with higher ratios meaning Rey took longer. Rey uses less peak memory than both Go and C in 9 of 14 cases. The median recorded Rey compile time is 62.85 seconds per program.
+
+Memory grows sharply on `binary-trees`, `sieve`, `quicksort-10m`, `mergesort-10m`, and `string-building`. Sorting and large-array workloads are also slow. The detailed method, tables, and raw measurements are in `benchmarks/results/v0.4.0/`.
+
+## v0.4.1 priorities
+
+The next release is planned to reduce compiler time, free regions more promptly in long loops and recursion, improve sorting and large arrays, improve strings and parsing, and reduce dispatch costs. These are goals, not v0.4.0 capabilities.
+
+## Historical engineering records
+
+Older v0.3, LLVM, C-runtime, and bootstrap documents in `docs/` are retained as historical records. Use `docs/README.md` to distinguish current release documentation from archived implementation notes.
