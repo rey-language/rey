@@ -1,0 +1,73 @@
+func reversePrefix(values: Vec<int>, length: int): void {
+    var left = 0;
+    var right = length;
+    loop {
+        if left >= right { break; }
+        var temp = values[left];
+        values[left] = values[right];
+        values[right] = temp;
+        left += 1;
+        right -= 1;
+    }
+}
+
+func main(): void {
+    var permutation: Vec<int> = Vec.new();
+    var work: Vec<int> = Vec.new();
+    var count: Vec<int> = Vec.new();
+    var i = 0;
+    loop {
+        if i >= 8 { break; }
+        permutation.push(i);
+        work.push(0);
+        count.push(0);
+        i += 1;
+    }
+    var sign = 1;
+    var maxFlips = 0;
+    var checksum = 0;
+    var r = 8;
+    loop {
+        loop {
+            if r == 1 { break; }
+            count[r - 1] = r;
+            r -= 1;
+        }
+        if permutation[0] != 0 {
+            i = 0;
+            loop {
+                if i >= 8 { break; }
+                work[i] = permutation[i];
+                i += 1;
+            }
+            var flips = 0;
+            loop {
+                if work[0] == 0 { break; }
+                var k = work[0];
+                reversePrefix(work, k);
+                flips += 1;
+            }
+            if flips > maxFlips { maxFlips = flips; }
+            checksum += sign * flips;
+        }
+        loop {
+            if r == 8 {
+                var combined = maxFlips * 4294967296 + checksum;
+                println("checksum=" + combined.toString() + " processed=8");
+                return;
+            }
+            var first = permutation[0];
+            i = 0;
+            loop {
+                if i >= r { break; }
+                permutation[i] = permutation[i + 1];
+                i += 1;
+            }
+            permutation[r] = first;
+            count[r] -= 1;
+            if count[r] > 0 { break; }
+            r += 1;
+        }
+        sign = -sign;
+    }
+}

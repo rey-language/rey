@@ -1,0 +1,24 @@
+{
+  "bench": "json-ish-parse",
+  "lang": "rey",
+  "compiler": "rey-v0.4-chain-release (v0.4.0 chain release candidate)",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "11-15",
+  "runs": [
+    2.584901347057894,
+    2.5853656959952787,
+    2.5862214020453393,
+    2.5857492859940976,
+    2.5850656219990924
+  ],
+  "median_s": 2.5853656959952787,
+  "min_s": 2.584901347057894,
+  "stddev_s": 0.0004774803817987434,
+  "peak_rss_kib": 700,
+  "binary_bytes": 780514,
+  "compile_s": 61.53236339602154,
+  "checksum_ok": true,
+  "status": "ok",
+  "checksum": "checksum=1302700000 processed=100000",
+  "notes": "1 warmups; timed binary runs pinned with taskset -c 11-15; /usr/bin/time -v records peak RSS. Added execute mode to generated compiler output when absent. Rey has no general JSON parser in the bundled stdlib; this port scans the fixed JSON fixture and parses its id, score, active flag, and name string on every iteration."
+}

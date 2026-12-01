@@ -1,0 +1,24 @@
+{
+  "bench": "string-building",
+  "lang": "rey",
+  "compiler": "rey-v0.4-chain-release (v0.4.0 chain release candidate)",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "11-15",
+  "runs": [
+    0.4865004109451547,
+    0.4882428539567627,
+    0.48656831501284614,
+    0.48679619800532237,
+    0.48637685395078734
+  ],
+  "median_s": 0.48656831501284614,
+  "min_s": 0.48637685395078734,
+  "stddev_s": 0.0006866370947852935,
+  "peak_rss_kib": 9272,
+  "binary_bytes": 1102092,
+  "compile_s": 63.246142527030315,
+  "checksum_ok": true,
+  "status": "ok",
+  "checksum": "checksum=13085748701366038108 processed=500000",
+  "notes": "1 warmups; timed binary runs pinned with taskset -c 11-15; /usr/bin/time -v records peak RSS. Added execute mode to generated compiler output when absent. Builds a fixed-length byte vector, then hashes it with four 16-bit limbs for exact FNV-1a 64-bit arithmetic."
+}

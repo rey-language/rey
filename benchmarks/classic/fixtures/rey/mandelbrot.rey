@@ -1,0 +1,28 @@
+func main(): void {
+    var inside = 0;
+    var y = 0;
+    loop {
+        if y >= 250 { break; }
+        var ci = 2.0 * y.toFloat() / 250.0 - 1.0;
+        var x = 0;
+        loop {
+            if x >= 250 { break; }
+            var cr = 2.5 * x.toFloat() / 250.0 - 2.0;
+            var zr = 0.0;
+            var zi = 0.0;
+            var iterations = 0;
+            loop {
+                if zr * zr + zi * zi > 4.0 || iterations >= 50 { break; }
+                var nextReal = zr * zr - zi * zi + cr;
+                var nextImag = 2.0 * zr * zi + ci;
+                zr = nextReal;
+                zi = nextImag;
+                iterations += 1;
+            }
+            if iterations == 50 { inside += 1; }
+            x += 1;
+        }
+        y += 1;
+    }
+    println("checksum=" + inside.toString() + " processed=250");
+}

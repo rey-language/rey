@@ -1,0 +1,24 @@
+{
+  "bench": "k-nucleotide",
+  "lang": "rey",
+  "compiler": "rey-v0.4-chain-release (v0.4.0 chain release candidate)",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "11-15",
+  "runs": [
+    0.09149001201149076,
+    0.09123232000274584,
+    0.09128963999683037,
+    0.0909666030202061,
+    0.09127634001197293
+  ],
+  "median_s": 0.09127634001197293,
+  "min_s": 0.0909666030202061,
+  "stddev_s": 0.00016762606609264623,
+  "peak_rss_kib": 932,
+  "binary_bytes": 1085158,
+  "compile_s": 62.56146102503408,
+  "checksum_ok": true,
+  "status": "ok",
+  "checksum": "checksum=102662078 processed=200000",
+  "notes": "1 warmups; timed binary runs pinned with taskset -c 11-15; /usr/bin/time -v records peak RSS. Added execute mode to generated compiler output when absent. Uses a direct-address 1024-entry histogram for the complete 10-bit 5-mer key space instead of a general hash map."
+}

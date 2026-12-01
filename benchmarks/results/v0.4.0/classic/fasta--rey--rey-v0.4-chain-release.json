@@ -1,0 +1,24 @@
+{
+  "bench": "fasta",
+  "lang": "rey",
+  "compiler": "rey-v0.4-chain-release (v0.4.0 chain release candidate)",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "11-15",
+  "runs": [
+    0.04611671797465533,
+    0.047024478029925376,
+    0.04698101105168462,
+    0.04672376497182995,
+    0.04699133901158348
+  ],
+  "median_s": 0.04698101105168462,
+  "min_s": 0.04611671797465533,
+  "stddev_s": 0.00034268311024093735,
+  "peak_rss_kib": 956,
+  "binary_bytes": 1042801,
+  "compile_s": 63.15309985302156,
+  "checksum_ok": true,
+  "status": "ok",
+  "checksum": "checksum=858272384079042472 processed=200000",
+  "notes": "1 warmups; timed binary runs pinned with taskset -c 11-15; /usr/bin/time -v records peak RSS. Added execute mode to generated compiler output when absent. Uses four 16-bit limbs to implement the exact FNV-1a 64-bit update because Rey v0.4 has no bitwise operators."
+}

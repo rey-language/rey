@@ -1,0 +1,27 @@
+func main(): void {
+    var counts: Vec<int> = Vec.new();
+    var key = 0;
+    loop {
+        if key >= 1024 { break; }
+        counts.push(0);
+        key += 1;
+    }
+    var state = 1;
+    var code = 0;
+    var i = 0;
+    loop {
+        if i >= 200000 { break; }
+        state = (state * 48271) % 2147483647;
+        code = (code * 4 + state % 4) % 1024;
+        if i >= 4 { counts[code] += 1; }
+        i += 1;
+    }
+    var checksum = 0;
+    key = 0;
+    loop {
+        if key >= 1024 { break; }
+        checksum += (key + 1) * counts[key];
+        key += 1;
+    }
+    println("checksum=" + checksum.toString() + " processed=200000");
+}

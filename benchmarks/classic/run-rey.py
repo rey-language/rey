@@ -44,22 +44,24 @@ def main():
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--registry", type=Path, default=REGISTRY)
+    p.add_argument("--oracle-dir", type=Path)
     p.add_argument("--output", type=Path, default=OUT)
     args = p.parse_args()
     if args.runs < 5 or args.warmups < 1:
         raise SystemExit("runs must be >=5 and warmups >=1")
     registry = json.loads(args.registry.read_text())
     output = args.output.resolve()
+    oracle_dir = args.oracle_dir.resolve() if args.oracle_dir else BUILD / "oracle"
     output.mkdir(parents=True, exist_ok=True)
     builds = {}
     measurements = {}
     for bench in [x for x in args.benches.split(",") if x]:
         specific = HERE / "fixtures/rey" / f"{bench}.rey"
-        source = specific if bench == "fib-recursive" and specific.is_file() else CLASSIC_SOURCE
+        source = specific if specific.is_file() else CLASSIC_SOURCE
         if not source.is_file():
             print(f"{bench}: no Rey fixture", flush=True)
             continue
-        oracle_file = BUILD / "oracle" / f"{bench}.json"
+        oracle_file = oracle_dir / f"{bench}.json"
         oracle_text = json.loads(oracle_file.read_text()).get("checksum") if oracle_file.is_file() else None
         oracle_match = PATTERN.fullmatch(oracle_text or "")
         oracle_checksum = int(oracle_match.group(1)) if oracle_match else None
@@ -111,7 +113,9 @@ def main():
                 else:
                     samples, rsses, errors = [], [], []
                     for i in range(args.warmups + args.runs):
-                        command = ["taskset", "-c", args.cores, "/usr/bin/time", "-v", "--", str(binary), bench]
+                        command = ["taskset", "-c", args.cores, "/usr/bin/time", "-v", "--", str(binary)]
+                        if source == CLASSIC_SOURCE:
+                            command.append(bench)
                         start_run = time.perf_counter()
                         try:
                             proc = subprocess.run(command, capture_output=True, text=True, timeout=3600)
@@ -144,6 +148,14 @@ def main():
                         "processed": oracle_processed,
                         "notes": f"{args.warmups} warmups; timed binary runs pinned with taskset -c {args.cores}; /usr/bin/time -v records peak RSS; signed outputs normalize modulo 2^64 when compared.",
                     }
+                    extra_notes = {
+                        "fasta": "Uses four 16-bit limbs for exact FNV-1a 64-bit updates because Rey v0.4 has no bitwise operators.",
+                        "string-building": "Builds a fixed-length byte vector, then hashes it with four 16-bit limbs for exact FNV-1a 64-bit arithmetic.",
+                        "k-nucleotide": "Uses a direct-address 1024-entry histogram for the full 10-bit 5-mer key space instead of a general hash map.",
+                        "json-ish-parse": "The bundled Rey stdlib has no general JSON parser; this port scans the fixed JSON fixture and parses its id, score, active flag, and name string on every iteration.",
+                    }
+                    if bench in extra_notes:
+                        result["notes"] += " " + extra_notes[bench]
                     if errors:
                         result["errors"] = errors
                     measurements[measurement_key] = dict(result)
