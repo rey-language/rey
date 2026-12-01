@@ -6355,9 +6355,12 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var source = sourceRef(lowerer.sourcePath, lowerer.plan.declaration.span.start, lowerer.plan.declaration.span.end);
     var syscallNumber = 197;
     var flags = 4114;
+    var protValue = 3;
     if lowerTargetOS == "linux-x64" { syscallNumber = 9; flags = 50; }
     else if lowerTargetOS == "linux" || lowerTargetOS == "linux-arm64" { syscallNumber = 222; flags = 50; }
     else if lowerTargetOS == "darwin-x64" { syscallNumber = 33554629; }
+    else if lowerTargetOS == "darwin" || lowerTargetOS == "darwin-arm64" { syscallNumber = 197; }
+    else if lowerTargetOS == "windows-x64" { syscallNumber = 7121; flags = 4; protValue = 12288; }
     var number = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(number.id, syscallNumber, source));
     var address = allocateValue(lowerer, irI64());
@@ -6365,7 +6368,7 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var size = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(size.id, activeGlobalBytes, source));
     var prot = allocateValue(lowerer, irI64());
-    appendInstruction(lowerer, constI64(prot.id, 3, source));
+    appendInstruction(lowerer, constI64(prot.id, protValue, source));
     var flagValue = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(flagValue.id, flags, source));
     var fd = allocateValue(lowerer, irI64());
@@ -6386,7 +6389,8 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var offsetArg = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawFromInt(offsetArg.id, offset.id, source));
     var arguments: Vec<int> = [addressArg.id, sizeArg.id, protArg.id, flagsArg.id, fdArg.id, offsetArg.id];
-    appendInstruction(lowerer, ir.rawSyscall(mapped.id, number.id, arguments, source));
+    if lowerTargetOS == "windows-x64" { appendInstruction(lowerer, ir.rawHostSyscall(mapped.id, number.id, arguments, source)); }
+    else { appendInstruction(lowerer, ir.rawSyscall(mapped.id, number.id, arguments, source)); }
     var mappedBits = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, ir.rawToInt(mappedBits.id, mapped.id, source));
     var matched = allocateValue(lowerer, irBool());
