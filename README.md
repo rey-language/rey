@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" width="128" height="128" alt="Rey Programming Language Logo" />
+  <img src="assets/rey-logo.png" width="128" height="128" alt="Rey Programming Language Logo" />
 </p>
 
 # Rey Programming Language
