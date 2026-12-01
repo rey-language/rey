@@ -14,7 +14,13 @@ def main():
         raise SystemExit("unsupported target: " + target)
     objdump = os.environ.get("LLVM_OBJDUMP", "llvm-objdump")
     def disassemble(path):
-        result = subprocess.run([objdump, "-d", path], capture_output=True, text=True, timeout=60)
+        command = [objdump, "-d"]
+        if target == "linux-arm64":
+            # The minimal ELF writer has no section table; its sole executable
+            # PT_LOAD starts with the ELF/program headers before code at 0x401000.
+            command.extend(["--start-address=0x401000"])
+        command.append(path)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise SystemExit(target + " image disassembly failed: " + result.stderr.strip())
         assembly = result.stdout.lower()
