@@ -60,8 +60,8 @@ func main(): void {
     println(literalScores["initial"]);
 
     var maybe: Option<float> = Option::Some(4.5);
-    var success: Result<float, float> = Result::Ok(5.5);
-    var failure: Result<float, float> = Result::Err(-6.5);
+    var success: Result<float, int> = Result::Ok(5.5);
+    var failure: Result<int, float> = Result::Err(-6.5);
     println(maybe.unwrap());
     println(success.unwrap());
     println(failure.unwrapErr());

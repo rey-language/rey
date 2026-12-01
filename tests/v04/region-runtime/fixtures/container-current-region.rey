@@ -50,6 +50,11 @@ func main(): void {
     var bitResult = __reyRawMap(8);
     __reyRawStoreF64(bitResult, managedVecGetF64(context, floatVector, 1));
     check(__reyRawLoadI64(bitResult) == nanBits);
+    var negativeZeroBits = -9223372036854775808;
+    __reyRawStoreI64(bitSource, negativeZeroBits);
+    managedVecPushF64(context, floatVector, scalarLayout, __reyRawLoadF64(bitSource));
+    __reyRawStoreF64(bitResult, managedVecGetF64(context, floatVector, 2));
+    check(__reyRawLoadI64(bitResult) == negativeZeroBits);
     __reyRawUnmap(bitSource, 8);
     __reyRawUnmap(bitResult, 8);
     check(managedLiveObjects(context) - baselineObjects == integerObjects);
