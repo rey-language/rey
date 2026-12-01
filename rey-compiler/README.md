@@ -1,81 +1,25 @@
-# rey-compiler (bootstrap, v5.0)
+# Rey compiler
 
-A compiler for Rey, written in Rey — the long-term "Rey-in-Rey" bootstrap target.
+The compiler is implemented in Rey. The repository currently keeps a legacy bootstrap-compatible driver alongside the v0.4 direct native driver.
 
-## What this is
+## Entry points
 
-`rey-compiler/` is the start of a self-hosted Rey compiler. It will eventually
-replace the current Rust interpreter (`compiler/v1/`) as the canonical
-implementation. The goal is a compiler that can compile itself.
+| File | Role | Backend |
+| --- | --- | --- |
+| `main.rey` | v0.3.1 seed-compatible compiler and transition bootstrap path | Legacy LLVM IR and Clang bridge with the C runtime |
+| `native-main.rey` | v0.4 native compiler driver | Direct Rey machine-code and executable-image writers |
+| `ir-main.rey` | IR-focused compiler and tooling driver | IR evaluation/emission and native image writers |
 
-## How it fits the roadmap
+The v0.4 native path runs source through the lexer, parser, module loader, type checker, typed IR, verification, and target lowering. Its native backend does not route generated code through LLVM, Clang, an assembler, or an external linker.
 
-| Track | Status | Role |
-|-------|--------|------|
-| `compiler/v1/` | Shipping | Rust interpreter + typechecker + import resolver (v0.x) |
-| `rey-compiler/` | API skeleton | Self-hosted bootstrap compiler (v5.0 target) |
+The Linux x86-64 emitter currently supports a scalar subset. Region-managed aggregates and broader language coverage remain incomplete on that target. The compiler and release status are tracked in [v0.4 release readiness](../docs/V0.4-RELEASE-READINESS.md).
 
-The v1 Rust runtime must be stable enough to host and execute the bootstrap
-compiler before implementation work begins. Until then, `rey-compiler/` holds
-the agreed-upon architecture so we can stabilize types and interfaces early.
+## Memory management
 
-## Current state
+The production managed path uses compiler-inferred regions, conservative placement for uncertain lifetimes, and promotion for values that escape short-lived regions. The current path does not use tracing collection or reference counting. See the [region memory contract](../docs/V0.4-REGION-MEMORY-CONTRACT.md).
 
-**API surface only.** The project defines core types and public function
-signatures across five layers. No implementations yet.
+## Bootstrap status
 
-### File layout
+The native compiler source is staged and compiled through a pinned v0.3.1 seed by [`scripts/v04-selfhost-linux-x64.sh`](../scripts/v04-selfhost-linux-x64.sh). The complete self-host fixed-point and release gates remain in progress. The root `scripts/bootstrap.sh` and `docs/BOOTSTRAP.md` describe the older seed-compatible path; they are not evidence that the v0.4 native release is complete.
 
-```
-rey-compiler/
-├── main.rey                  # Top-level entrypoint types (CompileOptions, etc.)
-└── src/
-    ├── lexer/
-    │   ├── main.rey          # Lexer struct, newLexer(), nextToken(), lexAll()
-    │   └── token.rey         # TokenKind enum, Token struct, LexError
-    ├── parser/
-    │   ├── main.rey          # Parser struct, newParser(), parseProgram()
-    │   └── ast.rey           # Node, Literal, Program types
-    ├── typecheck/
-    │   └── main.rey          # TypeKind, TypeEnv, typecheck()
-    ├── codegen/
-    │   └── main.rey          # IrKind, Backend, lowerToIr(), emit()
-    └── diagnostics/
-        └── main.rey          # Diagnostic, DiagnosticBag helpers
-```
-
-## What's next
-
-Implementation order (each step depends on the previous):
-
-1. **Lexer** — tokenize Rey source into `[Token]` using the TokenKind enum
-2. **Parser** — recursive descent, produces `[Node]` AST from tokens
-3. **Typecheck** — walk the typed AST, resolve names, check assignability
-4. **Codegen** — lower to IR, then emit bytecode / C / LLVM / JS per backend
-5. **Self-host** — compile this compiler with itself, verify round-trip
-
-Each layer will be tested against the v1 Rust interpreter as a reference.
-
-## Building and testing
-
-The bootstrap compiler is written in Rey and runs on `compiler/v1/`:
-
-```bash
-cd compiler/v1
-cargo build --release
-./target/release/rey-v0 ../../rey-compiler/main.rey
-```
-
-(Will only produce output once implementations are added.)
-
-## Contributing
-
-- All work happens on the `codex` branch. Open PRs against `main` when a
-  layer is fully implemented and verified against v1.
-- Match existing Rey style: camelCase identifiers, compact formatting, minimal
-  comments.
-- Every public function signature in the API skeleton is a contract — don't
-  change signatures without updating all dependents and documenting the change
-  in `CHANGELOG.md`.
-- Run v1 tests (`cargo test` in `compiler/v1/`) after any change that touches
-  shared language behavior.
+For language behavior, use [`SPEC.md`](../SPEC.md) and [`syntax.md`](../syntax.md). For compiler work, start with the [execution plan](../docs/V0.4-EXECUTION-PLAN.md) and the contracts linked from it.

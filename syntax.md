@@ -1,14 +1,13 @@
 # Rey language syntax and API reference
 
-> **Repository snapshot:** 2026-10-22; current **rey-compiler** frontend and **std/src** in this checkout.
-> This page describes what the checked-in compiler parses and typechecks, and separately inventories
-> the checked-in standard-library exports. It does not imply that every checked declaration works in
-> every code-generation backend.
+> This page describes the syntax and standard-library exports in the checked-in source. Parser and
+> typechecker behavior is grounded in the [lexer](rey-compiler/src/lexer/main.rey),
+> [parser](rey-compiler/src/parser/main.rey), [typechecker](rey-compiler/src/typecheck/main.rey), and
+> their fixtures. Backend support is target-dependent; the Linux x86-64 backend currently covers a
+> scalar subset. See [v0.4 release readiness](docs/V0.4-RELEASE-READINESS.md) for current limits.
 >
-> The older [SPEC.md](SPEC.md) is the v0.3.0 language contract and explicitly records that implementation may
-> differ. The compiler behavior below was checked against the [lexer](rey-compiler/src/lexer/main.rey),
-> [parser](rey-compiler/src/parser/main.rey), and [typechecker](rey-compiler/src/typecheck/main.rey). The v0.4 managed-IR pipeline is experimental and narrower than the established
-> frontend/backend path.
+> [SPEC.md](SPEC.md) preserves the versioned v0.3.0 language contract. Use this page and the compiler
+> tests for the syntax implemented by the current source.
 
 ## Contents
 

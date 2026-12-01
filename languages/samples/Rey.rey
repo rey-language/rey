@@ -4,34 +4,19 @@ func add(a: int, b: int): int {
     return a + b;
 }
 
-func main(): Void {
-    // typed empty array + methods + builtins
-    var xs: [int] = [];
-    xs.push(1);
-    xs.push(2);
-    println(xs.length());
-    println(len(xs));
+func main(): void {
+    var values: Vec<int> = [];
+    values.push(add(1, 2));
+    values.push(4);
 
-    // dictionaries + property access
-    var user = {name: "Rey", id: 42};
-    if (user.id > 10) {
-        println("ok");
+    var total = 0;
+    for value in values {
+        total += value;
+    }
+
+    if total > 0 {
+        println("sum = {total}");
     } else {
-        println("no");
+        println("empty");
     }
-
-    // loops + range + break/continue
-    var sum: int = 0;
-    for i in range(1, 10) {
-        if (i == 3) { continue; }
-        if (i == 6) { break; }
-        sum = sum + i;
-    }
-    println(sum);
-
-    while (sum > 0) {
-        sum = sum - 1;
-    }
-
-    println(add(2, 3));
 }

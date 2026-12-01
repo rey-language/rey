@@ -1,6 +1,6 @@
 # Rey Standard Library Architecture
 
-This document describes the current shape of `std`, the boundaries between Rey code and host capabilities, how imports resolve, and a staged path for growth. It targets the **Rey v0.3.0** language and compiler. The roadmap is directional: a listed module or capability is not implemented until it exists under `src/` and is documented as available.
+This document describes the current shape of `std`, its host boundaries, import behavior, and possible growth. Module source availability does not guarantee support in every compiler backend; see the v0.4 release-readiness notes for target limits.
 
 ## Purpose and design principles
 
@@ -16,7 +16,7 @@ Make ordinary command-line and filesystem work direct: paths, environment variab
 
 ### Type safety and honest contracts
 
-Public APIs should communicate accepted values and results in their signatures. Prefer specific lowercase primitive and applied types supported by Rey v0.3, and avoid `any` when a useful type is available. Several existing wrappers still use broad or inferred types, reflecting the current language/runtime boundary; new APIs should improve clarity without claiming guarantees the implementation cannot provide. Document sentinels, errors, units, byte behavior, and other observable semantics.
+Public APIs should communicate accepted values and results in their signatures. Prefer specific lowercase primitive and applied types supported by the current Rey language, and avoid `any` when a useful type is available. Several existing wrappers still use broad or inferred types, reflecting the current language/runtime boundary; new APIs should improve clarity without claiming guarantees the implementation cannot provide. Document sentinels, errors, units, byte behavior, and other observable semantics.
 
 ### Contributor and agent accessibility
 
@@ -90,7 +90,7 @@ Each `src/<module>/main.rey` is the importable module entry point. Its `pub` dec
 | `std::fmt` | Pure Rey placeholder substitution, string padding, and integer radix conversion | Placeholders in source string literals must use doubled braces to avoid Rey string interpolation. |
 | `std::math` | Rey helpers plus compiler math built-ins for selected operations | Numerical accuracy and input-domain behavior depend on the operation; see source/tests. |
 | `std::string` | Pure Rey string manipulation | Current helpers operate on Rey's string/index semantics; do not assume Unicode grapheme-aware indexing. |
-| `std::collections` | Rey functions over built-in `Vec` and `HashMap` values | Callback helpers operate on dynamic values because general user-defined generics are not part of v0.3. |
+| `std::collections` | Rey functions over built-in `Vec` and `HashMap` values | Callback helpers operate on dynamic values because the current language does not provide general user-defined generics. |
 | `std::fs` | Thin Rey wrappers over runtime filesystem built-ins | Needs filesystem access and inherits host path/permission behavior. |
 | `std::io` | ANSI terminal output and formatting helpers | Color escape sequences may not be interpreted by every output destination. |
 | `std::process` | Thin wrappers over runtime process/environment functions | Command execution uses a platform shell; treat command text and quoting accordingly. |
@@ -110,14 +110,16 @@ Each `src/<module>/main.rey` is the importable module entry point. Its `pub` dec
 | `std::compress` | Pure Rey run-length encoding and shell-backed gzip/tar wrappers | System wrappers require a POSIX shell and the corresponding commands on `PATH`. |
 | `std::image` | Packed RGB vector storage and P3 PPM serialization in Rey | File output uses runtime filesystem access; bitmap decoding and binary formats are not included. |
 | `std::mem` | Primitive size constants and bounded views/copies over Rey vectors | `Span` is a vector-backed view, not a raw pointer; copy validates ranges and supports overlap. |
-| `std::sync` | Shared-value wrappers for integers, a nonblocking lock state, and a FIFO vector queue | v0.3 has no threads; the APIs provide no cross-thread atomicity, blocking, or memory ordering. |
+| `std::sync` | Shared-value wrappers for integers, a nonblocking lock state, and a FIFO vector queue | these wrappers do not provide cross-thread atomicity, blocking, or memory-order guarantees. |
 | `std::net` | Address formatting and validation plus `ping` through `std::process` | Ping requires the host command and network/host permission; TCP and UDP sockets are not implemented. |
 
 Keep these boundaries visible. For example, code that only trims text should remain pure Rey, while a network request is expected to say what executable or runtime support it needs.
 
-## Module resolution
+## Legacy module resolution
 
-For an installed standard library at `$HOME/.reyc/std`, the compiler uses its `src/` directory as the standard module root. The mapping is:
+The seed-compatible `rey-compiler/main.rey` driver resolves `std::...` imports under `$HOME/.reyc/std/src`. The v0.3.1 installer copies the standard library under `$HOME/.rey/std` and sets `REY_STD_PATH`; the legacy resolver documented here does not read that variable. The v0.4 `native-main.rey` driver embeds the checked-in standard library by default and accepts `--std-root` as an override.
+
+For the legacy driver, a standard library at `$HOME/.reyc/std` maps as follows:
 
 | Rey import | Resolved module entry point |
 |---|---|
@@ -137,11 +139,11 @@ For an installed standard library at `$HOME/.reyc/std`, the compiler uses its `s
 
 In general, the compiler removes the leading `std::`, converts the remaining `::` separators to directory separators, and looks for that module directory's `main.rey`. Thus `std::a::b` maps to `$HOME/.reyc/std/src/a/b/main.rey`. `$HOME/.reyc/std` may be a directory or a symlink to a checkout; it is the package root, while `src/` is the module source root.
 
-The v0.3 resolver also checks importer-relative and project-local candidates before the installed standard-library path. Avoid defining a project-local path that shadows a `std::...` module when you intend to exercise the installed standard library. When an import fails, first verify the resolved source exists at the expected path, then inspect the compiler's import error before changing code.
+The current resolver also checks importer-relative and project-local candidates before the installed standard-library path. Avoid defining a project-local path that shadows a `std::...` module when you intend to exercise the installed standard library. When an import fails, first verify the resolved source exists at the expected path, then inspect the compiler's import error before changing code.
 
 ## API and compatibility rules
 
-- Use `pub func` for public functions. `export` is not the visibility form for v0.3 code.
+- Use `pub func` for public functions. `export` is not a valid visibility modifier in the current syntax.
 - Use lowercase primitive types such as `string` and `void`; public signatures should make inputs and outputs obvious.
 - Keep helper functions private unless callers have a real use for them.
 - Treat published function names and observable edge behavior as API. Explain a breaking change and coordinate it rather than silently changing it.
@@ -149,7 +151,7 @@ The v0.3 resolver also checks importer-relative and project-local candidates bef
 - Add implementation and focused executable tests together. Keep the module README and root matrix current.
 - New host interactions or external dependencies need a reason, explicit requirements, and a test strategy that does not make ordinary local development surprising.
 
-Rey v0.3 has built-in vectors, string-keyed hash maps, options, and results, but it does not provide general user-defined generic functions/types. Prefer the strongest supported signature without inventing unsupported abstractions. Revisit those APIs as the language gains expressive type features.
+Rey has built-in vectors, string-keyed hash maps, options, and results, but it does not provide general user-defined generic functions or types. Prefer the strongest supported signature without inventing unsupported abstractions. Revisit those APIs as the language gains expressive type features.
 
 ## Test model
 
@@ -177,7 +179,7 @@ Keep the current foundation dependable and approachable: `math`, `string`, `coll
 
 ### Tier 2 — typed data and time foundations
 
-The first `json` and `time` helpers now establish narrow starting points. Next, design any parser and clock/measurement APIs around explicit contracts before adding convenience layers. For JSON, settle representation, parse failure reporting, and string/number semantics using the types v0.3 can honestly express. For time, settle units, clock source, UTC conventions, and deterministic testing. Additional capability may need compiler/runtime support first.
+The first `json` and `time` helpers now establish narrow starting points. Next, design any parser and clock/measurement APIs around explicit contracts before adding convenience layers. For JSON, settle representation, parse failure reporting, and string/number semantics using the types currently available in the language. For time, settle units, clock source, UTC conventions, and deterministic testing. Additional capability may need compiler/runtime support first.
 
 ### Tier 3 — reliable integration primitives
 
@@ -189,4 +191,4 @@ Only after core types, errors, and integration boundaries can support them, cons
 
 ## Extending the architecture
 
-For a new module, begin with a short design note: who needs it, the smallest useful API, its runtime or external requirements, how errors are represented, and how behavior will be tested. Then follow [`CONTRIBUTING.md`](CONTRIBUTING.md), create `src/<module>/main.rey` and its README, add tests under `tests/<module>/`, and update the root matrix. Keep the first review focused; defer speculative convenience methods until there is a real use case.
+For a new module, begin with a short design note: who needs it, the smallest useful API, its runtime or external requirements, how errors are represented, and how behavior will be tested. Then follow [`CONTRIBUTING.md`](../CONTRIBUTING.md), create `src/<module>/main.rey` and its README, add tests under `tests/<module>/`, and update the root matrix. Keep the first review focused; defer speculative convenience methods until there is a real use case.

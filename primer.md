@@ -1,5 +1,8 @@
 # Primer — rey-lang
 
+> **Historical development log:** entries below preserve dated v0.3/v0.4 work notes, including superseded measurements and incomplete builds. They are not the current user guide or release status. Use [README.md](README.md), [SPEC.md](SPEC.md), and [v0.4 release readiness](docs/V0.4-RELEASE-READINESS.md) for current information.
+
+
 ## Current session — 2026-11-05
 
 - User asked to open and merge the current v4 branch PR. The checkout is `codex-v0.4`; origin's default branch is `master` (there is no `main`), and the user authorized using the default. Commit `b164516` records the current 213-file change; follow-up primer commit `542548c` was pushed to origin. The compare page reports the branches are mergeable, but GitHub is signed out in the available browser, so no PR has been opened yet.

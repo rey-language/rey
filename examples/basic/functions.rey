@@ -1,10 +1,10 @@
 // functions: defaults, variadic, lambdas
 
-func greet(name: String, punctuation: String = "!"): Void {
+func greet(name: string, punctuation: string = "!"): void {
     println("hello, " + name + punctuation);
 }
 
-func sum(nums:...int): int {
+func sum(nums: ...int): int {
     var total = 0;
     for n in nums {
         total += n;
@@ -12,7 +12,7 @@ func sum(nums:...int): int {
     return total;
 }
 
-func main(): Void {
+func main(): void {
     greet("world");       // hello, world!
     greet("rey", "...");  // hello, rey...
 

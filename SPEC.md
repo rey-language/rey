@@ -1,8 +1,8 @@
-# Rey Language Specification — v0.3.0
+# Rey Language Specification — v0.3.0 baseline
 
-**Status:** canonical language contract for Rey 0.3.0.  
-**Authority:** this file and `docs/V0.3-CHARTER.md` supersede `syntax.md` and every file in `spec/`. Those files remain historical, non-normative material.  
-**Scope:** this specifies the v0.3 language, not a claim that every feature is implemented. Implementation gaps noted below are not alternate rules.
+**Status:** versioned language contract for Rey 0.3.0, retained as a compatibility and design baseline.
+**Current implementation reference:** [`syntax.md`](syntax.md) describes syntax in the current compiler sources; compiler fixtures record supported behavior.
+**Scope:** this file records the v0.3 language contract. It does not describe the v0.4 native backend or region memory implementation, and it is not by itself evidence that a feature is implemented on every target.
 
 ## 1. Vocabulary and source files
 

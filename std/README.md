@@ -1,6 +1,6 @@
 # Rey Standard Library (`std`)
 
-The Rey Standard Library (`std`) provides the foundational, high-performance building blocks for Rey applications and compilers. This guide targets the **Rey language v0.3.0** syntax and runtime.
+The Rey Standard Library (`std`) contains reusable modules for Rey programs. Its source uses the current documented syntax; support for each module still depends on the compiler target and runtime. The v0.4 toolchain is not yet released.
 
 Organized under [`src/`](src/), all 28 standard modules can be imported directly:
 ```rey

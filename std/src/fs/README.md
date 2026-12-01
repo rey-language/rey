@@ -1,6 +1,6 @@
 # std::fs
 
-Filesystem and path helpers for Rey v0.3. Import with `import std::fs;`.
+Filesystem and path helpers for Rey. Import with `import std::fs;`.
 Filesystem operations delegate to compiler builtins; `cleanPath` is lexical
 and does not check whether a path exists or resolve symlinks.
 

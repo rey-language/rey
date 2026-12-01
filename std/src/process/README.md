@@ -1,6 +1,6 @@
 # std::process
 
-Process and environment helpers for Rey v0.3. Import with
+Process and environment helpers for Rey. Import with
 `import std::process;`.
 
 - `args(): Vec<string>` returns command-line arguments.

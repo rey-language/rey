@@ -1,5 +1,7 @@
 # Rey v0.3 compiler and runtime contracts
 
+> **Historical contract:** this document records the v0.3 compiler/runtime design. It is not the current v0.4 backend or memory-management status. Use [`syntax.md`](../syntax.md), the v0.4 contracts, and [release readiness](V0.4-RELEASE-READINESS.md) for current implementation details.
+
 Status: interface handoff for Phase B, checked against `SPEC.md`, the charter,
 and source files listed at the end. SPEC/charter are language authority. This
 document distinguishes **CURRENT** source facts from **PROPOSED** typed-AST/

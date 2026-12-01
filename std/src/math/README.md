@@ -1,6 +1,6 @@
 # std::math
 
-Math utilities for Rey v0.3. Public constants are exposed as functions because `pub const` is not supported.
+Math utilities for Rey. Public constants are exposed as functions because `pub const` is not supported.
 
 ## Number helpers
 

@@ -1,5 +1,7 @@
 # Native compiler bootstrap
 
+> **Scope:** `scripts/bootstrap.sh` documents the seed-compatible `main.rey` path. It uses the Rust oracle and builds the legacy LLVM/Clang runtime; it is not the v0.4 direct native backend. The native driver is `rey-compiler/native-main.rey`; its Linux x86-64 stage chain is `scripts/v04-selfhost-linux-x64.sh`. The v0.4 self-host fixed point and release gates remain in progress. See [release readiness](V0.4-RELEASE-READINESS.md).
+
 Run the complete gate from any working directory:
 
 ```sh

@@ -1,6 +1,6 @@
 # `std::cli`
 
-Command-line helpers for Rey v0.3. Import with `import std::cli;`.
+Command-line helpers for Rey. Import with `import std::cli;`.
 
 `parseArgs(args: Vec<string>): any` returns a map with three entries:
 

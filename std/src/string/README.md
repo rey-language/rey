@@ -68,5 +68,5 @@ if maybePort.isSome() {
 - `parseInt` accepts an optional sign and decimal digits only. `parseFloat`
   accepts an optional sign and one decimal point; neither parser accepts exponents
   or trailing non-whitespace characters.
-- Numeric parsers return an `Option` wrapped in `any` because Rey v0.3 does not
-  expose a typed result signature for these hand-written parsers.
+- Numeric parsers return an `Option` wrapped in `any` because these hand-written parser functions currently declare their result as
+  `any`.
