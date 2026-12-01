@@ -1,4 +1,4 @@
-import containers::{managedVecCapacity, managedVecCreate, managedVecLength};
+import containers::{managedVecCapacity, managedVecCreate, managedVecGetF64, managedVecLength, managedVecPushF64, managedVecPushI64};
 import layout::{layoutRegisterFixed, layoutRegisterVariable, layoutRegistryCreate, layoutRegistryRelease};
 import managed::{managedCreate, managedCurrentRegion, managedDestroy, managedLiveObjects, managedLivePayloadBytes, managedProgramRegion, managedRegionCreate, managedRegionEnd, managedRegionGroupCount, managedRegionObjectCount, managedRegionRequestedBytes, managedRegionUsedBytes, managedRequestedObjectBytes};
 
@@ -13,10 +13,56 @@ func main(): void {
     var headerLayout = layoutRegisterFixed(registry, 8, offsets, 1);
     __reyRawUnmap(offsets, 8);
     var dataLayout = layoutRegisterVariable(registry, 8, __reyRawNull(), 0, 2);
+    var scalarLayout = layoutRegisterVariable(registry, 8, __reyRawNull(), 0, 1);
     var context = managedCreate(registry);
     var program = managedProgramRegion(context);
     var child = managedRegionCreate(context);
     check(__reyRawEqual(managedCurrentRegion(context), child));
+
+    // Integer and float vector elements must consume the same managed slots.
+    // Float payload bits are scalar data and must not become traced references.
+    var baselineObjects = managedLiveObjects(context);
+    var baselinePayloadBytes = managedLivePayloadBytes(context);
+    var baselineRequestedBytes = managedRequestedObjectBytes(context);
+    var integerRegion = managedRegionCreate(context);
+    var integerVector = managedVecCreate(context, headerLayout, scalarLayout, 4);
+    managedVecPushI64(context, integerVector, scalarLayout, 42);
+    var integerObjects = managedLiveObjects(context) - baselineObjects;
+    var integerPayloadBytes = managedLivePayloadBytes(context) - baselinePayloadBytes;
+    var integerRequestedBytes = managedRequestedObjectBytes(context) - baselineRequestedBytes;
+    var integerRegionObjects = managedRegionObjectCount(context);
+    var integerRegionUsedBytes = managedRegionUsedBytes(context);
+    var integerRegionRequestedBytes = managedRegionRequestedBytes(context);
+    check(integerObjects == 2);
+    managedRegionEnd(context, integerRegion);
+    check(managedLiveObjects(context) == baselineObjects);
+    check(managedLivePayloadBytes(context) == baselinePayloadBytes);
+    check(managedRequestedObjectBytes(context) == baselineRequestedBytes);
+
+    var floatRegion = managedRegionCreate(context);
+    var floatVector = managedVecCreate(context, headerLayout, scalarLayout, 4);
+    managedVecPushF64(context, floatVector, scalarLayout, 3.25);
+    var nanBits = 9221120237041090626;
+    var bitSource = __reyRawMap(8);
+    __reyRawStoreI64(bitSource, nanBits);
+    var payloadNaN = __reyRawLoadF64(bitSource);
+    managedVecPushF64(context, floatVector, scalarLayout, payloadNaN);
+    var bitResult = __reyRawMap(8);
+    __reyRawStoreF64(bitResult, managedVecGetF64(context, floatVector, 1));
+    check(__reyRawLoadI64(bitResult) == nanBits);
+    __reyRawUnmap(bitSource, 8);
+    __reyRawUnmap(bitResult, 8);
+    check(managedLiveObjects(context) - baselineObjects == integerObjects);
+    check(managedLivePayloadBytes(context) - baselinePayloadBytes == integerPayloadBytes);
+    check(managedRequestedObjectBytes(context) - baselineRequestedBytes == integerRequestedBytes);
+    check(managedRegionObjectCount(context) == integerRegionObjects);
+    check(managedRegionUsedBytes(context) == integerRegionUsedBytes);
+    check(managedRegionRequestedBytes(context) == integerRegionRequestedBytes);
+    managedRegionEnd(context, floatRegion);
+    check(managedLiveObjects(context) == baselineObjects);
+    check(managedLivePayloadBytes(context) == baselinePayloadBytes);
+    check(managedRequestedObjectBytes(context) == baselineRequestedBytes);
+
     var vector = managedVecCreate(context, headerLayout, dataLayout, 1);
     check(managedVecLength(context, vector) == 0);
     check(managedVecCapacity(context, vector) == 1);
