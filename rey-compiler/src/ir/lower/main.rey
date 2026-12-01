@@ -4610,15 +4610,13 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
     var maybeInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
     if maybeInfo != null {
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
-    if !lowerer.managed {
-        match callExpr.callee {
-            Expr::FieldAccess(access) => {
-                if access.name == "toInt" || access.name == "toFloat" {
-                    return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
-                }
-            },
-            _ => {},
-        }
+    match callExpr.callee {
+        Expr::FieldAccess(access) => {
+            if (info.receiverType.kind == kindInt || info.receiverType.kind == kindFloat) && (access.name == "toInt" || access.name == "toFloat") {
+                return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
+            }
+        },
+        _ => {},
     }
     var maybeSymbol = info.symbol;
     if maybeSymbol != null {
