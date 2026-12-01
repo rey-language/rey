@@ -1,0 +1,338 @@
+import std::math;
+
+func fib(n: int): int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func nbody(steps: int): int {
+    var p: Vec<float> = [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    var v: Vec<float> = [0.0, -0.15, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.0];
+    var step = 0;
+    while step < steps {
+        var i = 0;
+        while i < 3 {
+            var j = i + 1;
+            while j < 3 {
+                var dx = p[j * 3] - p[i * 3];
+                var dy = p[j * 3 + 1] - p[i * 3 + 1];
+                var dz = p[j * 3 + 2] - p[i * 3 + 2];
+                var d2 = dx * dx + dy * dy + dz * dz;
+                var scale = 0.001 / (d2 * math.sqrt(d2));
+                v[i * 3] += dx * scale; v[j * 3] -= dx * scale;
+                v[i * 3 + 1] += dy * scale; v[j * 3 + 1] -= dy * scale;
+                v[i * 3 + 2] += dz * scale; v[j * 3 + 2] -= dz * scale;
+                j += 1;
+            }
+            i += 1;
+        }
+        var k = 0;
+        while k < 9 { p[k] += v[k]; k += 1; }
+        step += 1;
+    }
+    var energy = 0.0;
+    var i = 0;
+    while i < 3 {
+        energy += 0.5 * (v[i * 3] * v[i * 3] + v[i * 3 + 1] * v[i * 3 + 1] + v[i * 3 + 2] * v[i * 3 + 2]);
+        var j = i + 1;
+        while j < 3 {
+            var dx = p[j * 3] - p[i * 3];
+            var dy = p[j * 3 + 1] - p[i * 3 + 1];
+            var dz = p[j * 3 + 2] - p[i * 3 + 2];
+            energy -= 1.0 / math.sqrt(dx * dx + dy * dy + dz * dz);
+            j += 1;
+        }
+        i += 1;
+    }
+    if energy < 0.0 { return (energy * 1000000000.0 - 0.5).toInt(); }
+    return (energy * 1000000000.0 + 0.5).toInt();
+}
+
+func spectralA(i: int, j: int): float {
+    var q = i + j;
+    return 1.0 / (q * (q + 1) / 2 + i + 1).toFloat();
+}
+func spectralNorm(n: int): int {
+    var u: Vec<float> = Vec.new(); var v: Vec<float> = Vec.new();
+    var i = 0;
+    while i < n { u.push(1.0); v.push(0.0); i += 1; }
+    var iter = 0;
+    while iter < 10 {
+        i = 0;
+        while i < n {
+            var sum = 0.0; var j = 0;
+            while j < n { sum += spectralA(i, j) * u[j]; j += 1; }
+            v[i] = sum; i += 1;
+        }
+        i = 0;
+        while i < n {
+            var sum = 0.0; var j = 0;
+            while j < n { sum += spectralA(j, i) * v[j]; j += 1; }
+            u[i] = sum; i += 1;
+        }
+        iter += 1;
+    }
+    var vv = 0.0; var uu = 0.0; i = 0;
+    while i < n { vv += v[i] * v[i]; uu += u[i] * u[i]; i += 1; }
+    return (math.sqrt(vv / uu) * 1000000000000.0 + 0.5).toInt();
+}
+
+func mandelbrot(n: int): int {
+    var inside = 0; var y = 0;
+    while y < n {
+        var ci = 2.0 * y.toFloat() / n.toFloat() - 1.0;
+        var x = 0;
+        while x < n {
+            var cr = 2.5 * x.toFloat() / n.toFloat() - 2.0;
+            var zr = 0.0; var zi = 0.0; var it = 0;
+            while zr * zr + zi * zi <= 4.0 && it < 50 {
+                var nr = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci; zr = nr; it += 1;
+            }
+            if it == 50 { inside += 1; }
+            x += 1;
+        }
+        y += 1;
+    }
+    return inside;
+}
+
+struct Tree { pub left: Option<Tree>, pub right: Option<Tree> }
+func makeTree(depth: int): Option<Tree> {
+    if depth == 0 { return Option.None(); }
+    return Option.Some(Tree { left: makeTree(depth - 1), right: makeTree(depth - 1) });
+}
+func checkTree(tree: Option<Tree>): int {
+    if tree.isSome() {
+        var node = tree.unwrap();
+        return 1 + checkTree(node.left) + checkTree(node.right);
+    }
+    return 1;
+}
+func binaryTrees(depth: int): int {
+    var total = 0; var d = 4;
+    while d <= depth {
+        var reps = 1; var exponent = depth - d + 4; var i = 0;
+        while exponent > 0 { reps *= 2; exponent -= 1; }
+        while i < reps { var tree = makeTree(d); total += checkTree(tree); i += 1; }
+        d += 2;
+    }
+    return total;
+}
+
+func reversePrefix(a: Vec<int>, n: int): void {
+    var i = 0; var j = n - 1;
+    while i < j { var t = a[i]; a[i] = a[j]; a[j] = t; i += 1; j -= 1; }
+}
+func fannkuch(n: int): int {
+    var p: Vec<int> = Vec.new(); var q: Vec<int> = Vec.new(); var count: Vec<int> = Vec.new();
+    var i = 0; while i < n { p.push(i); q.push(0); count.push(0); i += 1; }
+    var sign = 1; var maxf = 0; var r = n; var sum = 0;
+    loop {
+        while r != 1 { count[r - 1] = r; r -= 1; }
+        if p[0] != 0 {
+            i = 0; while i < n { q[i] = p[i]; i += 1; }
+            var flips = 0;
+            while q[0] != 0 { var k = q[0]; reversePrefix(q, k + 1); flips += 1; }
+            if flips > maxf { maxf = flips; }
+            sum += sign * flips;
+        }
+        loop {
+            if r == n { return maxf * 4294967296 + sum; }
+            var first = p[0]; i = 0;
+            while i < r { p[i] = p[i + 1]; i += 1; }
+            p[r] = first; count[r] -= 1;
+            if count[r] > 0 { break; }
+            r += 1;
+        }
+        sign = 0 - sign;
+    }
+    return 0;
+}
+
+func xorPositive(a0: int, b0: int): int {
+    var a = a0; var b = b0; var result = 0; var place = 1;
+    while a > 0 || b > 0 {
+        if a % 2 != b % 2 { result += place; }
+        a = a / 2; b = b / 2; place *= 2;
+    }
+    return result;
+}
+func fnvStart(): Vec<int> {
+    var hash: Vec<int> = Vec.new();
+    hash.push(1939669891); hash.push(342167472);
+    return hash;
+}
+func fnvByte(hash: Vec<int>, byte: int): void {
+    var low = hash[0]; var high = hash[1];
+    var lowByte = low % 256;
+    low = low - lowByte + xorPositive(lowByte, byte);
+    var product = low * 435;
+    var nextLow = product % 4294967296;
+    var carry = product / 4294967296;
+    var nextHigh = (high * 435 + low * 256 + carry) % 4294967296;
+    hash[0] = nextLow; hash[1] = nextHigh;
+}
+func fnvValue(hash: Vec<int>): int {
+    var high = hash[1];
+    if high >= 2147483648 { high -= 4294967296; }
+    return high * 4294967296 + hash[0];
+}
+
+func fasta(n: int): int {
+    var state = 1; var h = fnvStart(); var i = 0;
+    while i < n {
+        state = (state * 48271) % 2147483647;
+        var byte = 84;
+        if state % 4 == 1 { byte = 67; } else if state % 4 == 2 { byte = 71; } else if state % 4 == 3 { byte = 84; } else { byte = 65; }
+        fnvByte(h, byte);
+        i += 1;
+    }
+    return fnvValue(h);
+}
+
+func knucleotide(n: int): int {
+    var counts: HashMap<string, int> = HashMap.new(); var state = 1; var code = 0; var i = 0;
+    while i < n {
+        state = (state * 48271) % 2147483647;
+        code = (code * 4 + state % 4) % 1024;
+        if i >= 4 {
+            var key = code.toString();
+            if counts.has(key) { counts.set(key, counts.get(key) + 1); } else { counts.set(key, 1); }
+        }
+        i += 1;
+    }
+    var sum = 0; var codeValue = 0;
+    while codeValue < 1024 {
+        var key = codeValue.toString();
+        if counts.has(key) { sum += (codeValue + 1) * counts.get(key); }
+        codeValue += 1;
+    }
+    return sum;
+}
+
+func matmul(n: int): int {
+    var a: Vec<float> = Vec.new(); var b: Vec<float> = Vec.new(); var i = 0;
+    while i < n * n { a.push(0.0); b.push(0.0); i += 1; }
+    i = 0;
+    while i < n { var k = 0; while k < n { a[i * n + k] = ((i * 17 + k * 13) % 101).toFloat() / 101.0; k += 1; } i += 1; }
+    var k = 0;
+    while k < n { var j = 0; while j < n { b[k * n + j] = ((k * 7 + j * 19) % 103).toFloat() / 103.0; j += 1; } k += 1; }
+    var total = 0.0; i = 0;
+    while i < n { var j = 0; while j < n { var s = 0.0; k = 0; while k < n { s += a[i * n + k] * b[k * n + j]; k += 1; } total += s * (1 + (i * n + j) % 17).toFloat(); j += 1; } i += 1; }
+    return (total * 1000000.0 + 0.5).toInt();
+}
+
+func sieve(n: int): int {
+    var prime: Vec<int> = Vec.new(); var i = 0; while i <= n { prime.push(1); i += 1; }
+    prime[0] = 0; prime[1] = 0; i = 2;
+    while i * i <= n { if prime[i] != 0 { var j = i * i; while j <= n { prime[j] = 0; j += i; } } i += 1; }
+    var count = 0; var sum = 0; i = 2;
+    while i <= n { if prime[i] != 0 { count += 1; sum += i; } i += 1; }
+    return count * 4294967296 + sum;
+}
+
+func makeValues(n: int): Vec<int> {
+    var a: Vec<int> = Vec.new(); var state = 1; var i = 0;
+    while i < n { state = (state * 48271) % 2147483647; a.push(state); i += 1; }
+    return a;
+}
+func sortChecksum(a: Vec<int>): int {
+    var sum = 0; var i = 0;
+    while i < a.len() { if i > 0 && a[i - 1] > a[i] { exit(3); } sum += a[i]; i += 1; }
+    var high = sum % 4294967296;
+    if high >= 2147483648 { high -= 4294967296; }
+    return high * 4294967296 + xorPositive(a[0], a[a.len() - 1]);
+}
+func quickRange(a: Vec<int>, lo0: int, hi0: int): void {
+    var lo = lo0; var hi = hi0;
+    while lo < hi {
+        var pivot = a[(lo + hi) / 2]; var i = lo; var j = hi;
+        while i <= j {
+            while a[i] < pivot { i += 1; }
+            while a[j] > pivot { j -= 1; }
+            if i <= j { var t = a[i]; a[i] = a[j]; a[j] = t; i += 1; j -= 1; }
+        }
+        if j - lo < hi - i {
+            if i < hi { quickRange(a, i, hi); }
+            hi = j;
+        } else {
+            if lo < j { quickRange(a, lo, j); }
+            lo = i;
+        }
+    }
+}
+func quicksort(n: int): int { var a = makeValues(n); quickRange(a, 0, n - 1); return sortChecksum(a); }
+func mergeRuns(a: Vec<int>, tmp: Vec<int>, lo: int, mid: int, hi: int): void {
+    var i = lo; var j = mid; var k = lo;
+    while i < mid && j < hi { if a[i] <= a[j] { tmp[k] = a[i]; i += 1; } else { tmp[k] = a[j]; j += 1; } k += 1; }
+    while i < mid { tmp[k] = a[i]; i += 1; k += 1; }
+    while j < hi { tmp[k] = a[j]; j += 1; k += 1; }
+}
+func mergesort(n: int): int {
+    var a = makeValues(n); var tmp: Vec<int> = Vec.new(); var i = 0; while i < n { tmp.push(0); i += 1; }
+    var width = 1;
+    while width < n {
+        var lo = 0;
+        while lo < n { var mid = lo + width; if mid > n { mid = n; } var hi = lo + 2 * width; if hi > n { hi = n; } mergeRuns(a, tmp, lo, mid, hi); lo += 2 * width; }
+        var hold = a; a = tmp; tmp = hold; width *= 2;
+    }
+    return sortChecksum(a);
+}
+
+func stringBuild(n: int): int {
+    var bytes: Vec<int> = Vec.new(); var i = 0; var h = fnvStart();
+    while i < n { bytes.push(32 + (i * 17 + 11) % 95); i += 1; }
+    i = 0; while i < n { fnvByte(h, bytes[i]); i += 1; }
+    return fnvValue(h);
+}
+
+func jsonParse(n: int): int {
+    var text = """{{"id":12345,"score":678,"active":true,"name":"rey"}}""";
+    var total = 0; var i = 0;
+    while i < n {
+        var start = 6; var id = 0;
+        while start < text.len() && text[start] >= '0' && text[start] <= '9' { id = id * 10 + (int(text[start]) - 48); start += 1; }
+        start = 20; var score = 0;
+        while start < text.len() && text[start] >= '0' && text[start] <= '9' { score = score * 10 + (int(text[start]) - 48); start += 1; }
+        total += id + score + 1 + 3; i += 1;
+    }
+    return total;
+}
+
+func inputSize(name: string): int {
+    if name == "fib-recursive" { return 35; }
+    if name == "n-body" { return 1000; }
+    if name == "spectral-norm" { return 100; }
+    if name == "mandelbrot" { return 250; }
+    if name == "binary-trees" { return 15; }
+    if name == "fannkuch-redux" { return 8; }
+    if name == "fasta" || name == "k-nucleotide" { return 200000; }
+    if name == "float-matmul" { return 96; }
+    if name == "sieve" { return 2000000; }
+    if name == "quicksort-10m" || name == "mergesort-10m" { return 10000000; }
+    if name == "string-building" { return 500000; }
+    return 100000;
+}
+func runBenchmark(name: string): int {
+    if name == "fib-recursive" { return fib(35); }
+    if name == "n-body" { return nbody(1000); }
+    if name == "spectral-norm" { return spectralNorm(100); }
+    if name == "mandelbrot" { return mandelbrot(250); }
+    if name == "binary-trees" { return binaryTrees(15); }
+    if name == "fannkuch-redux" { return fannkuch(8); }
+    if name == "fasta" { return fasta(200000); }
+    if name == "k-nucleotide" { return knucleotide(200000); }
+    if name == "float-matmul" { return matmul(96); }
+    if name == "sieve" { return sieve(2000000); }
+    if name == "quicksort-10m" { return quicksort(10000000); }
+    if name == "mergesort-10m" { return mergesort(10000000); }
+    if name == "string-building" { return stringBuild(500000); }
+    return jsonParse(100000);
+}
+func main(): void {
+    var values = args();
+    if values.len() != 2 { exit(2); }
+    var name = values[1];
+    println("checksum=" + runBenchmark(name).toString() + " processed=" + inputSize(name).toString());
+}
