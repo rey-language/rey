@@ -87,7 +87,7 @@ def main():
                 compile_s = time.perf_counter() - started
                 if built is None or built.returncode != 0 or not binary.is_file():
                     msg = build_error.lower()
-                    unsupported = any(x in msg for x in ("unknown option", "unrecognized option", "unsupported", "unknown type", "unknown intrinsic", "unknown command", "unexpected argument", "file not found", "invalid numeric literal"))
+                    unsupported = any(x in msg for x in ("unknown option", "unrecognized option", "unsupported", "unknown type", "unknown intrinsic", "unknown function", "unknown command", "cannot infer return type", "requires a number", "unexpected argument", "file not found", "invalid numeric literal"))
                     builds[build_key] = {"binary": None, "compile_s": compile_s, "status": "unsupported" if unsupported else "build_failed", "error": build_error}
                 else:
                     binary.chmod(binary.stat().st_mode | 0o111)

@@ -158,23 +158,37 @@ func xorPositive(a0: int, b0: int): int {
     }
     return result;
 }
-func xorLowByte(value: int, byte: int): int {
-    var low = value % 256;
-    if low < 0 { low += 256; }
-    var high = (value - low) / 256;
-    return high * 256 + xorPositive(low, byte);
+func fnvStart(): Vec<int> {
+    var hash: Vec<int> = Vec.new();
+    hash.push(1939669891); hash.push(342167472);
+    return hash;
+}
+func fnvByte(hash: Vec<int>, byte: int): void {
+    var low = hash[0]; var high = hash[1];
+    var lowByte = low % 256;
+    low = low - lowByte + xorPositive(lowByte, byte);
+    var product = low * 435;
+    var nextLow = product % 4294967296;
+    var carry = product / 4294967296;
+    var nextHigh = (high * 435 + low * 256 + carry) % 4294967296;
+    hash[0] = nextLow; hash[1] = nextHigh;
+}
+func fnvValue(hash: Vec<int>): int {
+    var high = hash[1];
+    if high >= 2147483648 { high -= 4294967296; }
+    return high * 4294967296 + hash[0];
 }
 
 func fasta(n: int): int {
-    var state = 1; var h = 1469598103934665603; var i = 0;
+    var state = 1; var h = fnvStart(); var i = 0;
     while i < n {
         state = (state * 48271) % 2147483647;
         var byte = 84;
         if state % 4 == 1 { byte = 67; } else if state % 4 == 2 { byte = 71; } else if state % 4 == 3 { byte = 84; } else { byte = 65; }
-        h = xorLowByte(h, byte) * 1099511628211;
+        fnvByte(h, byte);
         i += 1;
     }
-    return h;
+    return fnvValue(h);
 }
 
 func knucleotide(n: int): int {
@@ -226,7 +240,9 @@ func makeValues(n: int): Vec<int> {
 func sortChecksum(a: Vec<int>): int {
     var sum = 0; var i = 0;
     while i < a.len() { if i > 0 && a[i - 1] > a[i] { exit(3); } sum += a[i]; i += 1; }
-    return sum * 4294967296 + xorPositive(a[0], a[a.len() - 1]);
+    var high = sum % 4294967296;
+    if high >= 2147483648 { high -= 4294967296; }
+    return high * 4294967296 + xorPositive(a[0], a[a.len() - 1]);
 }
 func quickRange(a: Vec<int>, lo0: int, hi0: int): void {
     var lo = lo0; var hi = hi0;
@@ -265,10 +281,10 @@ func mergesort(n: int): int {
 }
 
 func stringBuild(n: int): int {
-    var bytes: Vec<int> = Vec.new(); var i = 0; var h = 1469598103934665603;
+    var bytes: Vec<int> = Vec.new(); var i = 0; var h = fnvStart();
     while i < n { bytes.push(32 + (i * 17 + 11) % 95); i += 1; }
-    i = 0; while i < n { h = xorLowByte(h, bytes[i]) * 1099511628211; i += 1; }
-    return h;
+    i = 0; while i < n { fnvByte(h, bytes[i]); i += 1; }
+    return fnvValue(h);
 }
 
 func jsonParse(n: int): int {
