@@ -212,11 +212,16 @@ func expCore(x: float): float {
         result *= 2.0;
         power -= 1;
     }
-    // Keep the intermediate normal for subnormal outputs. Repeatedly halving
-    // from a value near one rounds to zero before the final value is formed.
-    if power < -1022 {
-        result *= 2.2250738585072014e-308;
-        power += 1022;
+    // Combine the subnormal scale before multiplying it into the result.
+    // Repeated halving from a value near one can round to zero too early.
+    if power <= -1022 {
+        var tailPower = -(power + 1022);
+        var tailScale = 1.0;
+        while tailPower > 0 {
+            tailScale *= 0.5;
+            tailPower -= 1;
+        }
+        return result * 2.2250738585072014e-308 * tailScale;
     }
     while power < 0 {
         result *= 0.5;
