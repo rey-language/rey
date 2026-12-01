@@ -1,0 +1,101 @@
+func xor32(leftValue: int, rightValue: int): int {
+    var result = 0;
+    var place = 1;
+    var bit = 0;
+    loop {
+        if bit >= 32 { break; }
+        if leftValue % 2 != rightValue % 2 { result += place; }
+        leftValue = leftValue / 2;
+        rightValue = rightValue / 2;
+        place = place * 2;
+        bit += 1;
+    }
+    return result;
+}
+
+func pad9(value: int): string {
+    var text = value.toString();
+    if value < 10 { return "00000000" + text; }
+    if value < 100 { return "0000000" + text; }
+    if value < 1000 { return "000000" + text; }
+    if value < 10000 { return "00000" + text; }
+    if value < 100000 { return "0000" + text; }
+    if value < 1000000 { return "000" + text; }
+    if value < 10000000 { return "00" + text; }
+    if value < 100000000 { return "0" + text; }
+    return text;
+}
+
+func uint64Text(high: int, low: int): string {
+    var value = high * 294967296 + low;
+    var lowGroup = value % 1000000000;
+    var carry = value / 1000000000;
+    var upper = carry + high * 4;
+    var middleGroup = upper % 1000000000;
+    var highGroup = upper / 1000000000;
+    if highGroup == 0 { return middleGroup.toString() + pad9(lowGroup); }
+    return highGroup.toString() + pad9(middleGroup) + pad9(lowGroup);
+}
+
+func main(): void {
+    var values: Vec<int> = Vec.new();
+    var state = 1;
+    var i = 0;
+    loop {
+        if i >= 10000000 { break; }
+        state = (state * 48271) % 2147483647;
+        values.push(state);
+        i += 1;
+    }
+    var stackLow: Vec<int> = Vec.new();
+    var stackHigh: Vec<int> = Vec.new();
+    stackLow.push(0);
+    stackHigh.push(9999999);
+    loop {
+        if stackLow.len() == 0 { break; }
+        var lo = stackLow.pop();
+        var hi = stackHigh.pop();
+        loop {
+            if lo >= hi { break; }
+            var pivot = values[(lo + hi) / 2];
+            var left = lo;
+            var right = hi;
+            loop {
+                if left > right { break; }
+                loop {
+                    if values[left] >= pivot { break; }
+                    left += 1;
+                }
+                loop {
+                    if values[right] <= pivot { break; }
+                    right -= 1;
+                }
+                if left <= right {
+                    var temp = values[left];
+                    values[left] = values[right];
+                    values[right] = temp;
+                    left += 1;
+                    right -= 1;
+                }
+            }
+            if right - lo < hi - left {
+                if left < hi { stackLow.push(left); stackHigh.push(hi); }
+                hi = right;
+            } else {
+                if lo < right { stackLow.push(lo); stackHigh.push(right); }
+                lo = left;
+            }
+        }
+    }
+    var sum = 0;
+    i = 0;
+    loop {
+        if i >= 10000000 { break; }
+        if i > 0 && values[i - 1] > values[i] { exit(3); }
+        sum += values[i];
+        i += 1;
+    }
+    var high = sum % 4294967296;
+    var low = xor32(values[0], values[9999999]);
+    println("checksum=" + uint64Text(high, low) + " processed=10000000");
+}
