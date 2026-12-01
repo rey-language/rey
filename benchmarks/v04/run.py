@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import hashlib
 import json
@@ -22,8 +23,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 OUTPUT_DEFAULT = REPO_ROOT / "build" / "v04" / "benchmarks"
-LANGUAGES = ("c", "cpp", "rust", "zig", "go", "rey", "python")
-DEFAULT_LANGUAGES = ("c", "cpp", "rust", "zig", "go", "rey")
+LANGUAGES = ("c-gcc", "c-clang", "cpp-gcc", "cpp-clang", "rust", "zig", "go", "python", "node", "rey")
+DEFAULT_LANGUAGES = LANGUAGES
 WORKLOADS = ("numeric", "churn", "parse", "stream")
 DEFAULT_SIZES = {"numeric": 1_000_000, "churn": 256, "parse": 250_000, "stream": 1_000_000}
 SIZE_LIMITS = {"numeric": 10_000_000, "churn": 4096, "parse": 5_000_000, "stream": 10_000_000}
@@ -31,13 +32,22 @@ VECTOR_WIDTH = 32
 PARSE_TOKENS = ("11", "-23", "37", "-41", "53", "-67", "79", "-89")
 OUTPUT_PATTERN = re.compile(r"checksum=(-?\d+) processed=(\d+)")
 EXTENSIONS = {
-    "c": ".c",
-    "cpp": ".cpp",
+    "c-gcc": ".c",
+    "c-clang": ".c",
+    "cpp-gcc": ".cpp",
+    "cpp-clang": ".cpp",
     "rust": ".rs",
     "zig": ".zig",
     "go": ".go",
     "python": ".py",
+    "node": ".js",
     "rey": ".rey",
+}
+FIXTURE_LANGUAGES = {
+    "c-gcc": "c",
+    "c-clang": "c",
+    "cpp-gcc": "cpp",
+    "cpp-clang": "cpp",
 }
 
 
@@ -79,7 +89,7 @@ def arguments() -> argparse.Namespace:
         "--languages",
         default=",".join(DEFAULT_LANGUAGES),
         type=lambda value: parse_name_list(value, LANGUAGES, "--languages"),
-        help="comma-separated language subset (default: c,cpp,rust,zig,go,rey)",
+        help="comma-separated toolchain subset (default: gcc/clang C and C++, Rust, Zig, Go, Python, Node, Rey)",
     )
     parser.add_argument(
         "--workloads",
@@ -88,8 +98,9 @@ def arguments() -> argparse.Namespace:
         help="comma-separated workload subset (default: numeric,churn,parse,stream)",
     )
     parser.add_argument("--size", type=positive_int, help="override each selected workload size")
-    parser.add_argument("--repeats", type=positive_int, default=9, help="measured run samples")
+    parser.add_argument("--repeats", type=positive_int, default=5, help="measured run samples (minimum 5)")
     parser.add_argument("--warmups", type=positive_int, default=2, help="unmeasured workload warmups")
+    parser.add_argument("--cpu", default="0", help="taskset CPU list used for every build and run (default: 0)")
     parser.add_argument("--timeout", type=positive_float, default=120.0, help="per-process timeout in seconds")
     parser.add_argument("--rey", type=Path, help="native Rey compiler used for the Rey cell")
     parser.add_argument(
@@ -237,9 +248,12 @@ def add_budget_log_metrics(sample: dict[str, object], fallback_elapsed: float | 
 
 
 def run_process(
-    command: list[str], timeout: float, rss_prefix: list[str] | None, rss_unit: str | None
+    command: list[str], timeout: float, rss_prefix: list[str] | None, rss_unit: str | None,
+    cpu: str | None = None,
 ) -> dict[str, object]:
     bounded = ["nice", "-n", "19", "timeout", "--kill-after=30s", f"{timeout:g}s"] + command
+    if cpu:
+        bounded = ["taskset", "--cpu-list", cpu] + bounded
     executed = (rss_prefix or []) + bounded
     started = time.perf_counter()
     try:
@@ -288,10 +302,11 @@ def summary(samples: list[dict[str, object]], field: str = "elapsed_seconds") ->
     values = [sample.get(field) for sample in samples]
     numeric = [float(value) for value in values if isinstance(value, (int, float))]
     if not numeric:
-        return {"median": None, "mad": None, "min": None, "max": None}
+        return {"median": None, "stddev": None, "mad": None, "min": None, "max": None}
     median = statistics.median(numeric)
     return {
         "median": median,
+        "stddev": statistics.pstdev(numeric),
         "mad": statistics.median(abs(value - median) for value in numeric),
         "min": min(numeric),
         "max": max(numeric),
@@ -339,12 +354,15 @@ def normalize_output(stdout: str) -> dict[str, int | str] | None:
 def compiler_choices() -> dict[str, list[str]]:
     env = os.environ
     return {
-        "c": [env.get("CC", "clang")],
-        "cpp": [env.get("CXX", "clang++")],
+        "c-gcc": [env.get("CC_GCC", "gcc")],
+        "c-clang": [env.get("CC_CLANG", "clang")],
+        "cpp-gcc": [env.get("CXX_GCC", "g++")],
+        "cpp-clang": [env.get("CXX_CLANG", "clang++")],
         "rust": [env.get("RUSTC", "rustc")],
         "zig": [env.get("ZIG", "zig")],
         "go": [env.get("GO", "go")],
         "python": [sys.executable],
+        "node": [env.get("NODE", "node")],
     }
 
 
@@ -383,6 +401,8 @@ def tool_info(language: str, compilers: dict[str, list[str]], rey_path: Path | N
     path = Path(resolved).resolve() if resolved else None
     if language in ("zig", "go"):
         version_command = command + ["version"]
+    elif language == "node":
+        version_command = command + ["--version"]
     else:
         version_command = command + ["--version"]
     queried = command_output(version_command) if path else None
@@ -397,13 +417,14 @@ def tool_info(language: str, compilers: dict[str, list[str]], rey_path: Path | N
 
 
 def fixture_path(language: str, workload: str) -> Path:
-    return HERE / "fixtures" / language / f"{workload}{EXTENSIONS[language]}"
+    fixture_language = FIXTURE_LANGUAGES.get(language, language)
+    return HERE / "fixtures" / fixture_language / f"{workload}{EXTENSIONS[language]}"
 
 
 def build_command(language: str, source: Path, binary: Path, tool: list[str]) -> list[str]:
-    if language == "c":
+    if language in ("c-gcc", "c-clang"):
         return tool + ["-O2", "-std=c11", str(source), "-o", str(binary)]
-    if language == "cpp":
+    if language in ("cpp-gcc", "cpp-clang"):
         return tool + ["-O2", "-std=c++17", str(source), "-o", str(binary)]
     if language == "rust":
         return tool + ["--edition=2021", "-O", "-C", "target-cpu=native", str(source), "-o", str(binary)]
@@ -439,6 +460,8 @@ def run_command(language: str, binary: Path, workload: str, size: int) -> list[s
         arguments.extend(PARSE_TOKENS)
     if language == "python":
         return [sys.executable, str(binary), *arguments]
+    if language == "node":
+        return [os.environ.get("NODE", "node"), str(binary), *arguments]
     return [str(binary), *arguments]
 
 
@@ -501,11 +524,11 @@ def benchmark_variant(
     output_component = "rey-baseline" if language == "rey" and variant == "baseline" else language
     binary_dir = args.output_dir / "binaries" / run_id / output_component / workload
     binary_dir.mkdir(parents=True, exist_ok=True)
-    if language == "python":
+    if language in ("python", "node"):
         binary = source
         record["build"] = {
             "status": "not_applicable",
-            "reason": "Python source is interpreted; no native build was timed",
+            "reason": f"{language} source is interpreted; no native build was timed",
             "samples": [],
             "summary": None,
         }
@@ -516,7 +539,7 @@ def benchmark_variant(
             candidate = binary_dir / f"build-{index + 1:02d}"
             compiler_command = build_command(language, source, candidate, tool_command)
             label = f"M01-{language}-{workload}-{variant}-{index + 1:02d}"
-            measured_command = (rss_prefix or []) + compiler_command
+            measured_command = (rss_prefix or []) + ["taskset", "--cpu-list", args.cpu] + compiler_command
             try:
                 wrapped_command = budget_build_command(measured_command, args.timeout, label)
             except FileNotFoundError as exc:
@@ -577,7 +600,7 @@ def benchmark_variant(
     startup_repeats = max(3, args.warmups)
     startup_run_command = run_command(language, binary, workload, 0)
     for index in range(startup_repeats):
-        sample = run_process(startup_run_command, args.timeout, rss_prefix, rss_unit)
+        sample = run_process(startup_run_command, args.timeout, rss_prefix, rss_unit, args.cpu)
         sample["sample"] = index + 1
         validate_sample(sample, startup_expected)
         validate_rss_measurement(sample)
@@ -597,7 +620,7 @@ def benchmark_variant(
     workload_command = run_command(language, binary, workload, size)
     warmups: list[dict[str, object]] = []
     for index in range(args.warmups):
-        sample = run_process(workload_command, args.timeout, rss_prefix, rss_unit)
+        sample = run_process(workload_command, args.timeout, rss_prefix, rss_unit, args.cpu)
         sample["sample"] = index + 1
         sample["kind"] = "warmup"
         validate_sample(sample, expected)
@@ -611,7 +634,7 @@ def benchmark_variant(
 
     measured: list[dict[str, object]] = []
     for index in range(args.repeats):
-        sample = run_process(workload_command, args.timeout, rss_prefix, rss_unit)
+        sample = run_process(workload_command, args.timeout, rss_prefix, rss_unit, args.cpu)
         sample["sample"] = index + 1
         sample["kind"] = "measured"
         validate_sample(sample, expected)
@@ -622,7 +645,14 @@ def benchmark_variant(
     startup_median = record["startup_probe"]["summary"]["median"]
     run_median = record["run_summary"]["median"]
     net_median = max(0.0, float(run_median) - float(startup_median)) if run_median is not None else None
+    net_samples = [
+        max(0.0, float(sample["elapsed_seconds"]) - float(startup_median))
+        for sample in measured
+        if isinstance(sample.get("elapsed_seconds"), (float, int)) and startup_median is not None
+    ]
+    net_summary = summary([{"net_seconds": value} for value in net_samples], "net_seconds")
     record["workload_summary"] = {
+        **net_summary,
         "median_seconds": net_median,
         "method": "max(0, median full-run wall time minus median zero-size startup probe)",
     }
@@ -634,13 +664,16 @@ def benchmark_variant(
 
 def compiler_options() -> dict[str, str]:
     return {
-        "c": "selected CC -O2 -std=c11",
-        "cpp": "selected CXX -O2 -std=c++17",
+        "c-gcc": "gcc -O2 -std=c11",
+        "c-clang": "clang -O2 -std=c11",
+        "cpp-gcc": "g++ -O2 -std=c++17",
+        "cpp-clang": "clang++ -O2 -std=c++17",
         "rust": "selected RUSTC --edition=2021 -O -C target-cpu=native",
         "zig": "selected ZIG build-exe -O ReleaseFast -mcpu=native -lc",
         "go": "selected GO build -trimpath (toolchain defaults)",
         "rey": "selected native Rey build SOURCE -o OUTPUT --target linux-x64 --regions --managed",
         "python": "selected Python interpreter; build not applicable",
+        "node": "selected Node.js interpreter; build not applicable",
     }
 
 
@@ -677,8 +710,10 @@ def table_text(
         "",
         "Startup is estimated as the median wall time for the same executable and arguments at workload size zero. Workload time is `max(0, full-run median - startup median)`; full-run wall time remains available in `results.json`.",
         "",
-        "| Language | Workload | Size | Compile median (s) | Compile RSS median (KiB) | Startup median (s) | Workload median (s) | Run RSS median (KiB) | Image (bytes) | Baseline workload (s) | Candidate / baseline |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"CPU affinity: `{configuration['cpu_affinity']}`. Every workload has at least five measured runs.",
+        "",
+        "| Toolchain | Workload | Size | Compile median (s) | Compile min (s) | Compile σ (s) | Compile RSS median (KiB) | Startup median (s) | Workload median (s) | Workload min (s) | Workload σ (s) | Run RSS median (KiB) | Image (bytes) | Baseline (s) | Candidate / baseline |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for record in records:
         build_summary = record.get("build", {}).get("summary") or {}
@@ -687,14 +722,18 @@ def table_text(
         run_rss = record.get("rss_summary") or {}
         comparison = record.get("baseline_comparison") or {}
         lines.append(
-            "| {language} | {workload} | {size} | {compile} | {compile_rss} | {startup} | {workload_time} | {rss} | {image} | {base} | {ratio} |".format(
+            "| {language} | {workload} | {size} | {compile} | {compile_min} | {compile_stddev} | {compile_rss} | {startup} | {workload_time} | {workload_min} | {workload_stddev} | {rss} | {image} | {base} | {ratio} |".format(
                 language=record["language"],
                 workload=record["workload"],
                 size=record["size"],
                 compile=fmt(build_summary.get("median")),
+                compile_min=fmt(build_summary.get("min")),
+                compile_stddev=fmt(build_summary.get("stddev")),
                 compile_rss=fmt(build_rss.get("median")),
                 startup=fmt(startup_summary.get("median")),
                 workload_time=fmt((record.get("workload_summary") or {}).get("median_seconds")),
+                workload_min=fmt((record.get("workload_summary") or {}).get("min")),
+                workload_stddev=fmt((record.get("workload_summary") or {}).get("stddev")),
                 rss=fmt(run_rss.get("median")),
                 image=record.get("image_size_bytes") if record.get("image_size_bytes") is not None else "n/a",
                 base=fmt(comparison.get("baseline_workload_median_seconds")),
@@ -719,7 +758,7 @@ def table_text(
             "## Measurement notes",
             "",
             "- Each native image is compiled `repeats` times and every successful image is directly executed; the final successful image supplies warmup and measured runs.",
-            "- Every compiler command uses B01's build wrapper for the shared lock, available-memory check, command log, `nice -n 19`, and GNU `timeout`. `/usr/bin/time -v` records compiler wall time and peak RSS inside that wrapper. Program runs use `nice -n 19`, GNU `timeout`, and `/usr/bin/time -v` as well.",
+            "- Every build and run is pinned with `taskset --cpu-list` to the configured CPU. Compiler commands use B01's shared lock and GNU `timeout`; `/usr/bin/time -v` records compiler wall time and peak RSS. Program runs use GNU `timeout` and `/usr/bin/time -v`.",
             "- Numeric and stream sizes are iterations/records; churn sizes are vector construction rounds; parse size is the number of decimal tokens parsed and folded.",
             "- Parse inputs are the fixed eight signed decimal tokens listed in `results.json`; stream performs a constant-space generated-record filter and rolling fold without retaining the stream.",
             "- The Python checksum oracle is independent of every workload implementation. A cell is complete only if every build, startup probe, warmup, and measured output matches it.",
@@ -736,8 +775,8 @@ def fmt(value: object) -> str:
 
 def main() -> int:
     args = arguments()
-    if args.repeats < 1:
-        print("--repeats must be at least 1", file=sys.stderr)
+    if args.repeats < 5:
+        print("--repeats must be at least 5", file=sys.stderr)
         return 2
     if args.timeout > 2400:
         print("--timeout cannot exceed 2400 seconds", file=sys.stderr)
@@ -827,7 +866,8 @@ def main() -> int:
         "rey_mode": args.rey_mode,
         "baseline_rey": str(baseline_rey_path) if baseline_rey_path else None,
         "optimization_options": compiler_options(),
-        "process_wrapper": ["nice", "-n", "19", "timeout", "--kill-after=30s"],
+        "cpu_affinity": args.cpu,
+        "process_wrapper": ["taskset", "--cpu-list", args.cpu, "nice", "-n", "19", "timeout", "--kill-after=30s"],
         "rss_measurement": {
             "wrapper": rss_prefix,
             "unit": rss_unit,
@@ -849,6 +889,69 @@ def main() -> int:
     temporary.replace(result_path)
     (args.output_dir / "table.md").write_text(table_text(records, tool_infos, config, host))
 
+    flat_records = []
+    for candidate in records:
+        flat_records.append(candidate)
+        if isinstance(candidate.get("baseline"), dict):
+            flat_records.append(candidate["baseline"])
+    summary_fields = [
+        "language", "variant", "workload", "size", "status", "compile_median_seconds",
+        "compile_min_seconds", "compile_stddev_seconds", "compile_peak_rss_median_kib",
+        "workload_median_seconds", "workload_min_seconds", "workload_stddev_seconds",
+        "run_peak_rss_median_kib", "image_size_bytes", "binary_sha256", "source_sha256",
+    ]
+    with (args.output_dir / "results.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=summary_fields)
+        writer.writeheader()
+        for record in flat_records:
+            build_summary = record.get("build", {}).get("summary") or {}
+            build_rss = record.get("build", {}).get("rss_summary") or {}
+            workload_summary = record.get("workload_summary") or {}
+            run_rss = record.get("rss_summary") or {}
+            writer.writerow({
+                "language": record.get("language"),
+                "variant": record.get("variant"),
+                "workload": record.get("workload"),
+                "size": record.get("size"),
+                "status": record.get("status"),
+                "compile_median_seconds": build_summary.get("median"),
+                "compile_min_seconds": build_summary.get("min"),
+                "compile_stddev_seconds": build_summary.get("stddev"),
+                "compile_peak_rss_median_kib": build_rss.get("median"),
+                "workload_median_seconds": workload_summary.get("median_seconds"),
+                "workload_min_seconds": workload_summary.get("min"),
+                "workload_stddev_seconds": workload_summary.get("stddev"),
+                "run_peak_rss_median_kib": run_rss.get("median"),
+                "image_size_bytes": record.get("image_size_bytes"),
+                "binary_sha256": record.get("binary_sha256"),
+                "source_sha256": record.get("source_sha256"),
+            })
+    sample_fields = ["language", "variant", "workload", "stage", "sample", "status", "elapsed_seconds", "compiler_elapsed_seconds", "peak_rss", "normalized_output"]
+    with (args.output_dir / "samples.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=sample_fields)
+        writer.writeheader()
+        for record in flat_records:
+            groups = [
+                ("compile", record.get("build", {}).get("samples", [])),
+                ("startup", record.get("startup_probe", {}).get("samples", [])),
+                ("warmup", record.get("warmups", [])),
+                ("run", record.get("runs", [])),
+            ]
+            for stage, samples in groups:
+                for sample in samples:
+                    writer.writerow({
+                        "language": record.get("language"),
+                        "variant": record.get("variant"),
+                        "workload": record.get("workload"),
+                        "stage": stage,
+                        "sample": sample.get("sample"),
+                        "status": sample.get("status"),
+                        "elapsed_seconds": sample.get("elapsed_seconds"),
+                        "compiler_elapsed_seconds": sample.get("compiler_elapsed_seconds"),
+                        "peak_rss": sample.get("peak_rss"),
+                        "normalized_output": sample.get("normalized_output"),
+                    })
+
     valid = sum(record["status"] == "complete" for record in records)
     expected_cells = len(args.languages) * len(args.workloads)
     measured_total = sum(len(record.get("runs", [])) for record in records)
@@ -864,6 +967,7 @@ def main() -> int:
         )
     print(f"results: {result_path}")
     print(f"table: {args.output_dir / 'table.md'}")
+    print(f"csv: {args.output_dir / 'results.csv'}; samples: {args.output_dir / 'samples.csv'}")
     return 0 if valid == expected_cells else 1
 
 
