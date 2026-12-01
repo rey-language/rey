@@ -38,10 +38,9 @@ must match it on every warmup and measured sample.
 The C and C++ frontend rows compile the same C-compatible translation unit;
 the GNU++17 rows are marked in their notes and measure compiler-front-end
 differences, not idiomatic C++ container code. Rust, Go, and Zig use native drivers.
-The Bend driver measures recursive Fibonacci on its sequential CPU backend and
-on its generated C backend. The Rey control drivers cover recursive Fibonacci
-for every compiler in the shared registry; `compile-throughput.py` measures
-each control compiling the same large standard-library math file.
+The Rey control drivers cover recursive Fibonacci for every compiler in the
+shared registry; `compile-throughput.py` measures each control compiling the
+same large standard-library math file.
 
 The binary size and compile time describe the compiled image. Interpreted
 Python and Node records use `null` for those fields. A missing fixture is left
