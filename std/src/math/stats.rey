@@ -42,7 +42,7 @@ pub func sumFloat(nums: Vec<float>): float {
 
 pub func meanFloat(nums: Vec<float>): float {
     if nums.len() == 0 { return 0.0; }
-    return sumFloat(nums) / float(nums.len());
+    return sumFloat(nums) / nums.len().toFloat();
 }
 
 pub func varianceFloat(nums: Vec<float>): float {
@@ -54,7 +54,7 @@ pub func varianceFloat(nums: Vec<float>): float {
         var difference = value - average;
         squaredDifferences += difference * difference;
     }
-    return squaredDifferences / float(length);
+    return squaredDifferences / length.toFloat();
 }
 
 pub func stdDevFloat(nums: Vec<float>): float {

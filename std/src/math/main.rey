@@ -180,7 +180,7 @@ func expReduced(x: float): float {
     var result = 1.0;
     var index = 1;
     while index <= 18 {
-        term = term * x / float(index);
+        term = term * x / index.toFloat();
         result = result + term;
         index += 1;
     }
@@ -237,7 +237,7 @@ pub func sqrt(x: float): float {
 }
 
 func integerPower(base: float, exponent: int): float {
-    if exponent == -9223372036854775808 { return exp(float(exponent) * log(base)); }
+    if exponent == -9223372036854775808 { return exp(exponent.toFloat() * log(base)); }
     var remaining = exponent;
     var negativeExponent = remaining < 0;
     if negativeExponent { remaining = -remaining; }
@@ -264,13 +264,13 @@ pub func pow(base: float, exponent: float): float {
             var infinity = positiveInfinity();
             if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
                 var zeroNegativeExponent = exponent.toInt();
-                if float(zeroNegativeExponent) == exponent && zeroNegativeExponent % 2 != 0 { return -infinity; }
+                if zeroNegativeExponent.toFloat() == exponent && zeroNegativeExponent % 2 != 0 { return -infinity; }
             }
             return infinity;
         }
         if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
             var zeroExponent = exponent.toInt();
-            if float(zeroExponent) == exponent && zeroExponent % 2 != 0 { return -0.0; }
+            if zeroExponent.toFloat() == exponent && zeroExponent % 2 != 0 { return -0.0; }
         }
         return 0.0;
     }
@@ -292,7 +292,7 @@ pub func pow(base: float, exponent: float): float {
     if base < -1.7976931348623157e308 {
         if exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
             var infinityExponent = exponent.toInt();
-            if float(infinityExponent) == exponent && infinityExponent % 2 != 0 {
+            if infinityExponent.toFloat() == exponent && infinityExponent % 2 != 0 {
                 if exponent > 0.0 { return -positiveInfinity(); }
                 return -0.0;
             }
@@ -304,7 +304,7 @@ pub func pow(base: float, exponent: float): float {
     var integerRange = exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0;
     if integerRange {
         integerExponent = exponent.toInt();
-        if float(integerExponent) == exponent {
+        if integerExponent.toFloat() == exponent {
             var result = integerPower(absoluteBase, integerExponent);
             if base < 0.0 && integerExponent % 2 != 0 { return -result; }
             return result;
@@ -340,10 +340,10 @@ pub func log(x: float): float {
     var denominator = 3;
     while denominator <= 79 {
         term *= zSquared;
-        sum += term / float(denominator);
+        sum += term / denominator.toFloat();
         denominator += 2;
     }
-    return 2.0 * sum + float(power) * 0.6931471805599453;
+    return 2.0 * sum + power.toFloat() * 0.6931471805599453;
 }
 
 pub func tanh(x: float): float {
@@ -364,7 +364,7 @@ pub func seedRandom(seed: int): void {
 
 pub func random(): float {
     randomState = (randomState * 48271) % 2147483647;
-    return float(randomState) / 2147483647.0;
+    return randomState.toFloat() / 2147483647.0;
 }
 
 pub func lerp(a: float, b: float, t: float): float {
@@ -402,9 +402,9 @@ pub func median(nums: Vec<int>): float {
 
     var middle = length / 2;
     if length % 2 == 1 {
-        return float(valueAtRank(nums, middle));
+        return valueAtRank(nums, middle).toFloat();
     }
-    return (float(valueAtRank(nums, middle - 1)) + float(valueAtRank(nums, middle))) / 2.0;
+    return (valueAtRank(nums, middle - 1).toFloat() + valueAtRank(nums, middle).toFloat()) / 2.0;
 }
 
 pub func variance(nums: Vec<int>): float {
@@ -416,19 +416,19 @@ pub func variance(nums: Vec<int>): float {
     var total = 0.0;
     var i = 0;
     while i < length {
-        total = total + float(nums[i]);
+        total = total + nums[i].toFloat();
         i = i + 1;
     }
-    var average = total / float(length);
+    var average = total / length.toFloat();
 
     var squaredDifferences = 0.0;
     i = 0;
     while i < length {
-        var difference = float(nums[i]) - average;
+        var difference = nums[i].toFloat() - average;
         squaredDifferences = squaredDifferences + difference * difference;
         i = i + 1;
     }
-    return squaredDifferences / float(length);
+    return squaredDifferences / length.toFloat();
 }
 
 pub func stdDev(nums: Vec<int>): float {
@@ -443,7 +443,7 @@ pub func sumFloat(nums: Vec<float>): float {
 
 pub func meanFloat(nums: Vec<float>): float {
     if nums.len() == 0 { return 0.0; }
-    return sumFloat(nums) / float(nums.len());
+    return sumFloat(nums) / nums.len().toFloat();
 }
 
 pub func varianceFloat(nums: Vec<float>): float {
@@ -455,7 +455,7 @@ pub func varianceFloat(nums: Vec<float>): float {
         var difference = value - average;
         squaredDifferences += difference * difference;
     }
-    return squaredDifferences / float(length);
+    return squaredDifferences / length.toFloat();
 }
 
 pub func stdDevFloat(nums: Vec<float>): float {
@@ -465,7 +465,7 @@ pub func stdDevFloat(nums: Vec<float>): float {
 pub func floorFloat(x: float): float {
     if x != x { return x; }
     if x >= 9223372036854775808.0 || x < -9223372036854775808.0 { return x; }
-    var truncated = float(x.toInt());
+    var truncated = x.toInt().toFloat();
     if x < truncated { return truncated - 1.0; }
     return truncated;
 }
