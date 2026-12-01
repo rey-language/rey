@@ -76,7 +76,10 @@ check_seed() {
 source_revision() {
     source_dir=$1
     revision=$2
-    [ -d "$source_dir/.git" ] || { echo "source is not a Git checkout: $source_dir" >&2; return 1; }
+    git -C "$source_dir" rev-parse --git-dir >/dev/null 2>&1 || {
+        echo "source is not a Git checkout: $source_dir" >&2
+        return 1
+    }
     resolved=$(git -C "$source_dir" rev-parse --verify "$revision^{commit}" 2>/dev/null) || {
         echo "revision is not a commit: $revision" >&2
         return 1
