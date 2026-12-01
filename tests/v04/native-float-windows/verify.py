@@ -22,6 +22,10 @@ def main():
 
     assembly = disassemble(image)
     abi_assembly = disassemble(abi_image)
+    imports = subprocess.run([objdump, "-p", str(image)], capture_output=True, text=True, timeout=60)
+    if imports.returncode:
+        raise SystemExit("Windows image import inspection failed: " + imports.stderr.strip())
+    import_text = imports.stdout.lower()
     requirements = {
         "scalar double load/store": r"\bmovsd\b",
         "binary double arithmetic": r"\b(addsd|subsd|mulsd|divsd)\b",
@@ -34,8 +38,13 @@ def main():
     }
     missing = [name for name, pattern in requirements.items() if not re.search(pattern, assembly)]
     missing.extend(f"XMM{register} argument slot" for register in range(4) if f"xmm{register}" not in assembly)
+    missing.extend(f"XMM{register} positional float slot" for register in range(4) if f"xmm{register}" not in abi_assembly)
     if re.search(r"\bxmm(?:[6-9]|1[0-5])\b", assembly):
         missing.append("callee-saved XMM register preservation (unexpected XMM6-XMM15 use)")
+    if re.search(r"\bsyscall\b", assembly):
+        missing.append("unsupported direct syscall in Windows image")
+    if "virtualalloc" not in import_text:
+        missing.append("VirtualAlloc import for the managed global slab")
     if "xmm0" not in abi_assembly or not re.search(r"\bmovsd\b.*xmm0|xmm0.*\bmovsd\b", abi_assembly):
         missing.append("scalar f64 argument/return in XMM0")
     if missing:
