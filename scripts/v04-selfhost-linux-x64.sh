@@ -27,7 +27,7 @@ EOF
 
 emit_plan() {
     printf '%s\n' \
-        'BUILD /seed/rey build /src/compiler/main.rey -o /out/S1 --target linux-x64 --regions --managed' \
+        'BUILD /seed/rey build /workspace/src/compiler/main.rey -o /out/S1 --target linux-x64 --regions --managed' \
         'BUILD /out/S1 build /src/compiler/main.rey -o /out/S2 --target linux-x64 --regions --managed' \
         'BUILD /out/S2 build /src/compiler/main.rey -o /out/S3 --target linux-x64 --regions --managed' \
         'ALLOW_EXEC /usr/sbin/chroot' \
@@ -113,7 +113,7 @@ stage_inputs() {
     input_mode=$5
     minimal_root="$work_dir/root"
     fixture_archive=
-    mkdir -p "$minimal_root/seed" "$minimal_root/src/compiler/src" "$minimal_root/out" \
+    mkdir -p "$minimal_root/seed" "$minimal_root/workspace/src/compiler" "$minimal_root/out" \
         "$work_dir/logs" "$work_dir/evidence" "$work_dir/archive"
     cp -p "$seed" "$minimal_root/seed/rey"
     check_hash "$minimal_root/seed/rey" "$seed_sha" || return 1
@@ -122,8 +122,8 @@ stage_inputs() {
     git -C "$source_dir" archive --format=tar "$revision" \
         rey-compiler/src rey-compiler/native-main.rey >"$archive"
     tar -xf "$archive" -C "$work_dir/archive"
-    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/src/compiler/src/"
-    cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/src/compiler/main.rey"
+    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/workspace/src/"
+    cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/workspace/src/compiler/main.rey"
 
     if [ "$input_mode" = smoke ]; then
         fixture_archive="$work_dir/smoke-fixture.tar"
@@ -138,7 +138,7 @@ stage_inputs() {
         echo 'staged minimal root contains a symlink' >&2
         return 1
     fi
-    find "$minimal_root/src/compiler" -type f -print | LC_ALL=C sort | while IFS= read -r path; do
+    find "$minimal_root/workspace/src" -type f -print | LC_ALL=C sort | while IFS= read -r path; do
         sha256sum "$path"
     done >"$work_dir/evidence/source-files.sha256"
     sha256sum "$archive" "$work_dir/evidence/source-files.sha256" \
@@ -321,7 +321,7 @@ candidate() {
     minimal_root=$(stage_inputs "$source_dir" "$revision" "$work_dir" "$seed" candidate) || fail 'deterministic source staging failed'
     run_failed_isolation_probe "$work_dir" || fail 'failed isolation did not stop producer execution'
     run_network_probe "$work_dir" || fail 'network socket restriction was not effective'
-    run_stage "$work_dir" "$minimal_root" /src/compiler/main.rey 2400 candidate \
+    run_stage "$work_dir" "$minimal_root" /workspace/src/compiler/main.rey 2400 candidate \
         "$work_dir/evidence/unused-expected.stdout" || fail 'normal seed-to-S1 build failed'
     cp -p "$minimal_root/out/S1" "$work_dir/S1"
     check_static_elf "$work_dir/S1" || fail 'candidate output is not a static Linux x64 ELF'
