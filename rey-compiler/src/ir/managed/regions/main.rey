@@ -744,7 +744,7 @@ func blockCohortSummary(cohorts: Vec<CohortSite>, functionId: int, blockId: int)
 func containerHookAllocates(name: string): bool {
     var effect = resolvedContainerEffect(name);
     if effect.known && effect.freshResult { return true; }
-    if name == "managedVecCreate" || name == "managedMapCreate" || name == "managedVecPushI64" || name == "managedVecPushReference" || name == "managedVecSetReference" || name == "managedMapSetI64" || name == "managedMapSetReference" { return true; }
+    if name == "managedVecCreate" || name == "managedMapCreate" || name == "managedVecPushI64" || name == "managedVecPushF64" || name == "managedVecPushReference" || name == "managedVecSetReference" || name == "managedMapSetI64" || name == "managedMapSetF64" || name == "managedMapSetReference" || name == "managedVecToString" { return true; }
     return false;
 }
 

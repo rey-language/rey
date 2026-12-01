@@ -6,7 +6,8 @@ CC=/usr/bin/clang
 CXX=/usr/bin/clang++
 export PATH CC CXX
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-ENGINE=${REY_ENGINE:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"}
+. "$ROOT/tests/v04/lib/driver.sh"
+ENGINE=${REY_DRIVER:-${REY_ENGINE:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"}}
 RUNTIME=${REY_RUNTIME:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"}
 OUT=${REY_OUTPUT:-"$ROOT/build/v04/region-runtime-reclamation"}
 mkdir -p "$OUT"
@@ -24,7 +25,7 @@ cp "$ROOT/runtime-rey/containers/main.rey" "$STAGE/source/containers/main.rey"
 cp "$ROOT/runtime-rey/host/main.rey" "$STAGE/source/host/main.rey"
 cp "$ROOT/tests/v04/region-runtime-reclamation/fixtures/"*.rey "$STAGE/fixtures/"
 
-"$ENGINE" build "$STAGE/compiler-src/main.rey" -o "$STAGE/region-runtime-reclamation-driver" --runtime-dir "$RUNTIME"
+rey_build_cached_driver "$ENGINE" "$STAGE/compiler-src/main.rey" "$STAGE/region-runtime-reclamation-driver" --runtime-dir "$RUNTIME"
 for case in reclaim-three-slabs direct-mapping-metrics opaque-handle-reuse active-context-destroy teardown-many-direct-chunks; do
     (cd "$ROOT" && "$STAGE/region-runtime-reclamation-driver" "$STAGE/fixtures" "$STAGE/source" "$STAGE/out" "$case" "$@")
     if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then

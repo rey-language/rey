@@ -39,7 +39,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$seconds" ] || fail 'a timeout is required'
 case "$seconds" in ''|*[!0-9]*|0) fail 'timeout must be a positive integer' ;; esac
-[ "$seconds" -le 2400 ] || fail 'timeout exceeds the 2400 second cap'
+[ "$seconds" -le 14400 ] || fail 'timeout exceeds the 14400 second cap'
 [ "$#" -gt 0 ] || fail 'missing command'
 if [ "$mode" != test-run ]; then
     [ -n "$label" ] || fail 'a log label is required'
@@ -62,20 +62,7 @@ mkdir -p "$(dirname "$lock")"
 
 run_body='
     set -eu
-    if [ -n "${REY_BUDGET_AVAILABLE_OVERRIDE:-}" ]; then
-        avail=$REY_BUDGET_AVAILABLE_OVERRIDE
-    else
-        avail=$(LC_ALL=C free -g | awk '\''$1 == "Mem:" { print $7; found = 1; exit } END { if (!found) exit 1 }'\'') || {
-            printf "could not read available memory from free -g\n"
-            exit 75
-        }
-    fi
-    case "$avail" in ""|*[!0-9]*) printf "invalid available-memory reading: %s\n" "$avail"; exit 75 ;; esac
-    [ "$avail" -ge 6 ] || { printf "available memory %s GiB is below the 6 GiB admission floor\n" "$avail"; exit 75; }
-    cap=$((avail - 3))
-    [ "$cap" -le 12 ] || cap=12
-    export REY_CGROUP_CAP="${cap}G"
-    printf "available_gb=%s cap=%s swap_cap=512M\n" "$avail" "$REY_CGROUP_CAP"
+    printf "memory_cap=none swap_cap=none\n"
     exec nice -n 19 timeout --kill-after=30s "$REY_BUDGET_SECONDS" "$@"
 '
 

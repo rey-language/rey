@@ -1,28 +1,22 @@
 #!/bin/sh
-# Runs inside the bounded system service. The tracer and chroot utility remain
+# Runs inside the system service. The tracer and chroot utility remain
 # outside the producer's minimal root; only the Rey binary enters that root.
 set -eu
 
-if [ "$#" -ne 11 ]; then
+if [ "$#" -ne 10 ]; then
     echo 'service-helper: invalid argument count' >&2
     exit 2
 fi
 root=$1
 work=$2
-cap=$3
-seed_sha=$4
-input=$5
-output=$6
-trace=$7
-stdout_file=$8
-stderr_file=$9
-expected_stdout=${10}
-mode=${11}
-
-case "$cap" in *G) cap_gb=${cap%G} ;; *) echo "invalid memory cap: $cap" >&2; exit 2 ;; esac
-case "$cap_gb" in ''|*[!0-9]*) echo "invalid memory cap: $cap" >&2; exit 2 ;; esac
-cap_bytes=$((cap_gb * 1073741824))
-swap_bytes=$((512 * 1048576))
+seed_sha=$3
+input=$4
+output=$5
+trace=$6
+stdout_file=$7
+stderr_file=$8
+expected_stdout=$9
+mode=${10}
 
 cgroup_rel=$(sed -n 's/^0:://p' /proc/self/cgroup)
 [ -n "$cgroup_rel" ] || { echo 'service has no cgroup v2 membership' >&2; exit 1; }
@@ -31,15 +25,8 @@ cgroup_dir="/sys/fs/cgroup$cgroup_rel"
 [ -r "$cgroup_dir/memory.swap.max" ] || { echo 'effective memory.swap.max is unreadable' >&2; exit 1; }
 memory_max=$(cat "$cgroup_dir/memory.max")
 swap_max=$(cat "$cgroup_dir/memory.swap.max")
-case "$memory_max:$swap_max" in *[!0-9:]*|max:*|*:max) echo 'cgroup memory limits are not finite numeric values' >&2; exit 1 ;; esac
-[ "$memory_max" -gt 0 ] && [ "$memory_max" -le "$cap_bytes" ] || {
-    echo "effective memory.max $memory_max exceeds requested cap $cap_bytes" >&2
-    exit 1
-}
-[ "$swap_max" -ge 0 ] && [ "$swap_max" -le "$swap_bytes" ] || {
-    echo "effective memory.swap.max $swap_max exceeds 512 MiB" >&2
-    exit 1
-}
+[ "$memory_max" = max ] || { echo "effective memory.max is finite: $memory_max" >&2; exit 1; }
+[ "$swap_max" = max ] || { echo "effective memory.swap.max is finite: $swap_max" >&2; exit 1; }
 seccomp=$(awk '$1 == "Seccomp:" { print $2; exit }' /proc/self/status)
 [ "$seccomp" = 2 ] || { echo 'address-family seccomp filter is not active' >&2; exit 1; }
 

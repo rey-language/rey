@@ -18,16 +18,18 @@ usage() {
 Usage:
   scripts/v04-selfhost-linux-x64.sh --self-test --seed PATH --source DIR --work DIR
   scripts/v04-selfhost-linux-x64.sh --candidate --seed PATH --source DIR --revision SHA --work DIR
+  scripts/v04-selfhost-linux-x64.sh --verify --seed PATH --source DIR --revision SHA --work DIR
+  scripts/v04-selfhost-linux-x64.sh --verify-compiler --compiler PATH --source DIR --revision SHA --work DIR
   scripts/v04-selfhost-linux-x64.sh --plan
 
-The candidate mode performs one normally exiting seed-to-S1 build. A full
-multi-stage verification chain is held until its separate memory admission.
+Candidate and verification builds run without memory or swap limits. The
+verification mode builds S1, S2 and S3 in separate isolated services.
 EOF
 }
 
 emit_plan() {
     printf '%s\n' \
-        'BUILD /seed/rey build /src/compiler/main.rey -o /out/S1 --target linux-x64 --regions --managed' \
+        'BUILD /seed/rey build /workspace/src/compiler/main.rey -o /out/S1 --target linux-x64 --regions --managed' \
         'BUILD /out/S1 build /src/compiler/main.rey -o /out/S2 --target linux-x64 --regions --managed' \
         'BUILD /out/S2 build /src/compiler/main.rey -o /out/S3 --target linux-x64 --regions --managed' \
         'ALLOW_EXEC /usr/sbin/chroot' \
@@ -76,7 +78,10 @@ check_seed() {
 source_revision() {
     source_dir=$1
     revision=$2
-    [ -d "$source_dir/.git" ] || { echo "source is not a Git checkout: $source_dir" >&2; return 1; }
+    git -C "$source_dir" rev-parse --git-dir >/dev/null 2>&1 || {
+        echo "source is not a Git checkout: $source_dir" >&2
+        return 1
+    }
     resolved=$(git -C "$source_dir" rev-parse --verify "$revision^{commit}" 2>/dev/null) || {
         echo "revision is not a commit: $revision" >&2
         return 1
@@ -110,17 +115,18 @@ stage_inputs() {
     input_mode=$5
     minimal_root="$work_dir/root"
     fixture_archive=
-    mkdir -p "$minimal_root/seed" "$minimal_root/src/compiler" "$minimal_root/out" \
+    mkdir -p "$minimal_root/seed" "$minimal_root/src" \
+        "$minimal_root/workspace/src/compiler" "$minimal_root/out" \
         "$work_dir/logs" "$work_dir/evidence" "$work_dir/archive"
     cp -p "$seed" "$minimal_root/seed/rey"
-    check_hash "$minimal_root/seed/rey" "$seed_sha" || return 1
+    producer_sha=$(sha256sum "$minimal_root/seed/rey" | awk '{ print $1 }') || return 1
 
     archive="$work_dir/source.tar"
     git -C "$source_dir" archive --format=tar "$revision" \
         rey-compiler/src rey-compiler/native-main.rey >"$archive"
     tar -xf "$archive" -C "$work_dir/archive"
-    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/src/compiler/"
-    cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/src/compiler/main.rey"
+    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/workspace/src/"
+    cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/workspace/src/compiler/main.rey"
 
     if [ "$input_mode" = smoke ]; then
         fixture_archive="$work_dir/smoke-fixture.tar"
@@ -135,16 +141,17 @@ stage_inputs() {
         echo 'staged minimal root contains a symlink' >&2
         return 1
     fi
-    find "$minimal_root/src/compiler" -type f -print | LC_ALL=C sort | while IFS= read -r path; do
+    (cd "$minimal_root/workspace/src" && find . -type f -print | LC_ALL=C sort | while IFS= read -r path; do
         sha256sum "$path"
-    done >"$work_dir/evidence/source-files.sha256"
+    done) >"$work_dir/evidence/source-files.sha256"
     sha256sum "$archive" "$work_dir/evidence/source-files.sha256" \
         >"$work_dir/evidence/source-inputs.sha256"
+    sha256sum "$archive" | awk '{ print $1 }' >"$work_dir/evidence/source-archive.sha256"
     if [ -n "$fixture_archive" ]; then
         sha256sum "$fixture_archive" >>"$work_dir/evidence/source-inputs.sha256"
     fi
     printf '%s\n' "$revision" >"$work_dir/evidence/revision.txt"
-    printf '%s\n' "$seed_sha" >"$work_dir/evidence/seed.sha256"
+    printf '%s\n' "$producer_sha" >"$work_dir/evidence/seed.sha256"
     printf '%s\n' "$minimal_root"
 }
 
@@ -183,12 +190,13 @@ run_stage() {
     timeout_sec=$4
     build_mode=$5
     expected_stdout=$6
+    producer_sha=$7
     trace="$work_dir/logs/producer.trace"
     stdout_file="$work_dir/evidence/smoke.stdout"
     stderr_file="$work_dir/evidence/smoke.stderr"
     if ! "$budget" run-held --seconds "$timeout_sec" --label "${build_mode}-producer" -- \
         "$service" build "$timeout_sec" "$work_dir" "$service_helper" \
-        "$minimal_root" "$work_dir" "$seed_sha" "$input" /out/S1 "$trace" \
+        "$minimal_root" "$work_dir" "$producer_sha" "$input" /out/S1 "$trace" \
         "$stdout_file" "$stderr_file" "$expected_stdout" "$build_mode" >/dev/null; then
         return 1
     fi
@@ -242,15 +250,15 @@ check_compiler_failure_modes() {
         return 1
     }
 
-    marker="$work_dir/low-memory-invoked"
+    marker="$work_dir/no-memory-cap-invoked"
     set +e
     REY_BUDGET_SELF_TEST=1 "$budget" test-run --seconds 5 --lock "$work_dir/low-memory.lock" \
         --available-gb 4 -- "$tests/marker-producer.sh" "$marker" \
         >"$work_dir/evidence/low-memory-check.log" 2>&1
     status=$?
     set -e
-    [ "$status" -eq 75 ] && [ ! -e "$marker" ] || {
-        echo 'simulated low memory did not prevent the test producer' >&2
+    [ "$status" -eq 0 ] && [ -s "$marker" ] || {
+        echo 'a test-only memory reading incorrectly blocked the uncapped producer' >&2
         return 1
     }
 
@@ -297,34 +305,77 @@ self_test() {
     minimal_root=$(stage_inputs "$source_dir" "$revision" "$work_dir" "$seed" smoke) || fail 'deterministic source staging failed'
     printf 'rey bootstrap smoke\n' >"$work_dir/evidence/expected.stdout"
     run_stage "$work_dir" "$minimal_root" /src/smoke.rey 480 smoke \
-        "$work_dir/evidence/expected.stdout" || fail 'isolated native smoke failed'
+        "$work_dir/evidence/expected.stdout" "$seed_sha" || fail 'isolated native smoke failed'
     cp -p "$minimal_root/out/S1" "$work_dir/S1"
     check_static_elf "$work_dir/S1" || fail 'smoke output is not a static Linux x64 ELF'
     [ -x "$work_dir/S1" ] || fail 'smoke output is not directly executable'
     sha256sum "$work_dir/S1" >"$work_dir/evidence/S1.sha256"
 }
 
+build_stage() {
+    producer=$1
+    stage_name=$2
+    stage_work=$3
+    producer=$(readlink -f -- "$producer") || fail "producer compiler is absent: $producer"
+    [ -x "$producer" ] || fail "producer compiler is not executable: $producer"
+    check_static_elf "$producer" || fail 'producer compiler is not a static Linux x64 ELF'
+    producer_sha=$(sha256sum "$producer" | awk '{ print $1 }') || fail 'producer compiler hash is unavailable'
+    mkdir -p "$stage_work"
+    minimal_root=$(stage_inputs "$source_dir" "$revision" "$stage_work" "$producer" candidate) || fail 'deterministic source staging failed'
+    run_failed_isolation_probe "$stage_work" || fail 'failed isolation did not stop producer execution'
+    run_network_probe "$stage_work" || fail 'network socket restriction was not effective'
+    run_stage "$stage_work" "$minimal_root" /workspace/src/compiler/main.rey 2400 candidate \
+        "$stage_work/evidence/unused-expected.stdout" "$producer_sha" || fail "normal producer-to-$stage_name build failed"
+    cp -p "$minimal_root/out/S1" "$stage_work/$stage_name"
+    check_static_elf "$stage_work/$stage_name" || fail "$stage_name is not a static Linux x64 ELF"
+    [ -x "$stage_work/$stage_name" ] || fail "$stage_name is not directly executable"
+    sha256sum "$stage_work/$stage_name" >"$stage_work/evidence/$stage_name.sha256"
+    printf '%s\n' "$stage_work/$stage_name"
+}
+
 candidate() {
     seed=$1
-    source_dir=$2
-    revision=$3
-    requested_work=$4
+    requested_work=$2
     source_dir=$(CDPATH= cd -- "$source_dir" && pwd -P) || fail "source directory is absent: $source_dir"
     source_revision "$source_dir" "$revision" || fail 'source revision is invalid'
     seed=$(readlink -f -- "$seed") || fail 'seed path is absent'
     check_seed "$seed" || fail 'pinned seed check failed'
     work_dir=$(new_work_dir "$requested_work" "$source_dir") || fail 'work directory is not fresh and external'
-
-    minimal_root=$(stage_inputs "$source_dir" "$revision" "$work_dir" "$seed" candidate) || fail 'deterministic source staging failed'
-    run_failed_isolation_probe "$work_dir" || fail 'failed isolation did not stop producer execution'
-    run_network_probe "$work_dir" || fail 'network socket restriction was not effective'
-    run_stage "$work_dir" "$minimal_root" /src/compiler/main.rey 2400 candidate \
-        "$work_dir/evidence/unused-expected.stdout" || fail 'normal seed-to-S1 build failed'
-    cp -p "$minimal_root/out/S1" "$work_dir/S1"
-    check_static_elf "$work_dir/S1" || fail 'candidate output is not a static Linux x64 ELF'
-    [ -x "$work_dir/S1" ] || fail 'candidate output is not directly executable'
-    sha256sum "$work_dir/S1" >"$work_dir/evidence/S1.sha256"
+    build_stage "$seed" S1 "$work_dir" >/dev/null
     printf '%s\n' 'PASS candidate S1'
+}
+
+verify_chain() {
+    producer=$1
+    pinned=$2
+    requested_work=$3
+    source_dir=$(CDPATH= cd -- "$source_dir" && pwd -P) || fail "source directory is absent: $source_dir"
+    source_revision "$source_dir" "$revision" || fail 'source revision is invalid'
+    producer=$(readlink -f -- "$producer") || fail 'initial producer path is absent'
+    if [ "$pinned" = yes ]; then
+        check_seed "$producer" || fail 'pinned seed check failed'
+    else
+        [ -x "$producer" ] || fail 'initial v0.4 compiler is not executable'
+        check_static_elf "$producer" || fail 'initial v0.4 compiler is not a static Linux x64 ELF'
+    fi
+    work_dir=$(new_work_dir "$requested_work" "$source_dir") || fail 'work directory is not fresh and external'
+    mkdir -p "$work_dir/stages" "$work_dir/evidence"
+
+    s1=$(build_stage "$producer" S1 "$work_dir/stages/seed-to-s1") || fail 'seed-to-S1 stage failed'
+    s2=$(build_stage "$s1" S2 "$work_dir/stages/s1-to-s2") || fail 'S1-to-S2 stage failed'
+    s3=$(build_stage "$s2" S3 "$work_dir/stages/s2-to-s3") || fail 'S2-to-S3 stage failed'
+    cp -p "$s1" "$work_dir/S1"
+    cp -p "$s2" "$work_dir/S2"
+    cp -p "$s3" "$work_dir/S3"
+    check_static_elf "$work_dir/S1" && check_static_elf "$work_dir/S2" && check_static_elf "$work_dir/S3" || \
+        fail 'one or more chain outputs are not static Linux x64 ELFs'
+    cmp -s "$work_dir/S2" "$work_dir/S3" || fail 'S2 and S3 are not byte-identical'
+    for name in S1 S2 S3; do sha256sum "$work_dir/$name"; done >"$work_dir/evidence/stages.sha256"
+    cmp -s "$work_dir/stages/seed-to-s1/evidence/source-files.sha256" \
+        "$work_dir/stages/s1-to-s2/evidence/source-files.sha256" || fail 'source files changed between S1 and S2'
+    cmp -s "$work_dir/stages/s1-to-s2/evidence/source-files.sha256" \
+        "$work_dir/stages/s2-to-s3/evidence/source-files.sha256" || fail 'source files changed between S2 and S3'
+    printf 'PASS v0.4 bootstrap chain (%s)\n' "$work_dir"
 }
 
 if [ "${1:-}" = --plan ]; then
@@ -343,37 +394,55 @@ case "$mode" in
         shift
         exec "$budget" job --seconds 2400 --label bootstrap-candidate -- "$root/scripts/v04-selfhost-linux-x64.sh" --locked-candidate "$@"
         ;;
+    --verify)
+        shift
+        exec "$budget" job --seconds 10800 --label bootstrap-verify -- "$root/scripts/v04-selfhost-linux-x64.sh" --locked-verify "$@"
+        ;;
+    --verify-compiler)
+        shift
+        exec "$budget" job --seconds 10800 --label bootstrap-verify-compiler -- "$root/scripts/v04-selfhost-linux-x64.sh" --locked-verify-compiler "$@"
+        ;;
     --locked-self-test) mode=--self-test; shift ;;
     --locked-candidate) mode=--candidate; shift ;;
-    *)
-    if [ "$mode" = --verify ]; then
-        echo 'full chain is unavailable until the §4 memory admission is cleared' >&2
-        exit 2
-    fi
-    usage
-    exit 2
-    ;;
+    --locked-verify) mode=--verify; shift ;;
+    --locked-verify-compiler) mode=--verify-compiler; shift ;;
+    *) usage; exit 2 ;;
 esac
 
 seed=
+compiler=
 source_dir=
 revision=
 work_dir=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --seed) [ "$#" -ge 2 ] || fail 'missing --seed value'; seed=$2; shift 2 ;;
+        --compiler) [ "$#" -ge 2 ] || fail 'missing --compiler value'; compiler=$2; shift 2 ;;
         --source) [ "$#" -ge 2 ] || fail 'missing --source value'; source_dir=$2; shift 2 ;;
         --revision) [ "$#" -ge 2 ] || fail 'missing --revision value'; revision=$2; shift 2 ;;
         --work) [ "$#" -ge 2 ] || fail 'missing --work value'; work_dir=$2; shift 2 ;;
         *) fail "unknown option: $1" ;;
     esac
 done
-[ -n "$seed" ] && [ -n "$source_dir" ] && [ -n "$work_dir" ] || { usage; exit 2; }
+[ -n "$source_dir" ] && [ -n "$work_dir" ] || { usage; exit 2; }
+case "$mode" in
+    --candidate|--verify)
+        [ -n "$seed" ] && [ -z "$compiler" ] && [ -n "$revision" ] || { usage; exit 2; }
+        ;;
+    --verify-compiler)
+        [ -n "$compiler" ] && [ -z "$seed" ] && [ -n "$revision" ] || { usage; exit 2; }
+        ;;
+    --self-test)
+        [ -n "$seed" ] && [ -z "$compiler" ] && [ -z "$revision" ] || { usage; exit 2; }
+        ;;
+esac
 if [ "$mode" = --candidate ]; then
-    [ -n "$revision" ] || fail '--revision is required in candidate mode'
-    candidate "$seed" "$source_dir" "$revision" "$work_dir"
+    candidate "$seed" "$work_dir"
+elif [ "$mode" = --verify ]; then
+    verify_chain "$seed" yes "$work_dir"
+elif [ "$mode" = --verify-compiler ]; then
+    verify_chain "$compiler" no "$work_dir"
 else
-    [ -z "$revision" ] || fail '--revision is not accepted by self-test mode'
     self_test "$seed" "$source_dir" "$work_dir"
     printf '%s\n' 'PASS bootstrap harness'
 fi

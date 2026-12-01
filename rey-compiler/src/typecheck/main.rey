@@ -1218,6 +1218,7 @@ func registerBuiltins(ctx: TypecheckContext) {
 func isRawIntrinsicName(name: string): bool {
     return name == "__reyRawNull" || name == "__reyRawMap" || name == "__reyRawUnmap" ||
         name == "__reyRawOffset" || name == "__reyRawLoadI64" || name == "__reyRawStoreI64" ||
+        name == "__reyRawLoadF64" || name == "__reyRawStoreF64" ||
         name == "__reyRawLoadByte" || name == "__reyRawStoreByte" || name == "__reyRawEqual" ||
         name == "__reyRawLoadAddress" || name == "__reyRawStoreAddress" || name == "__reyRawFail" ||
         name == "__reyRawFromInt" || name == "__reyRawToInt" || name == "__reyRawSyscall" || name == "__reyRawHostSyscall" ||
@@ -1235,6 +1236,8 @@ func registerRawBuiltins(ctx: TypecheckContext) {
     addBuiltin(ctx, "__reyRawOffset", makeSignature([raw, int], 2, false, makeType(kindUnknown), raw));
     addBuiltin(ctx, "__reyRawLoadI64", makeSignature([raw], 1, false, makeType(kindUnknown), int));
     addBuiltin(ctx, "__reyRawStoreI64", makeSignature([raw, int], 2, false, makeType(kindUnknown), void));
+    addBuiltin(ctx, "__reyRawLoadF64", makeSignature([raw], 1, false, makeType(kindUnknown), makeType(kindFloat)));
+    addBuiltin(ctx, "__reyRawStoreF64", makeSignature([raw, makeType(kindFloat)], 2, false, makeType(kindUnknown), void));
     addBuiltin(ctx, "__reyRawLoadByte", makeSignature([raw], 1, false, makeType(kindUnknown), int));
     addBuiltin(ctx, "__reyRawStoreByte", makeSignature([raw, int], 2, false, makeType(kindUnknown), void));
     addBuiltin(ctx, "__reyRawEqual", makeSignature([raw, raw], 2, false, makeType(kindUnknown), bool));
@@ -3840,7 +3843,7 @@ func checkAssign(ctx: TypecheckContext, env: TypeEnv, stmt: AssignStmt) {
     if stmt.op == "=" { expectType(ctx, targetType, valueType, "assignment type mismatch", stmt.span.start); }
     else {
         var op = stmt.op.slice(0, stmt.op.len() - 1);
-        if indexedTarget && targetType.kind != kindInt { addError(ctx, "indexed compound assignment requires int elements", stmt.span.start); }
+        if indexedTarget && targetType.kind != kindInt && targetType.kind != kindFloat { addError(ctx, "indexed compound assignment requires int or float elements", stmt.span.start); }
         if op == "+" && (targetType.kind == kindString || valueType.kind == kindString) {
             if targetType.kind != kindString || valueType.kind != kindString { addError(ctx, "'+' not defined for " + arithmeticOperandLabel(targetType) + " and " + arithmeticOperandLabel(valueType) + "; mixed string + is not allowed; convert explicitly or use interpolation", stmt.span.start); }
         } else if !isNumeric(targetType) || !isNumeric(valueType) { addError(ctx, "compound assignment requires compatible numeric operands", stmt.span.start); }

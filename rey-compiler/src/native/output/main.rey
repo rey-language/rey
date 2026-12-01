@@ -52,8 +52,17 @@ pub func writeVerifiedCompilerOutputs(imagePath: string, image: Vec<int>, mapPat
 }
 
 pub func writeCheckedCompilerOutputBytes(path: string, bytes: Vec<int>): Result<bool, string> {
-    var written = writeCompilerOutputBytes(path, bytes);
-    if written.isErr() { return written; }
+    // Older bootstrap compilers lower this writer through byteString +
+    // writeFile. Build the binary string before the temporary protocol path,
+    // so that allocation cannot reclaim the path before transactional publish.
+    var encoded = byteString(bytes);
+    if encoded.isErr() { return Result.Err(path + ": error: native image write or verification failed"); }
+    var content = encoded.unwrap();
+    var outputPath = path;
+    if !path.startsWith("\x00rey-output-pair-v1\x00") {
+        outputPath = "\x00rey-output-pair-v1\x00" + path + "\x00";
+    }
+    writeFile(outputPath, content);
     if !fileExists(path) { return Result.Err(path + ": error: failed to create native image"); }
     return Result.Ok(true);
 }

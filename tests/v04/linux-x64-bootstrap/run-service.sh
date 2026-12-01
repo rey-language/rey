@@ -10,8 +10,6 @@ mode=$1
 seconds=$2
 work=$3
 shift 3
-cap=${REY_CGROUP_CAP:-}
-case "$cap" in *G) ;; *) echo 'budget wrapper did not provide a cgroup memory cap' >&2; exit 1 ;; esac
 case "$seconds" in ''|*[!0-9]*|0) echo 'invalid systemd service timeout' >&2; exit 2 ;; esac
 [ "$seconds" -le 2400 ] || { echo 'systemd service timeout exceeds 2400 seconds' >&2; exit 2; }
 
@@ -45,8 +43,6 @@ case "$mode" in
 esac
 
 set -- sudo -n /usr/bin/systemd-run --system --wait --pipe --collect --unit="rey-b01-${mode}-$$" \
-    -p "MemoryMax=$cap" \
-    -p MemorySwapMax=512M \
     -p "RuntimeMaxSec=${seconds}s" \
     -p TimeoutStopSec=30s \
     -p KillMode=control-group \
@@ -57,9 +53,9 @@ set -- sudo -n /usr/bin/systemd-run --system --wait --pipe --collect --unit="rey
 
 case "$mode" in
     build)
-        set -- "$@" -p "ReadOnlyPaths=$root/seed $root/src" \
+        set -- "$@" -p "ReadOnlyPaths=$root/seed $root/src $root/workspace" \
             -p "ReadWritePaths=$root/out $work_root/logs $work_root/evidence" \
-            -- /bin/sh "$helper" "$root" "$work_root" "$cap" "$seed_sha" \
+            -- /bin/sh "$helper" "$root" "$work_root" "$seed_sha" \
             "$input" "$output" "$trace" "$stdout_file" "$stderr_file" "$expected_stdout" "$build_mode"
         ;;
     network)

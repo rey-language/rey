@@ -15,8 +15,9 @@ CC=/usr/bin/clang
 CXX=/usr/bin/clang++
 export PATH CC CXX
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-ENGINE="$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"
-RUNTIME="$(dirname -- "$ENGINE")/runtime"
+. "$ROOT/tests/v04/lib/driver.sh"
+ENGINE=${REY_DRIVER:-${REY_ENGINE:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"}}
+RUNTIME=${REY_RUNTIME:-"$(dirname -- "$ENGINE")/runtime"}
 OUT="$ROOT/build/v04/typecheck-perf"
 mkdir -p "$OUT"
 STAGE=$(mktemp -d "$OUT/stage.XXXXXX")
@@ -26,7 +27,7 @@ cp "$ROOT/rey-compiler/frontend-main.rey" "$STAGE/compiler/frontend-main.rey"
 cp "$ROOT/rey-compiler/native-main.rey" "$STAGE/compiler/native-main.rey"
 test -x "$ENGINE"
 test -d "$RUNTIME"
-"$ENGINE" build "$STAGE/compiler/frontend-main.rey" -o "$STAGE/frontend" --runtime-dir "$RUNTIME"
+rey_build_cached_driver "$ENGINE" "$STAGE/compiler/frontend-main.rey" "$STAGE/frontend" --runtime-dir "$RUNTIME"
 test -x "$STAGE/frontend"
 
 : > "$STAGE/check.stdout"

@@ -7,7 +7,8 @@ if [ "$#" -ne 4 ] || [ "$3" != "--suite" ] || { [ "$4" != "core" ] && [ "$4" != 
 fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REY=$1
+. "$SCRIPT_DIR/../lib/driver.sh"
+REY=${REY_DRIVER:-$1}
 case "$REY" in /*) ;; *) REY="$(pwd -P)/$REY" ;; esac
 OUT=$2
 case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac
@@ -145,8 +146,9 @@ run_status core "$OUT/core" 0
 mkdir -p "$OUT/evaluator-src"
 cp -R "$SCRIPT_DIR/../../../rey-compiler/src/." "$OUT/evaluator-src/"
 cp "$SCRIPT_DIR/evaluator.rey" "$OUT/evaluator-src/main.rey"
-/usr/bin/time -v timeout --kill-after=30s 7200 "$REY" build "$OUT/evaluator-src/main.rey" \
-    -o "$OUT/evaluator" --target linux-x64 --managed --regions >"$OUT/evaluator-build.stdout" 2>"$OUT/evaluator-build.time"
+REY_DRIVER_BUILD_TIMEOUT=7200 REY_DRIVER_BUILD_TIME="$OUT/evaluator-build.time" \
+    rey_build_cached_driver "$REY" "$OUT/evaluator-src/main.rey" "$OUT/evaluator" \
+    --target linux-x64 --managed --regions >"$OUT/evaluator-build.stdout" 2>"$OUT/evaluator-build.stderr"
 [ -x "$OUT/evaluator" ] || { echo "FAIL f64 $SUITE: compiler did not publish an executable image: $OUT/evaluator" >&2; exit 1; }
 run_status evaluator "$OUT/evaluator" 0
 
@@ -158,7 +160,8 @@ for case_name in div-positive-zero div-negative-zero rem-positive-zero rem-negat
     run_status "$case_name" "$OUT/$case_name" 1
 done
 
-expect_build_failure managed-unsupported 'Vec (element type is unsupported by managed storage: Float|new requires a supported concrete element type)' managed-unsupported.rey linux-x64 --managed --regions
+build managed-unsupported managed-unsupported.rey linux-x64 --managed --regions
+run_status managed-unsupported "$OUT/managed-unsupported" 0
 expect_build_failure arm64-unsupported 'native arm64: f64 scalar ABI and instructions are not implemented' arm64-unsupported.rey linux-arm64
 expect_build_failure windows-unsupported 'native x64: f64 values require the SysV XMM ABI' windows-unsupported.rey windows-x64
 

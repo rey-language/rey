@@ -225,6 +225,8 @@ struct FunctionLowerer {
     pub globalIndices: HashMap<string, HashMap<string, int>>,
     pub globalGetFunctionId: int,
     pub globalSetFunctionId: int,
+    pub globalGetF64FunctionId: int,
+    pub globalSetF64FunctionId: int,
     pub error: string,
 }
 
@@ -392,8 +394,10 @@ var litReyRawMap: string = "__reyRawMap";
 var litReyRawUnmap: string = "__reyRawUnmap";
 var litReyRawOffset: string = "__reyRawOffset";
 var litReyRawLoadI64: string = "__reyRawLoadI64";
+var litReyRawLoadF64: string = "__reyRawLoadF64";
 var litReyRawLoadByte: string = "__reyRawLoadByte";
 var litReyRawStoreI64: string = "__reyRawStoreI64";
+var litReyRawStoreF64: string = "__reyRawStoreF64";
 var litReyRawStoreByte: string = "__reyRawStoreByte";
 var litReyRawEqual: string = "__reyRawEqual";
 var litReyRawLoadAddress: string = "__reyRawLoadAddress";
@@ -487,6 +491,8 @@ var activeGlobalSlots: Vec<GlobalSlot> = [];
 var activeGlobalIndices: HashMap<string, HashMap<string, int>> = HashMap.new();
 var activeGlobalGetId: int = -1;
 var activeGlobalSetId: int = -1;
+var activeGlobalGetF64Id: int = -1;
+var activeGlobalSetF64Id: int = -1;
 var activeGlobalBytes: int = 0;
 var lowerTargetOS: string = "darwin";
 var checkedPackedOutput: bool = false;
@@ -926,7 +932,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
         if maybeInner == null { catalog.error = "Vec type has no checked element type"; return -1; }
         var element = requiredType(maybeInner, ty);
         var elementId = catalogEnsureType(checked, catalog, element);
-        if elementId < 0 || element.kind == kindAny || element.kind == kindFloat { catalog.error = "Vec element type is unsupported by managed storage: " + element.kind; return -1; }
+        if elementId < 0 || element.kind == kindAny { catalog.error = "Vec element type is unsupported by managed storage: " + element.kind; return -1; }
         var tailKind = 1;
         if managedLayoutId(catalog, element) > 0 { tailKind = 2; }
         var backingKey = cachedWrappedKey(backingKeys, prefixBacking, managedTypeKey(element));
@@ -943,7 +949,7 @@ func catalogEnsureType(checked: CheckedProgram, catalog: ManagedCatalog, ty: Typ
         if maybeValue == null { catalog.error = "HashMap type has no checked value type"; return -1; }
         var value = requiredType(maybeValue, ty);
         var valueId = catalogEnsureType(checked, catalog, value);
-        if valueId < 0 || value.kind == kindAny || value.kind == kindFloat { catalog.error = "HashMap value type is unsupported by managed storage: " + value.kind; return -1; }
+        if valueId < 0 || value.kind == kindAny { catalog.error = "HashMap value type is unsupported by managed storage: " + value.kind; return -1; }
         var stringType = Type { kind: kindString, name: emptyString, sourcePath: emptyString, moduleId: emptyString, inner: null, key: null, value: null, params: [], ret: null };
         var stringId = catalogEnsureType(checked, catalog, stringType);
         var valueKey = managedTypeKey(value);
@@ -1750,7 +1756,7 @@ func lowerManagedArrayLiteral(lowerer: FunctionLowerer, expression: Expr, array:
     var vectorType = managedExpressionType(lowerer, info.ty);
     if vectorType.kind != kindArray { return failExpression(lowerer, expression, "array literal does not have a checked Vec type"); }
     var elementType = managedArrayElementType(vectorType);
-    if elementType.kind == kindUnknown || elementType.kind == kindAny || elementType.kind == kindFloat { return failExpression(lowerer, expression, "Vec literal requires a supported concrete checked element type"); }
+    if elementType.kind == kindUnknown || elementType.kind == kindAny { return failExpression(lowerer, expression, "Vec literal requires a supported concrete checked element type"); }
     var vectorLayout = managedLayoutId(lowerer.catalog, vectorType);
     var backingLayout = managedArrayBackingLayoutId(lowerer, elementType);
     if vectorLayout <= 0 || backingLayout <= 0 { return failExpression(lowerer, expression, "Vec literal has no exact header/backing layouts"); }
@@ -1767,6 +1773,8 @@ func lowerManagedArrayLiteral(lowerer: FunctionLowerer, expression: Expr, array:
         if sourceRefValue {
             if value.ty.kind != IRTypeKind::RawAddress { return failExpression(lowerer, array.elements[elementIndex], "Vec reference element is not a canonical managed reference"); }
             managedCallHook(lowerer, "managedVecPushReference", irVoid(), [vector.id, backingValue.id, value.id], spanRef(lowerer.sourcePath, exprSpan(array.elements[elementIndex])));
+        } else if value.ty.kind == IRTypeKind::F64 {
+            managedCallHook(lowerer, "managedVecPushF64", irVoid(), [vector.id, backingValue.id, value.id], spanRef(lowerer.sourcePath, exprSpan(array.elements[elementIndex])));
         } else {
             var storedValue = value;
             if value.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, value.id, sourceRef(lowerer.sourcePath, exprSpan(array.elements[elementIndex]).start, exprSpan(array.elements[elementIndex]).end)); storedValue = LowerValue { id: encoded.id, ty: encoded.ty }; }
@@ -1793,7 +1801,7 @@ func lowerManagedDictLiteral(lowerer: FunctionLowerer, expression: Expr, diction
     mapType = managedExpressionType(lowerer, mapType);
     if mapType.kind != kindDict || mapType.value == null { return failExpression(lowerer, expression, "HashMap literal requires a concrete checked value type"); }
     var valueType = requiredType(mapType.value, managedUnknownType());
-    if valueType.kind == kindAny || valueType.kind == kindFloat { return failExpression(lowerer, expression, "HashMap literal requires a supported concrete value type"); }
+    if valueType.kind == kindAny { return failExpression(lowerer, expression, "HashMap literal requires a supported concrete value type"); }
     var mapLayout = managedLayoutId(lowerer.catalog, mapType);
     var bucketsLayout = managedMapBucketsLayoutId(lowerer, valueType);
     var nodeLayout = managedMapNodeLayoutId(lowerer, valueType);
@@ -1812,6 +1820,8 @@ func lowerManagedDictLiteral(lowerer: FunctionLowerer, expression: Expr, diction
         var nodeLayoutValue = managedI64Constant(lowerer, nodeLayout, spanRef(lowerer.sourcePath, entry.span));
         if value.ty.kind == IRTypeKind::RawAddress {
             managedCallHook(lowerer, "managedMapSetReference", irVoid(), [map.id, nodeLayoutValue.id, keyValue.id, value.id], spanRef(lowerer.sourcePath, entry.span));
+        } else if value.ty.kind == IRTypeKind::F64 {
+            managedCallHook(lowerer, "managedMapSetF64", irVoid(), [map.id, nodeLayoutValue.id, keyValue.id, value.id], spanRef(lowerer.sourcePath, entry.span));
         } else {
             var storedValue = value;
             if value.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, value.id, spanRef(lowerer.sourcePath, entry.span)); storedValue = LowerValue { id: encoded.id, ty: encoded.ty }; }
@@ -1843,10 +1853,11 @@ func lowerManagedIndex(lowerer: FunctionLowerer, expression: Expr, indexExpr: In
     var source = spanRef(lowerer.sourcePath, indexExpr.span);
     if targetType.kind == kindArray {
         var elementType = managedArrayElementType(targetType);
-        if elementType.kind == kindAny || elementType.kind == kindUnknown || elementType.kind == kindFloat { return failExpression(lowerer, expression, "Vec index requires a concrete supported element type"); }
+        if elementType.kind == kindAny || elementType.kind == kindUnknown { return failExpression(lowerer, expression, "Vec index requires a concrete supported element type"); }
         if managedLayoutId(lowerer.catalog, elementType) > 0 {
             return managedCallHook(lowerer, "managedVecGetReference", ir.irRawAddress(), [owner.id, indexValue.id], source);
         }
+        if elementType.kind == kindFloat { return managedCallHook(lowerer, "managedVecGetF64", ir.irF64(), [owner.id, indexValue.id], source); }
         var stored = managedCallHook(lowerer, "managedVecGetI64", irI64(), [owner.id, indexValue.id], source);
         if elementType.kind == kindBool { return lowerManagedI64AsBool(lowerer, stored, source); }
         return stored;
@@ -1855,10 +1866,11 @@ func lowerManagedIndex(lowerer: FunctionLowerer, expression: Expr, indexExpr: In
         var valueType = targetType.value;
         if valueType == null { return failExpression(lowerer, expression, "HashMap index has no concrete checked value type"); }
     var resolvedValueType = requiredType(valueType, managedUnknownType());
-        if resolvedValueType.kind == kindAny || resolvedValueType.kind == kindFloat { return failExpression(lowerer, expression, "HashMap index requires a concrete supported value type"); }
+        if resolvedValueType.kind == kindAny { return failExpression(lowerer, expression, "HashMap index requires a concrete supported value type"); }
         if managedLayoutId(lowerer.catalog, resolvedValueType) > 0 {
             return managedCallHook(lowerer, "managedMapGetReference", ir.irRawAddress(), [owner.id, indexValue.id], source);
         }
+        if resolvedValueType.kind == kindFloat { return managedCallHook(lowerer, "managedMapGetF64", ir.irF64(), [owner.id, indexValue.id], source); }
         var mapStored = managedCallHook(lowerer, "managedMapGetI64", irI64(), [owner.id, indexValue.id], source);
         if resolvedValueType.kind == kindBool { return lowerManagedI64AsBool(lowerer, mapStored, source); }
         return mapStored;
@@ -1945,6 +1957,7 @@ func finishManagedTrapBlock(lowerer: FunctionLowerer, code: int, span: Span) {
     var fallback = allocateValue(lowerer, lowerer.plan.returnType);
     if fallback.ty.kind == IRTypeKind::RawAddress { appendInstruction(lowerer, ir.rawNull(fallback.id, source)); }
     else if fallback.ty.kind == IRTypeKind::Bool { appendInstruction(lowerer, constBool(fallback.id, false, source)); }
+    else if fallback.ty.kind == IRTypeKind::F64 { appendInstruction(lowerer, ir.constF64Bits(fallback.id, 0, source)); }
     else { appendInstruction(lowerer, constI64(fallback.id, 0, source)); }
     finishBlock(lowerer, returnValue(fallback.id, source));
 }
@@ -1968,7 +1981,7 @@ func lowerManagedTaggedMethod(lowerer: FunctionLowerer, expression: Expr, receiv
     if method != litUnwrap && method != litUnwrapErr && method != litUnwrapOr { return failExpression(lowerer, expression, "unsupported Option/Result method '" + method + "'"); }
     if payloadType == null { return failExpression(lowerer, expression, "Option/Result unwrap requires a concrete checked payload type"); }
     var resolvedPayloadType = requiredType(payloadType, managedUnknownType());
-    if resolvedPayloadType.kind == kindAny || resolvedPayloadType.kind == kindUnknown || resolvedPayloadType.kind == kindVoid || resolvedPayloadType.kind == kindFloat { return failExpression(lowerer, expression, "Option/Result unwrap payload is not a supported concrete type"); }
+    if resolvedPayloadType.kind == kindAny || resolvedPayloadType.kind == kindUnknown || resolvedPayloadType.kind == kindVoid { return failExpression(lowerer, expression, "Option/Result unwrap payload is not a supported concrete type"); }
     if method == litUnwrapOr {
         if args.len() != 1 || args[0].ty.kind != managedIRType(lowerer.catalog, resolvedPayloadType).kind { return failExpression(lowerer, expression, "unwrapOr fallback does not match its checked payload type"); }
         var expectedTag = managedI64Constant(lowerer, successTag, source);
@@ -2386,6 +2399,8 @@ func buildManagedEqualityHelper(checked: CheckedProgram, bindingIndex: HashMap<s
         globalIndices: activeGlobalIndices,
         globalGetFunctionId: activeGlobalGetId,
         globalSetFunctionId: activeGlobalSetId,
+        globalGetF64FunctionId: activeGlobalGetF64Id,
+        globalSetF64FunctionId: activeGlobalSetF64Id,
         error: emptyString,
     };
     reserveBlock(lowerer, []);
@@ -2885,6 +2900,9 @@ func lowerManagedPrintable(lowerer: FunctionLowerer, expression: Expr, argument:
     if argumentInfo.ty.kind == kindFloat {
         return lowerManagedFloatString(lowerer, argument, source);
     }
+    if argumentInfo.ty.kind == kindArray && managedArrayElementType(argumentInfo.ty).kind == kindFloat {
+        return lowerManagedVecFloatString(lowerer, argument, source);
+    }
     return failExpression(lowerer, expression, "managed print supports string, bool, int, char, and float arguments");
 }
 
@@ -2893,6 +2911,12 @@ func lowerManagedFloatString(lowerer: FunctionLowerer, value: LowerValue, source
     appendInstruction(lowerer, ir.signBitF64(sign.id, value.id, source));
     var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
     return managedCallHook(lowerer, "managedFloatToString", ir.irRawAddress(), [stringLayout.id, value.id, sign.id], source);
+}
+
+func lowerManagedVecFloatString(lowerer: FunctionLowerer, value: LowerValue, source: SourceRef): LowerValue {
+    if value.id < 0 || value.ty.kind != IRTypeKind::RawAddress { return LowerValue { id: -1, ty: irVoid() }; }
+    var stringLayout = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
+    return managedCallHook(lowerer, "managedVecToString", ir.irRawAddress(), [value.id, stringLayout.id], source);
 }
 
 func lowerManagedAssert(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr, source: SourceRef): LowerValue {
@@ -3047,7 +3071,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         var element = managedArrayElementType(resultType);
         var headerId = managedLayoutId(lowerer.catalog, resultType);
         var dataId = managedArrayBackingLayoutId(lowerer, element);
-        if element.kind == kindAny || element.kind == kindUnknown || element.kind == kindFloat || headerId <= 0 || dataId <= 0 { return failExpression(lowerer, expression, "Vec.new requires a supported concrete element type and descriptors"); }
+        if element.kind == kindAny || element.kind == kindUnknown || headerId <= 0 || dataId <= 0 { return failExpression(lowerer, expression, "Vec.new requires a supported concrete element type and descriptors"); }
         var headerValue = managedI64Constant(lowerer, headerId, source);
         var dataValue = managedI64Constant(lowerer, dataId, source);
         var capacity = managedI64Constant(lowerer, 0, source);
@@ -3059,7 +3083,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         var valueType = requiredType(resultType.value, managedUnknownType());
         var mapId = managedLayoutId(lowerer.catalog, resultType);
         var bucketsId = managedMapBucketsLayoutId(lowerer, valueType);
-        if valueType.kind == kindAny || valueType.kind == kindFloat || mapId <= 0 || bucketsId <= 0 { return failExpression(lowerer, expression, "HashMap.new requires a supported concrete value type and descriptors"); }
+        if valueType.kind == kindAny || mapId <= 0 || bucketsId <= 0 { return failExpression(lowerer, expression, "HashMap.new requires a supported concrete value type and descriptors"); }
         var mapValue = managedI64Constant(lowerer, mapId, source);
         var bucketsValue = managedI64Constant(lowerer, bucketsId, source);
         return managedCallHook(lowerer, "managedMapCreate", ir.irRawAddress(), [mapValue.id, bucketsValue.id], source);
@@ -3105,6 +3129,9 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if receiverTypeForString.kind == kindChar { return lowerManagedStringCharValue(lowerer, value, source); }
         if receiverTypeForString.kind == kindFloat {
             return lowerManagedFloatString(lowerer, value, source);
+        }
+        if receiverTypeForString.kind == kindArray && managedArrayElementType(receiverTypeForString).kind == kindFloat {
+            return lowerManagedVecFloatString(lowerer, value, source);
         }
         if receiverTypeForString.kind == kindInt {
             var stringLayoutValue = managedI64Constant(lowerer, lowerer.catalog.stringId, source);
@@ -3178,6 +3205,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
                 if elementType.kind == kindString { containsHelper = "managedVecContainsString"; }
                 return managedCallHook(lowerer, containsHelper, irBool(), [receiver.id, args[0].id], source);
             }
+            if elementType.kind == kindFloat { return managedCallHook(lowerer, "managedVecContainsF64", irBool(), [receiver.id, args[0].id], source); }
             var searched = args[0];
             if searched.ty.kind == IRTypeKind::Bool { var encodedSearch = lowerBoolAsI64(lowerer, searched.id, source); searched = LowerValue { id: encodedSearch.id, ty: encodedSearch.ty }; }
             if searched.ty.kind != IRTypeKind::I64 { return failExpression(lowerer, expression, "Vec.contains requires i64, bool, or reference elements"); }
@@ -3185,6 +3213,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         }
         if method == litGet {
             if elementIsReference { return managedCallHook(lowerer, "managedVecGetReference", ir.irRawAddress(), [receiver.id, args[0].id], source); }
+            if elementType.kind == kindFloat { return managedCallHook(lowerer, "managedVecGetF64", ir.irF64(), [receiver.id, args[0].id], source); }
             var value = managedCallHook(lowerer, "managedVecGetI64", irI64(), [receiver.id, args[0].id], source);
             if elementType.kind == kindBool { return lowerManagedI64AsBool(lowerer, value, source); }
             return value;
@@ -3196,12 +3225,14 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
             var operands: Vec<int> = [receiver.id, args[0].id, value.id];
             if method == litPush { helper = "managedVecPushI64"; operands = [receiver.id, backing.id, value.id]; }
             if elementIsReference { helper = "managedVecSetReference"; if method == litPush { helper = "managedVecPushReference"; operands = [receiver.id, backing.id, value.id]; } }
+            else if elementType.kind == kindFloat { helper = "managedVecSetF64"; if method == litPush { helper = "managedVecPushF64"; operands = [receiver.id, backing.id, value.id]; } }
             else if value.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, value.id, source); operands.set(operands.len() - 1, encoded.id); }
             var discarded = managedCallHook(lowerer, helper, irVoid(), operands, source);
             return discarded;
         }
         if method == litPop {
             if elementIsReference { return managedCallHook(lowerer, "managedVecPopReference", ir.irRawAddress(), [receiver.id], source); }
+            if elementType.kind == kindFloat { return managedCallHook(lowerer, "managedVecPopF64", ir.irF64(), [receiver.id], source); }
             var popped = managedCallHook(lowerer, "managedVecPopI64", irI64(), [receiver.id], source);
             if elementType.kind == kindBool { return lowerManagedI64AsBool(lowerer, popped, source); }
             return popped;
@@ -3225,6 +3256,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         if method == litHas { return managedCallHook(lowerer, "managedMapHas", irBool(), [receiver.id, args[0].id], source); }
         if method == litGet {
             if valueIsReference { return managedCallHook(lowerer, "managedMapGetReference", ir.irRawAddress(), [receiver.id, args[0].id], source); }
+            if valueType.kind == kindFloat { return managedCallHook(lowerer, "managedMapGetF64", ir.irF64(), [receiver.id, args[0].id], source); }
             var value = managedCallHook(lowerer, "managedMapGetI64", irI64(), [receiver.id, args[0].id], source);
             if valueType.kind == kindBool { return lowerManagedI64AsBool(lowerer, value, source); }
             return value;
@@ -3235,6 +3267,7 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
             var node = managedI64Constant(lowerer, nodeId, source);
             var value = args[1];
             if valueIsReference { return managedCallHook(lowerer, "managedMapSetReference", irVoid(), [receiver.id, node.id, args[0].id, value.id], source); }
+            if valueType.kind == kindFloat { return managedCallHook(lowerer, "managedMapSetF64", irVoid(), [receiver.id, node.id, args[0].id, value.id], source); }
             if value.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, value.id, source); value = LowerValue { id: encoded.id, ty: encoded.ty }; }
             return managedCallHook(lowerer, "managedMapSetI64", irVoid(), [receiver.id, node.id, args[0].id, value.id], source);
         }
@@ -3260,6 +3293,11 @@ func lowerManagedFieldAccess(lowerer: FunctionLowerer, expression: Expr, access:
         var loadedReference = allocateValue(lowerer, ir.irRawAddress());
         appendInstruction(lowerer, ir.rawLoadAddress(loadedReference.id, address.id, spanRef(lowerer.sourcePath, access.span)));
         return LowerValue { id: loadedReference.id, ty: loadedReference.ty };
+    }
+    if field.kind == IRTypeKind::F64 {
+        var loadedFloat = allocateValue(lowerer, ir.irF64());
+        appendInstruction(lowerer, ir.rawLoadF64(loadedFloat.id, address.id, spanRef(lowerer.sourcePath, access.span)));
+        return LowerValue { id: loadedFloat.id, ty: loadedFloat.ty };
     }
     var loadedWord = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, ir.rawLoadI64(loadedWord.id, address.id, spanRef(lowerer.sourcePath, access.span)));
@@ -4066,10 +4104,17 @@ func findGlobalSlot(lowerer: FunctionLowerer, name: string): int {
 }
 
 func globalIsReference(slot: GlobalSlot): bool {
-    return slot.ty.kind != kindInt && slot.ty.kind != kindBool && slot.ty.kind != kindChar;
+    return slot.ty.kind != kindInt && slot.ty.kind != kindBool && slot.ty.kind != kindChar && slot.ty.kind != kindFloat;
 }
 
 func emitGlobalLoad(lowerer: FunctionLowerer, slot: GlobalSlot, source: SourceRef): LowerValue {
+    if slot.ty.kind == kindFloat {
+        if lowerer.globalGetF64FunctionId < 0 { lowerer.error = lowerError(lowerer.sourcePath, source.start, "internal lowering error: f64 global slot helper is missing"); return LowerValue { id: -1, ty: irVoid() }; }
+        var floatIndex = managedI64Constant(lowerer, slot.slot, source);
+        var loadedFloat = allocateValue(lowerer, ir.irF64());
+        appendInstruction(lowerer, call(loadedFloat.id, ir.irF64(), lowerer.globalGetF64FunctionId, [floatIndex.id], source));
+        return LowerValue { id: loadedFloat.id, ty: loadedFloat.ty };
+    }
     if lowerer.globalGetFunctionId < 0 {
         lowerer.error = lowerError(lowerer.sourcePath, source.start, "internal lowering error: global slot helper is missing");
         return LowerValue { id: -1, ty: irVoid() };
@@ -4088,6 +4133,15 @@ func emitGlobalLoad(lowerer: FunctionLowerer, slot: GlobalSlot, source: SourceRe
 }
 
 func emitGlobalStore(lowerer: FunctionLowerer, slot: GlobalSlot, value: LowerValue, source: SourceRef): bool {
+    if slot.ty.kind == kindFloat {
+        if lowerer.globalSetF64FunctionId < 0 || value.ty.kind != IRTypeKind::F64 {
+            lowerer.error = lowerError(lowerer.sourcePath, source.start, "global f64 value does not match its checked type");
+            return false;
+        }
+        var floatIndex = managedI64Constant(lowerer, slot.slot, source);
+        appendInstruction(lowerer, call(-1, irVoid(), lowerer.globalSetF64FunctionId, [floatIndex.id, value.id], source));
+        return lowerer.error == emptyString;
+    }
     if lowerer.globalSetFunctionId < 0 {
         lowerer.error = lowerError(lowerer.sourcePath, source.start, "internal lowering error: global slot helper is missing");
         return false;
@@ -4159,7 +4213,7 @@ func lowerVariadicPack(lowerer: FunctionLowerer, vectorType: Type, args: Vec<Exp
         return LowerValue { id: -1, ty: irVoid() };
     }
     var elementType = managedArrayElementType(vectorType);
-    if elementType.kind == kindUnknown || elementType.kind == kindAny || elementType.kind == kindFloat {
+    if elementType.kind == kindUnknown || elementType.kind == kindAny {
         lowerer.error = lowerError(lowerer.sourcePath, span.start, "variadic parameter requires a concrete supported element type");
         return LowerValue { id: -1, ty: irVoid() };
     }
@@ -4200,6 +4254,8 @@ func lowerVariadicPack(lowerer: FunctionLowerer, vectorType: Type, args: Vec<Exp
                     return LowerValue { id: -1, ty: irVoid() };
                 }
                 managedCallHook(lowerer, "managedVecPushReference", irVoid(), [packedValue.id, backingNow.id, value.id], elementSource);
+            } else if elementType.kind == kindFloat {
+                managedCallHook(lowerer, "managedVecPushF64", irVoid(), [packedValue.id, backingNow.id, value.id], elementSource);
             } else {
                 var storedValue = value;
                 if value.ty.kind == IRTypeKind::Bool {
@@ -4554,15 +4610,13 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
     var maybeInfo = findExprInfo(lowerer.checked, lowerer.sourcePath, lowerer.moduleId, expression);
     if maybeInfo != null {
     var info = requiredCheckedExprInfo(maybeInfo, lowerer.checked.expressions[0]);
-    if !lowerer.managed {
-        match callExpr.callee {
-            Expr::FieldAccess(access) => {
-                if access.name == "toInt" || access.name == "toFloat" {
-                    return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
-                }
-            },
-            _ => {},
-        }
+    match callExpr.callee {
+        Expr::FieldAccess(access) => {
+            if (info.receiverType.kind == kindInt || info.receiverType.kind == kindFloat) && (access.name == "toInt" || access.name == "toFloat") {
+                return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
+            }
+        },
+        _ => {},
     }
     var maybeSymbol = info.symbol;
     if maybeSymbol != null {
@@ -4778,7 +4832,9 @@ func lowerRawIntrinsic(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
     else if id == litReyRawUnmap { parameterTypes = [ir.irRawAddress(), irI64()]; }
     else if id == litReyRawOffset { parameterTypes = [ir.irRawAddress(), irI64()]; resultType = ir.irRawAddress(); }
     else if id == litReyRawLoadI64 || id == litReyRawLoadByte { parameterTypes = [ir.irRawAddress()]; resultType = irI64(); }
+    else if id == litReyRawLoadF64 { parameterTypes = [ir.irRawAddress()]; resultType = ir.irF64(); }
     else if id == litReyRawStoreI64 || id == litReyRawStoreByte { parameterTypes = [ir.irRawAddress(), irI64()]; }
+    else if id == litReyRawStoreF64 { parameterTypes = [ir.irRawAddress(), ir.irF64()]; }
     else if id == litReyRawEqual { parameterTypes = [ir.irRawAddress(), ir.irRawAddress()]; resultType = irBool(); }
     else if id == litReyRawLoadAddress { parameterTypes = [ir.irRawAddress()]; resultType = ir.irRawAddress(); }
     else if id == litReyRawStoreAddress { parameterTypes = [ir.irRawAddress(), ir.irRawAddress()]; }
@@ -4811,7 +4867,9 @@ func lowerRawIntrinsic(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
     else if id == litReyRawUnmap { instruction = ir.rawUnmap(operands[0], operands[1], source); }
     else if id == litReyRawOffset { instruction = ir.rawOffset(resultId, operands[0], operands[1], source); }
     else if id == litReyRawLoadI64 { instruction = ir.rawLoadI64(resultId, operands[0], source); }
+    else if id == litReyRawLoadF64 { instruction = ir.rawLoadF64(resultId, operands[0], source); }
     else if id == litReyRawStoreI64 { instruction = ir.rawStoreI64(operands[0], operands[1], source); }
+    else if id == litReyRawStoreF64 { instruction = ir.rawStoreF64(operands[0], operands[1], source); }
     else if id == litReyRawLoadByte { instruction = ir.rawLoadByte(resultId, operands[0], source); }
     else if id == litReyRawStoreByte { instruction = ir.rawStoreByte(operands[0], operands[1], source); }
     else if id == litReyRawEqual { instruction = ir.rawEqual(resultId, operands[0], operands[1], source); }
@@ -5654,13 +5712,13 @@ func lowerManagedForEach(lowerer: FunctionLowerer, statement: ForStmt) {
         return;
     }
     var elementType = managedArrayElementType(vectorType);
-    if elementType.kind == kindUnknown || elementType.kind == "Any" || elementType.kind == "Float" {
+    if elementType.kind == kindUnknown || elementType.kind == "Any" {
         lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in requires a supported concrete element type");
         return;
     }
     var vectorLayout = managedLayoutId(lowerer.catalog, vectorType);
     var elementLayout = managedLayoutId(lowerer.catalog, elementType);
-    if vectorLayout <= 0 || (elementLayout <= 0 && elementType.kind != kindInt && elementType.kind != kindBool && elementType.kind != kindChar) {
+    if vectorLayout <= 0 || (elementLayout <= 0 && elementType.kind != kindInt && elementType.kind != kindBool && elementType.kind != kindChar && elementType.kind != kindFloat) {
         lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec for-in element has no supported managed representation");
         return;
     }
@@ -5729,6 +5787,8 @@ func lowerManagedForEach(lowerer: FunctionLowerer, statement: ForStmt) {
     var item = LowerValue { id: -1, ty: irVoid() };
     if elementLayout > 0 {
         item = managedCallHook(lowerer, "managedVecGetReference", ir.irRawAddress(), [vectorValue.id, indexValue.id], source);
+    } else if elementType.kind == kindFloat {
+        item = managedCallHook(lowerer, "managedVecGetF64", ir.irF64(), [vectorValue.id, indexValue.id], source);
     } else {
         var stored = managedCallHook(lowerer, "managedVecGetI64", irI64(), [vectorValue.id, indexValue.id], source);
         if elementType.kind == kindBool { item = lowerManagedI64AsBool(lowerer, stored, source); }
@@ -5806,14 +5866,23 @@ func assignGlobal(lowerer: FunctionLowerer, statement: AssignStmt, name: string)
     var newValue = right;
     if statement.op == opAddAssign || statement.op == opSubAssign || statement.op == opMulAssign || statement.op == opDivAssign || statement.op == opRemAssign {
         var current = emitGlobalLoad(lowerer, slot, spanRef(lowerer.sourcePath, statement.span));
-        if current.id < 0 || current.ty.kind != IRTypeKind::I64 || right.ty.kind != IRTypeKind::I64 {
+        if current.id < 0 || right.id < 0 || current.ty.kind != right.ty.kind {
             lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires i64 operands");
             return true;
         }
-        var sum = allocateValue(lowerer, irI64());
         var operation = statement.op.slice(0, statement.op.len() - 1);
-        finishAssignmentInstruction(lowerer, sum, current.id, right.id, operation, statement.span);
-        newValue = LowerValue { id: sum.id, ty: sum.ty };
+        if current.ty.kind == IRTypeKind::F64 {
+            var floatResult = allocateValue(lowerer, ir.irF64());
+            appendInstruction(lowerer, f64ArithmeticInstruction(operation, floatResult.id, current.id, right.id, spanRef(lowerer.sourcePath, statement.span)));
+            newValue = LowerValue { id: floatResult.id, ty: floatResult.ty };
+        } else if current.ty.kind == IRTypeKind::I64 {
+            var sum = allocateValue(lowerer, irI64());
+            finishAssignmentInstruction(lowerer, sum, current.id, right.id, operation, statement.span);
+            newValue = LowerValue { id: sum.id, ty: sum.ty };
+        } else {
+            lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires numeric scalar operands");
+            return true;
+        }
     } else if statement.op != opAssign {
         lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "assignment operator '" + statement.op + "' is unsupported by scalar IR lowering");
         return true;
@@ -5843,14 +5912,23 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             if lowerer.error != emptyString { return; }
             var newValue = right;
             if statement.op == opAddAssign || statement.op == opSubAssign || statement.op == opMulAssign || statement.op == opDivAssign || statement.op == opRemAssign {
-                if location.binding.value.ty.kind != IRTypeKind::I64 || right.ty.kind != IRTypeKind::I64 || right.id < 0 {
+                if right.id < 0 || location.binding.value.ty.kind != right.ty.kind {
                     lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires i64 operands");
                     return;
                 }
-                var sum = allocateValue(lowerer, irI64());
                 var operation = statement.op.slice(0, statement.op.len() - 1);
-                finishAssignmentInstruction(lowerer, sum, location.binding.value.id, right.id, operation, statement.span);
-                newValue = LowerValue { id: sum.id, ty: sum.ty };
+                if location.binding.value.ty.kind == IRTypeKind::F64 {
+                    var floatResult = allocateValue(lowerer, ir.irF64());
+                    appendInstruction(lowerer, f64ArithmeticInstruction(operation, floatResult.id, location.binding.value.id, right.id, spanRef(lowerer.sourcePath, statement.span)));
+                    newValue = LowerValue { id: floatResult.id, ty: floatResult.ty };
+                } else if location.binding.value.ty.kind == IRTypeKind::I64 {
+                    var sum = allocateValue(lowerer, irI64());
+                    finishAssignmentInstruction(lowerer, sum, location.binding.value.id, right.id, operation, statement.span);
+                    newValue = LowerValue { id: sum.id, ty: sum.ty };
+                } else {
+                    lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires numeric scalar operands");
+                    return;
+                }
             } else if statement.op != opAssign {
                 lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "assignment operator '" + statement.op + "' is unsupported by scalar IR lowering");
                 return;
@@ -5950,25 +6028,40 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             if ownerType.kind == kindDict { expectedIndexKind = IRTypeKind::RawAddress; }
             if indexValue.id < 0 || indexValue.ty.kind != expectedIndexKind { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment key does not match its checked aggregate type"); return; }
             if owner.id < 0 || owner.ty.kind != IRTypeKind::RawAddress { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "indexed assignment owner is not a canonical reference"); return; }
-            if isCompound && targetType.kind != kindInt {
-                lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires int elements");
+            if isCompound && targetType.kind != kindInt && targetType.kind != kindFloat {
+                lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires numeric elements");
                 return;
             }
             var storedValue = LowerValue { id: -1, ty: irVoid() };
             if isCompound {
                 var current = LowerValue { id: -1, ty: irVoid() };
-                if ownerType.kind == kindArray { current = managedCallHook(lowerer, "managedVecGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
-                else { current = managedCallHook(lowerer, "managedMapGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                if targetType.kind == kindFloat {
+                    if ownerType.kind == kindArray { current = managedCallHook(lowerer, "managedVecGetF64", ir.irF64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                    else { current = managedCallHook(lowerer, "managedMapGetF64", ir.irF64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                } else {
+                    if ownerType.kind == kindArray { current = managedCallHook(lowerer, "managedVecGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                    else { current = managedCallHook(lowerer, "managedMapGetI64", irI64(), [owner.id, indexValue.id], spanRef(lowerer.sourcePath, index.span)); }
+                }
                 if lowerer.error != emptyString { return; }
                 var rightValue = lowerExprExpected(lowerer, statement.value, targetType);
                 if lowerer.error != emptyString { return; }
-                if current.id < 0 || current.ty.kind != IRTypeKind::I64 || rightValue.id < 0 || rightValue.ty.kind != IRTypeKind::I64 {
-                    lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires i64 operands");
-                    return;
+                if targetType.kind == kindFloat {
+                    if current.id < 0 || current.ty.kind != IRTypeKind::F64 || rightValue.id < 0 || rightValue.ty.kind != IRTypeKind::F64 {
+                        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires f64 operands");
+                        return;
+                    }
+                    var resultFloat = allocateValue(lowerer, ir.irF64());
+                    appendInstruction(lowerer, f64ArithmeticInstruction(compoundOperation, resultFloat.id, current.id, rightValue.id, spanRef(lowerer.sourcePath, statement.span)));
+                    storedValue = LowerValue { id: resultFloat.id, ty: resultFloat.ty };
+                } else {
+                    if current.id < 0 || current.ty.kind != IRTypeKind::I64 || rightValue.id < 0 || rightValue.ty.kind != IRTypeKind::I64 {
+                        lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound indexed assignment requires i64 operands");
+                        return;
+                    }
+                    var result = allocateValue(lowerer, irI64());
+                    finishAssignmentInstruction(lowerer, result, current.id, rightValue.id, compoundOperation, statement.span);
+                    storedValue = LowerValue { id: result.id, ty: result.ty };
                 }
-                var result = allocateValue(lowerer, irI64());
-                finishAssignmentInstruction(lowerer, result, current.id, rightValue.id, compoundOperation, statement.span);
-                storedValue = LowerValue { id: result.id, ty: result.ty };
             } else {
                 storedValue = lowerExprExpected(lowerer, statement.value, targetType);
                 if lowerer.error != emptyString { return; }
@@ -5979,8 +6072,9 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
                 var helper = "managedVecSetI64";
                 var stored = storedValue;
                 if isReference { helper = "managedVecSetReference"; }
+                else if elementType.kind == kindFloat { helper = "managedVecSetF64"; }
                 else if storedValue.ty.kind == IRTypeKind::Bool { var encoded = lowerBoolAsI64(lowerer, storedValue.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded.id, ty: encoded.ty }; }
-                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec assignment value does not match its checked element type"); return; }
+                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && elementType.kind == kindFloat && stored.ty.kind != IRTypeKind::F64) || (!isReference && elementType.kind != kindFloat && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "Vec assignment value does not match its checked element type"); return; }
                 managedCallHook(lowerer, helper, irVoid(), [owner.id, indexValue.id, stored.id], spanRef(lowerer.sourcePath, statement.span));
                 return;
             }
@@ -5991,8 +6085,9 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
                 var stored = storedValue;
                 var nodeLayout = managedI64Constant(lowerer, managedMapNodeLayoutId(lowerer, valueType), spanRef(lowerer.sourcePath, statement.span));
                 if isReference { helper = "managedMapSetReference"; }
+                else if valueType.kind == kindFloat { helper = "managedMapSetF64"; }
                 else if storedValue.ty.kind == IRTypeKind::Bool { var encoded2 = lowerBoolAsI64(lowerer, storedValue.id, spanRef(lowerer.sourcePath, statement.span)); stored = LowerValue { id: encoded2.id, ty: encoded2.ty }; }
-                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "HashMap assignment value does not match its checked value type"); return; }
+                if (isReference && storedValue.ty.kind != IRTypeKind::RawAddress) || (!isReference && valueType.kind == kindFloat && stored.ty.kind != IRTypeKind::F64) || (!isReference && valueType.kind != kindFloat && stored.ty.kind != IRTypeKind::I64) { lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "HashMap assignment value does not match its checked value type"); return; }
                 managedCallHook(lowerer, helper, irVoid(), [owner.id, nodeLayout.id, indexValue.id, stored.id], spanRef(lowerer.sourcePath, statement.span));
                 return;
             }
@@ -6004,6 +6099,14 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
 
 func finishAssignmentInstruction(lowerer: FunctionLowerer, result: IRValue, leftId: int, rightId: int, op: string, span: Span) {
     appendInstruction(lowerer, checkedArithmeticInstruction(op, result.id, leftId, rightId, spanRef(lowerer.sourcePath, span)));
+}
+
+func f64ArithmeticInstruction(op: string, resultId: int, leftId: int, rightId: int, source: SourceRef): Instruction {
+    if op == opAdd { return ir.addF64(resultId, leftId, rightId, source); }
+    if op == opSub { return ir.subF64(resultId, leftId, rightId, source); }
+    if op == opMul { return ir.mulF64(resultId, leftId, rightId, source); }
+    if op == opDiv { return ir.divF64(resultId, leftId, rightId, source); }
+    return ir.remF64(resultId, leftId, rightId, source);
 }
 
 func lowerStmt(lowerer: FunctionLowerer, statement: Stmt) {
@@ -6138,6 +6241,8 @@ func lowerFunction(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<in
         globalIndices: activeGlobalIndices,
         globalGetFunctionId: activeGlobalGetId,
         globalSetFunctionId: activeGlobalSetId,
+        globalGetF64FunctionId: activeGlobalGetF64Id,
+        globalSetF64FunctionId: activeGlobalSetF64Id,
         error: emptyString,
     };
     reserveBlock(lowerer, []);
@@ -6226,7 +6331,7 @@ func planGlobalSlot(checked: CheckedProgram, bindingIndex: HashMap<string, Vec<i
     var binding = requiredCheckedBindingInfo(maybeBinding, checked.bindings[0]);
     var supported = binding.ty.kind == kindInt || binding.ty.kind == kindBool || binding.ty.kind == kindChar;
     if !supported && managed {
-        supported = binding.ty.kind != kindFloat && binding.ty.kind != kindVoid && binding.ty.kind != kindUnknown && binding.ty.kind != kindAny;
+        supported = binding.ty.kind != kindVoid && binding.ty.kind != kindUnknown && binding.ty.kind != kindAny;
     }
     if !supported { return Result.Err(lowerError(sourcePath, span.start, "top-level value '" + name + "' has unsupported type " + binding.ty.kind)); }
     var layoutId = 0;
@@ -6286,17 +6391,19 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     enterBlock(lowerer, okId, []);
 }
 
-func buildGlobalAccess(functionId: int, isStore: bool): IRFunction {
+func buildGlobalAccess(functionId: int, isStore: bool, isFloat: bool): IRFunction {
     var source = sourceRef("<rey-global>", 0, 0);
     var indexParameter = irValue(0, irI64());
     var parameters: Vec<IRValue> = [indexParameter];
     var parameterTypes: Vec<IRType> = [irI64()];
+    var slotType = irI64();
+    if isFloat { slotType = ir.irF64(); }
     var nextId = 1;
-    var stored = irValue(-1, irI64());
+    var stored = irValue(-1, slotType);
     if isStore {
-        stored = irValue(1, irI64());
+        stored = irValue(1, slotType);
         parameters.push(stored);
-        parameterTypes.push(irI64());
+        parameterTypes.push(slotType);
         nextId = 2;
     }
     var addressConst = irValue(nextId, irI64());
@@ -6327,23 +6434,34 @@ func buildGlobalAccess(functionId: int, isStore: bool): IRFunction {
     var name = litSet;
     if !isStore {
         name = litGet;
-        var loaded = irValue(nextId, irI64());
-        instructions.push(ir.rawLoadI64(loaded.id, slotAddress.id, source));
+        if isFloat { name = "getF64"; }
+        var loaded = irValue(nextId, slotType);
+        if isFloat { instructions.push(ir.rawLoadF64(loaded.id, slotAddress.id, source)); }
+        else { instructions.push(ir.rawLoadI64(loaded.id, slotAddress.id, source)); }
         terminator = returnValue(loaded.id, source);
-        resultType = irI64();
+        resultType = slotType;
     } else {
-        instructions.push(ir.rawStoreI64(slotAddress.id, stored.id, source));
+        if isFloat { name = "setF64"; instructions.push(ir.rawStoreF64(slotAddress.id, stored.id, source)); }
+        else { instructions.push(ir.rawStoreI64(slotAddress.id, stored.id, source)); }
     }
     var block = basicBlock(0, [], instructions, terminator);
     return irFunction(functionId, functionKey("__rey_global", emptyString, name), functionSignature(parameterTypes, resultType), parameters, [block], unknownEffectsFor(parameters.len()));
 }
 
 func buildGlobalGet(functionId: int): IRFunction {
-    return buildGlobalAccess(functionId, false);
+    return buildGlobalAccess(functionId, false, false);
 }
 
 func buildGlobalSet(functionId: int): IRFunction {
-    return buildGlobalAccess(functionId, true);
+    return buildGlobalAccess(functionId, true, false);
+}
+
+func buildGlobalGetF64(functionId: int): IRFunction {
+    return buildGlobalAccess(functionId, false, true);
+}
+
+func buildGlobalSetF64(functionId: int): IRFunction {
+    return buildGlobalAccess(functionId, true, true);
 }
 
 func findBlockIndexById(function: IRFunction, blockId: int): int {
@@ -6519,12 +6637,16 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     activeGlobalIndices = buildGlobalSlotIndex(globalSlots);
     activeGlobalGetId = -1;
     activeGlobalSetId = -1;
+    activeGlobalGetF64Id = -1;
+    activeGlobalSetF64Id = -1;
     activeGlobalBytes = 0;
     if globalSlots.len() > 0 {
         var nextFunctionId = plans.len();
         if managed { nextFunctionId = plans.len() + 3 + hooks.len() + equalityTypes.len(); }
         activeGlobalGetId = nextFunctionId;
         activeGlobalSetId = nextFunctionId + 1;
+        activeGlobalGetF64Id = nextFunctionId + 2;
+        activeGlobalSetF64Id = nextFunctionId + 3;
         var rawBytes = (globalSlots.len() + 1) * 8;
         activeGlobalBytes = ((rawBytes + 4095) / 4096) * 4096;
     }
@@ -6555,6 +6677,8 @@ func lowerProgramCore(checked: CheckedProgram, managed: bool, catalog: ManagedCa
     if activeGlobalGetId >= 0 {
         functions.push(buildGlobalGet(activeGlobalGetId));
         functions.push(buildGlobalSet(activeGlobalSetId));
+        functions.push(buildGlobalGetF64(activeGlobalGetF64Id));
+        functions.push(buildGlobalSetF64(activeGlobalSetF64Id));
     }
     return Result.Ok(LoweredCore { program: irProgram(entryFunctionId, functions), plans: plans, equalityTypes: equalityTypes, allocateFunctionId: allocateFunctionId, storeReferenceFunctionId: storeReferenceFunctionId, collectFunctionId: collectFunctionId, variableLayouts: catalog.variableLayouts, hooks: hooks });
 }
@@ -6596,18 +6720,18 @@ func managedHookNames(): Vec<string> {
         "managedStringIndexOf", "managedStringStartsWith", "managedStringEndsWith", "managedStringCase", "managedStringTrim",
         "managedStringRepeat", "managedStringReplace", "managedStringPad", "managedWriteString",
         "managedArgsCreate", "managedExit", "managedFileExists", "managedDeleteFile", "managedWriteFile", "managedAppendFile",
-        "managedReadFile", "managedListDir", "managedVecCreate", "managedVecJoin", "managedVecLength", "managedVecCapacity", "managedVecGetI64", "managedVecGetReference",
-        "managedVecSetI64", "managedVecSetReference", "managedVecPushI64", "managedVecPushReference", "managedVecPopI64",
-        "managedVecPopReference", "managedVecContainsI64", "managedVecContainsReference", "managedVecContainsString", "managedVecTruncate",
-        "managedMapCreate", "managedMapLength", "managedMapHas", "managedMapKeys", "managedMapGetI64", "managedMapGetReference",
-        "managedMapSetI64", "managedMapSetReference", "managedMapDelete",
+        "managedReadFile", "managedListDir", "managedVecCreate", "managedVecJoin", "managedVecToString", "managedVecLength", "managedVecCapacity", "managedVecGetI64", "managedVecGetF64", "managedVecGetReference",
+        "managedVecSetI64", "managedVecSetF64", "managedVecSetReference", "managedVecPushI64", "managedVecPushF64", "managedVecPushReference", "managedVecPopI64", "managedVecPopF64",
+        "managedVecPopReference", "managedVecContainsI64", "managedVecContainsF64", "managedVecContainsReference", "managedVecContainsString", "managedVecTruncate",
+        "managedMapCreate", "managedMapLength", "managedMapHas", "managedMapKeys", "managedMapGetI64", "managedMapGetF64", "managedMapGetReference",
+        "managedMapSetI64", "managedMapSetF64", "managedMapSetReference", "managedMapDelete",
     ];
     if checkedPackedOutput { names.push(litManagedWriteBytes); names.push(litManagedWritePackedSegments); }
     return names;
 }
 
 func managedHookCollects(name: string): bool {
-    return name == litManagedAllocateSized || name == litManagedStringConcat || name == litManagedStringSlice || name == litManagedStringFromInt || name == "managedFloatToString" || name == litManagedStringCase || name == litManagedStringTrim || name == litManagedStringRepeat || name == litManagedStringReplace || name == litManagedStringPad || name == litManagedVecCreate || name == litManagedVecPushI64 || name == litManagedVecPushReference || name == litManagedMapCreate || name == litManagedMapKeys || name == litManagedMapSetI64 || name == litManagedMapSetReference;
+    return name == litManagedAllocateSized || name == litManagedStringConcat || name == litManagedStringSlice || name == litManagedStringFromInt || name == "managedFloatToString" || name == litManagedStringCase || name == litManagedStringTrim || name == litManagedStringRepeat || name == litManagedStringReplace || name == litManagedStringPad || name == litManagedVecCreate || name == litManagedVecJoin || name == "managedVecToString" || name == litManagedVecPushI64 || name == "managedVecPushF64" || name == litManagedVecPushReference || name == litManagedMapCreate || name == litManagedMapKeys || name == litManagedMapSetI64 || name == "managedMapSetF64" || name == litManagedMapSetReference;
 }
 
 func buildManagedHooks(firstId: int): Vec<ManagedHook> {
@@ -6630,11 +6754,12 @@ func managedHookParameters(name: string): Vec<IRType> {
     if name == litManagedStringLength || name == litManagedStringToInt || name == litManagedStringHash { return [raw]; }
     if name == "managedStringToFloat" { return [raw]; }
     if name == "managedFloatToString" { return [irI64(), ir.irF64(), irBool()]; }
-    if name == litManagedStringByte || name == litManagedVecGetI64 || name == litManagedVecGetReference { return [raw, irI64()]; }
-    if name == litManagedVecPopI64 || name == litManagedVecPopReference || name == litManagedVecLength || name == litManagedVecCapacity || name == litManagedMapLength { return [raw]; }
-    if name == litManagedStringEqual || name == litManagedStringCompare || name == litManagedStringContains || name == litManagedStringIndexOf || name == litManagedStringStartsWith || name == litManagedStringEndsWith || name == litManagedMapHas || name == litManagedMapGetI64 || name == litManagedMapGetReference || name == litManagedMapDelete { return [raw, raw]; }
+    if name == litManagedStringByte || name == litManagedVecGetI64 || name == "managedVecGetF64" || name == litManagedVecGetReference { return [raw, irI64()]; }
+    if name == litManagedVecPopI64 || name == "managedVecPopF64" || name == litManagedVecPopReference || name == litManagedVecLength || name == litManagedVecCapacity || name == litManagedMapLength { return [raw]; }
+    if name == litManagedStringEqual || name == litManagedStringCompare || name == litManagedStringContains || name == litManagedStringIndexOf || name == litManagedStringStartsWith || name == litManagedStringEndsWith || name == litManagedMapHas || name == litManagedMapGetI64 || name == "managedMapGetF64" || name == litManagedMapGetReference || name == litManagedMapDelete { return [raw, raw]; }
     if name == litManagedStringConcat { return [irI64(), raw, raw]; }
     if name == litManagedVecJoin { return [raw, raw, irI64()]; }
+    if name == "managedVecToString" { return [raw, irI64()]; }
     if name == litManagedStringSlice { return [irI64(), raw, irI64(), irI64()]; }
     if name == litManagedStringFromInt { return [irI64(), irI64()]; }
     if name == litManagedStringCase { return [irI64(), raw, irBool()]; }
@@ -6653,23 +6778,27 @@ func managedHookParameters(name: string): Vec<IRType> {
     if name == litManagedListDir { return [raw, irI64(), irI64(), irI64()]; }
     if name == litManagedVecCreate { return [irI64(), irI64(), irI64()]; }
     if name == litManagedVecContainsI64 { return [raw, irI64()]; }
+    if name == "managedVecContainsF64" { return [raw, ir.irF64()]; }
     if name == litManagedVecContainsReference || name == litManagedVecContainsString { return [raw, raw]; }
     if name == litManagedVecSetI64 || name == litManagedVecPushI64 { return [raw, irI64(), irI64()]; }
+    if name == "managedVecSetF64" || name == "managedVecPushF64" { return [raw, irI64(), ir.irF64()]; }
     if name == litManagedVecSetReference || name == litManagedVecPushReference { return [raw, irI64(), raw]; }
     if name == litManagedVecTruncate { return [raw, irI64()]; }
     if name == litManagedMapCreate { return [irI64(), irI64()]; }
     if name == litManagedMapSetI64 { return [raw, irI64(), raw, irI64()]; }
+    if name == "managedMapSetF64" { return [raw, irI64(), raw, ir.irF64()]; }
     if name == litManagedMapSetReference { return [raw, irI64(), raw, raw]; }
     if name == litManagedMapKeys { return [raw, irI64(), irI64()]; }
     return [];
 }
 
 func managedHookResult(name: string): IRType {
-    if name == litManagedAllocateSized || name == litManagedStringConcat || name == litManagedStringSlice || name == litManagedStringFromInt || name == "managedFloatToString" || name == litManagedStringCase || name == litManagedStringTrim || name == litManagedStringRepeat || name == litManagedStringReplace || name == litManagedStringPad || name == litManagedArgsCreate || name == litManagedReadFile || name == litManagedListDir || name == litManagedVecCreate || name == litManagedVecJoin || name == litManagedVecGetReference || name == litManagedVecPopReference || name == litManagedMapCreate || name == litManagedMapKeys || name == litManagedMapGetReference { return ir.irRawAddress(); }
+    if name == litManagedAllocateSized || name == litManagedStringConcat || name == litManagedStringSlice || name == litManagedStringFromInt || name == "managedFloatToString" || name == litManagedStringCase || name == litManagedStringTrim || name == litManagedStringRepeat || name == litManagedStringReplace || name == litManagedStringPad || name == litManagedArgsCreate || name == litManagedReadFile || name == litManagedListDir || name == litManagedVecCreate || name == litManagedVecJoin || name == "managedVecToString" || name == litManagedVecGetReference || name == litManagedVecPopReference || name == litManagedMapCreate || name == litManagedMapKeys || name == litManagedMapGetReference { return ir.irRawAddress(); }
     if name == "managedStringToFloat" { return ir.irF64(); }
-    if name == litManagedVecSetI64 || name == litManagedVecSetReference || name == litManagedVecPushI64 || name == litManagedVecPushReference || name == litManagedVecTruncate || name == litManagedMapSetI64 || name == litManagedMapSetReference { return irVoid(); }
-    if name == litManagedStringEqual || name == litManagedStringContains || name == litManagedStringStartsWith || name == litManagedStringEndsWith || name == litManagedFileExists || name == litManagedMapHas || name == litManagedMapDelete || name == litManagedVecContainsI64 || name == litManagedVecContainsReference || name == litManagedVecContainsString || name == litManagedWriteBytes || name == litManagedWritePackedSegments { return irBool(); }
+    if name == litManagedVecSetI64 || name == "managedVecSetF64" || name == litManagedVecSetReference || name == litManagedVecPushI64 || name == "managedVecPushF64" || name == litManagedVecPushReference || name == litManagedVecTruncate || name == litManagedMapSetI64 || name == "managedMapSetF64" || name == litManagedMapSetReference { return irVoid(); }
+    if name == litManagedStringEqual || name == litManagedStringContains || name == litManagedStringStartsWith || name == litManagedStringEndsWith || name == litManagedFileExists || name == litManagedMapHas || name == litManagedMapDelete || name == litManagedVecContainsI64 || name == "managedVecContainsF64" || name == litManagedVecContainsReference || name == litManagedVecContainsString || name == litManagedWriteBytes || name == litManagedWritePackedSegments { return irBool(); }
     if name == litManagedStringLength || name == litManagedStringByte || name == litManagedStringCompare || name == litManagedStringHash || name == litManagedStringIndexOf || name == litManagedStringToInt || name == litManagedVecLength || name == litManagedVecCapacity || name == litManagedVecGetI64 || name == litManagedVecPopI64 || name == litManagedMapLength || name == litManagedMapGetI64 { return irI64(); }
+    if name == "managedVecGetF64" || name == "managedVecPopF64" || name == "managedMapGetF64" { return ir.irF64(); }
     return irVoid();
 }
 

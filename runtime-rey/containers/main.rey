@@ -1,7 +1,7 @@
 import host::{hostAccess, hostArg, hostArgCount, hostArgRelease, hostClose, hostExit, hostFchmod, hostFstat, hostGetdirentries, hostLseek, hostOpen, hostOpenat, hostOutputSafetySupported, hostRead, hostRenameat2, hostUnlink, hostUnlinkat, hostWrite};
 import layout::{layoutDescriptorForPayload, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
 import managed::{managedAllocateSized, managedLiveObjects, managedStoreReference};
-import float::{floatFormatF64ToBuffer, floatParseF64String};
+import float::{floatFormatF64ToBuffer, floatParseF64String, floatSignBit};
 
 func containersAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
@@ -1957,6 +1957,30 @@ pub func managedVecJoin(context: __rey_raw_address, vector: __rey_raw_address, s
     return result;
 }
 
+pub func managedVecToString(context: __rey_raw_address, vector: __rey_raw_address, stringLayoutId: int): __rey_raw_address {
+    var backing = containersVecBacking(context, vector, 0);
+    var count = __reyRawLoadI64(containersAddressAt(backing, 16));
+    var capacity = (__reyRawLoadI64(containersAddressAt(backing, 8)) - 8) / 8;
+    if count < 0 || count > capacity { containersFail(2205); return __reyRawNull(); }
+    if count > 0 { containersVecRequireKind(context, backing, 1); }
+    var result = containersNewString(context, stringLayoutId, 1);
+    __reyRawStoreByte(containersAddressAt(result, 24), 91);
+    var separator = containersNewString(context, stringLayoutId, 2);
+    __reyRawStoreByte(containersAddressAt(separator, 24), 44);
+    __reyRawStoreByte(containersAddressAt(separator, 25), 32);
+    var index = 0;
+    while index < count {
+        if index > 0 { result = managedStringConcat(context, stringLayoutId, result, separator); }
+        var item = __reyRawLoadF64(containersVecTailAddress(backing, index));
+        var rendered = managedFloatToString(context, stringLayoutId, item, floatSignBit(item));
+        result = managedStringConcat(context, stringLayoutId, result, rendered);
+        index += 1;
+    }
+    var closing = containersNewString(context, stringLayoutId, 1);
+    __reyRawStoreByte(containersAddressAt(closing, 24), 93);
+    return managedStringConcat(context, stringLayoutId, result, closing);
+}
+
 pub func managedVecLength(context: __rey_raw_address, vector: __rey_raw_address): int {
     var backing = containersVecBacking(context, vector, 0);
     return __reyRawLoadI64(containersAddressAt(backing, 16));
@@ -1974,6 +1998,12 @@ pub func managedVecGetI64(context: __rey_raw_address, vector: __rey_raw_address,
     return __reyRawLoadI64(containersVecTailAddress(backing, index));
 }
 
+pub func managedVecGetF64(context: __rey_raw_address, vector: __rey_raw_address, index: int): float {
+    var backing = containersVecBacking(context, vector, 1);
+    containersVecBounds(backing, index);
+    return __reyRawLoadF64(containersVecTailAddress(backing, index));
+}
+
 pub func managedVecGetReference(context: __rey_raw_address, vector: __rey_raw_address, index: int): __rey_raw_address {
     var backing = containersVecBacking(context, vector, 2);
     containersVecBounds(backing, index);
@@ -1984,6 +2014,12 @@ pub func managedVecSetI64(context: __rey_raw_address, vector: __rey_raw_address,
     var backing = containersVecBacking(context, vector, 1);
     containersVecBounds(backing, index);
     __reyRawStoreI64(containersVecTailAddress(backing, index), value);
+}
+
+pub func managedVecSetF64(context: __rey_raw_address, vector: __rey_raw_address, index: int, value: float): void {
+    var backing = containersVecBacking(context, vector, 1);
+    containersVecBounds(backing, index);
+    __reyRawStoreF64(containersVecTailAddress(backing, index), value);
 }
 
 pub func managedVecSetReference(context: __rey_raw_address, vector: __rey_raw_address, index: int, value: __rey_raw_address): void {
@@ -2040,6 +2076,22 @@ pub func managedVecPushI64(context: __rey_raw_address, vector: __rey_raw_address
     __reyRawStoreI64(containersAddressAt(backing, 16), length + 1);
 }
 
+pub func managedVecPushF64(context: __rey_raw_address, vector: __rey_raw_address, dataLayoutId: int, value: float): void {
+    var backing = containersVecBacking(context, vector, 0);
+    var actualLayoutId = containersVecRequireKind(context, backing, 1);
+    if actualLayoutId != dataLayoutId { containersFail(2203); return; }
+    var length = __reyRawLoadI64(containersAddressAt(backing, 16));
+    var capacity = (__reyRawLoadI64(containersAddressAt(backing, 8)) - 8) / 8;
+    if length < 0 || length > capacity { containersFail(2205); return; }
+    if length >= 1152921504606846966 { containersFail(2201); return; }
+    if length >= capacity {
+        containersVecGrow(context, vector, dataLayoutId, length + 1);
+        backing = containersVecBacking(context, vector, 0);
+    }
+    __reyRawStoreF64(containersVecTailAddress(backing, length), value);
+    __reyRawStoreI64(containersAddressAt(backing, 16), length + 1);
+}
+
 pub func managedVecPushReference(context: __rey_raw_address, vector: __rey_raw_address, dataLayoutId: int, value: __rey_raw_address): void {
     var backing = containersVecBacking(context, vector, 0);
     var actualLayoutId = containersVecRequireKind(context, backing, 2);
@@ -2064,6 +2116,20 @@ pub func managedVecContainsI64(context: __rey_raw_address, vector: __rey_raw_add
     var index = 0;
     while index < count {
         if __reyRawLoadI64(containersVecTailAddress(backing, index)) == value { return true; }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub func managedVecContainsF64(context: __rey_raw_address, vector: __rey_raw_address, value: float): bool {
+    var backing = containersVecBacking(context, vector, 0);
+    var count = __reyRawLoadI64(containersAddressAt(backing, 16));
+    var capacity = (__reyRawLoadI64(containersAddressAt(backing, 8)) - 8) / 8;
+    if count < 0 || count > capacity { containersFail(2205); return false; }
+    if count > 0 { containersVecRequireKind(context, backing, 1); }
+    var index = 0;
+    while index < count {
+        if __reyRawLoadF64(containersVecTailAddress(backing, index)) == value { return true; }
         index = index + 1;
     }
     return false;
@@ -2113,6 +2179,18 @@ pub func managedVecPopI64(context: __rey_raw_address, vector: __rey_raw_address)
     var index = length - 1;
     var value = __reyRawLoadI64(containersVecTailAddress(backing, index));
     __reyRawStoreI64(containersVecTailAddress(backing, index), 0);
+    __reyRawStoreI64(containersAddressAt(backing, 16), index);
+    return value;
+}
+
+pub func managedVecPopF64(context: __rey_raw_address, vector: __rey_raw_address): float {
+    var backing = containersVecBacking(context, vector, 0);
+    containersVecRequireKind(context, backing, 1);
+    var length = __reyRawLoadI64(containersAddressAt(backing, 16));
+    if length <= 0 { containersFail(2205); return 0.0; }
+    var index = length - 1;
+    var value = __reyRawLoadF64(containersVecTailAddress(backing, index));
+    __reyRawStoreF64(containersVecTailAddress(backing, index), 0.0);
     __reyRawStoreI64(containersAddressAt(backing, 16), index);
     return value;
 }
@@ -2325,6 +2403,13 @@ pub func managedMapGetI64(context: __rey_raw_address, map: __rey_raw_address, ke
     return __reyRawLoadI64(containersAddressAt(node, 24));
 }
 
+pub func managedMapGetF64(context: __rey_raw_address, map: __rey_raw_address, key: __rey_raw_address): float {
+    var node = containersMapFind(context, map, key);
+    if __reyRawEqual(node, __reyRawNull()) { containersFail(2205); return 0.0; }
+    if containersMapNodeIsReference(context, node) { containersFail(2203); return 0.0; }
+    return __reyRawLoadF64(containersAddressAt(node, 24));
+}
+
 pub func managedMapGetReference(context: __rey_raw_address, map: __rey_raw_address, key: __rey_raw_address): __rey_raw_address {
     var node = containersMapFind(context, map, key);
     if __reyRawEqual(node, __reyRawNull()) { containersFail(2205); return __reyRawNull(); }
@@ -2332,7 +2417,7 @@ pub func managedMapGetReference(context: __rey_raw_address, map: __rey_raw_addre
     return __reyRawLoadAddress(containersAddressAt(node, 24));
 }
 
-func containersMapInsert(context: __rey_raw_address, map: __rey_raw_address, nodeLayoutId: int, key: __rey_raw_address, scalarValue: int, referenceValue: __rey_raw_address, storesReference: bool): void {
+func containersMapInsert(context: __rey_raw_address, map: __rey_raw_address, nodeLayoutId: int, key: __rey_raw_address, scalarValue: int, floatValue: float, referenceValue: __rey_raw_address, storesReference: bool, storesFloat: bool): void {
     containersMapValidateNodeLayout(context, nodeLayoutId, storesReference);
     containersStringLayout(context, key);
     var keyLength = __reyRawLoadI64(containersAddressAt(key, 16));
@@ -2342,6 +2427,7 @@ func containersMapInsert(context: __rey_raw_address, map: __rey_raw_address, nod
     if !__reyRawEqual(existing, __reyRawNull()) {
         if containersMapNodeIsReference(context, existing) != storesReference { containersFail(2203); return; }
         if storesReference { managedStoreReference(context, existing, 8, referenceValue); }
+        else if storesFloat { __reyRawStoreF64(containersAddressAt(existing, 24), floatValue); }
         else { __reyRawStoreI64(containersAddressAt(existing, 24), scalarValue); }
         return;
     }
@@ -2358,6 +2444,7 @@ func containersMapInsert(context: __rey_raw_address, map: __rey_raw_address, nod
     var node = managedAllocateSized(context, nodeLayoutId, 24);
     managedStoreReference(context, node, 0, key);
     if storesReference { managedStoreReference(context, node, 8, referenceValue); }
+    else if storesFloat { __reyRawStoreF64(containersAddressAt(node, 24), floatValue); }
     else { __reyRawStoreI64(containersAddressAt(node, 24), scalarValue); }
     var bucket = containersMapBucketValidated(key, keyLength, capacity);
     var head = __reyRawLoadAddress(containersAddressAt(buckets, 24 + bucket * 8));
@@ -2367,11 +2454,15 @@ func containersMapInsert(context: __rey_raw_address, map: __rey_raw_address, nod
 }
 
 pub func managedMapSetI64(context: __rey_raw_address, map: __rey_raw_address, nodeLayoutId: int, key: __rey_raw_address, value: int): void {
-    containersMapInsert(context, map, nodeLayoutId, key, value, __reyRawNull(), false);
+    containersMapInsert(context, map, nodeLayoutId, key, value, 0.0, __reyRawNull(), false, false);
+}
+
+pub func managedMapSetF64(context: __rey_raw_address, map: __rey_raw_address, nodeLayoutId: int, key: __rey_raw_address, value: float): void {
+    containersMapInsert(context, map, nodeLayoutId, key, 0, value, __reyRawNull(), false, true);
 }
 
 pub func managedMapSetReference(context: __rey_raw_address, map: __rey_raw_address, nodeLayoutId: int, key: __rey_raw_address, value: __rey_raw_address): void {
-    containersMapInsert(context, map, nodeLayoutId, key, 0, value, true);
+    containersMapInsert(context, map, nodeLayoutId, key, 0, 0.0, value, true, false);
 }
 
 pub func managedMapKeys(context: __rey_raw_address, map: __rey_raw_address, headerLayoutId: int, dataLayoutId: int): __rey_raw_address {

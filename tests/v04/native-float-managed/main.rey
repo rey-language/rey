@@ -1,0 +1,99 @@
+struct Reading {
+    pub value: float,
+}
+
+enum Signal {
+    Value(amount: float),
+    Empty,
+}
+
+var globalRate: float = 0.25;
+
+func returnFloat(value: float): float {
+    return value * 2.0;
+}
+
+func returnVector(value: float): Vec<float> {
+    var values: Vec<float> = Vec.new();
+    values.push(value);
+    return values;
+}
+
+func makeAdder(offset: float): (float) -> float {
+    return (value: float) => value + offset;
+}
+
+func check(condition: bool): void {
+    if !condition {
+        var one = 1;
+        var zero = 0;
+        var trapped = one / zero;
+    }
+}
+
+func main(): void {
+    var values: Vec<float> = [1.25, -0.0, 3.5];
+    var gradient: Vec<float> = [1.0, 0.5];
+    values[0] -= globalRate * gradient[0];
+    values.set(1, -0.0);
+    println(values.get(0));
+    println(values[0]);
+    println(values.contains(0.0));
+    println(values.toString());
+    println("values = {values}");
+    var removed: float = values.pop();
+    println(removed);
+    println(values.len());
+
+    var total: float = 0.0;
+    for item in values {
+        total += item;
+    }
+    println(total);
+
+    var scores: HashMap<string, float> = HashMap.new();
+    scores.set("rate", 1.5);
+    scores["rate"] = scores["rate"] + 0.75;
+    println(scores.get("rate"));
+    println(scores["rate"]);
+    var literalScores: HashMap<string, float> = {"initial": 2.75};
+    println(literalScores["initial"]);
+
+    var maybe: Option<float> = Option::Some(4.5);
+    var success: Result<float, int> = Result::Ok(5.5);
+    var failure: Result<int, float> = Result::Err(-6.5);
+    println(maybe.unwrap());
+    println(success.unwrap());
+    println(failure.unwrapErr());
+
+    var reading: Reading = Reading { value: 7.25 };
+    println(reading.value);
+    var pair: (float, int) = (8.5, 9);
+    println(pair.0);
+    check(pair == (8.5, 9));
+    check((0.0, 1) == (-0.0, 1));
+
+    var signal: Signal = Signal::Value(9.5);
+    match signal {
+        Signal::Value(amount) => { println(amount); },
+        Signal::Empty => { println(0.0); },
+    }
+
+    println(returnFloat(5.0));
+    println(returnVector(10.5)[0]);
+    var addCaptured: (float) -> float = makeAdder(globalRate);
+    println(addCaptured(2.0));
+    globalRate = 0.75;
+    println(globalRate);
+
+    var largest: float = "1.7976931348623157e308".toFloat();
+    var infinity: float = largest * 2.0;
+    var nan: float = infinity - infinity;
+    var special: Vec<float> = [-0.0, nan];
+    println(special[0].toString());
+    println(special[1].toString());
+    println(special[1] != special[1]);
+    println((nan, 1) == (nan, 1));
+    check(Option::Some(nan) != Option::Some(nan));
+    check((nan, Option::Some(1.0)) != (nan, Option::Some(1.0)));
+}

@@ -717,6 +717,8 @@ class RegionGate:
         generated.mkdir(parents=True, exist_ok=True)
         records = {}
         for name, expected in direct.items():
+            if getattr(self, "only_case", None) and name != self.only_case:
+                continue
             evaluator_policy = expected["evaluator"]
             evaluator_command = [str(self.runtime_evaluator_driver), "runtime",
                                  str(source_fixtures / (name + ".rey")), str(source_dir),
@@ -777,7 +779,9 @@ class RegionGate:
                 "ordinary_source_diagnostic_sha256": digest_file(generated / (name + ".ordinary-source.stderr")),
                 "pre_failure_checkpoint": bool(expected.get("checkpoint")),
             }
-        require(len(records) == 21, "direct native suite did not execute exactly 21 IDs")
+        expected_count = 1 if getattr(self, "only_case", None) else 21
+        require(len(records) == expected_count,
+                "direct native suite did not execute exactly %d IDs" % expected_count)
         self.results["tests"]["direct_native"] = records
         self.save()
 

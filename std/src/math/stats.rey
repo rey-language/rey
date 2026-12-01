@@ -1,4 +1,6 @@
-pub func sum(nums: ...int) {
+import std::math;
+
+pub func sum(nums: ...int): int {
     var total = 0;
     for n in nums {
         total = total + n;
@@ -6,7 +8,7 @@ pub func sum(nums: ...int) {
     return total;
 }
 
-pub func mean(nums: ...int) {
+pub func mean(nums: ...int): int {
     if nums.len() == 0 {
         return 0;
     }
@@ -17,17 +19,44 @@ pub func mean(nums: ...int) {
     return total / nums.len();
 }
 
-pub func max(a, b) {
+pub func max(a: int, b: int): int {
     if a > b { return a; }
     return b;
 }
 
-pub func min(a, b) {
+pub func min(a: int, b: int): int {
     if a < b { return a; }
     return b;
 }
 
-pub func abs(n) {
+pub func abs(n: int): int {
     if n < 0 { return -n; }
     return n;
+}
+
+pub func sumFloat(nums: Vec<float>): float {
+    var total = 0.0;
+    for value in nums { total += value; }
+    return total;
+}
+
+pub func meanFloat(nums: Vec<float>): float {
+    if nums.len() == 0 { return 0.0; }
+    return sumFloat(nums) / nums.len().toFloat();
+}
+
+pub func varianceFloat(nums: Vec<float>): float {
+    var length = nums.len();
+    if length == 0 { return 0.0; }
+    var average = meanFloat(nums);
+    var squaredDifferences = 0.0;
+    for value in nums {
+        var difference = value - average;
+        squaredDifferences += difference * difference;
+    }
+    return squaredDifferences / length.toFloat();
+}
+
+pub func stdDevFloat(nums: Vec<float>): float {
+    return math.sqrt(varianceFloat(nums));
 }

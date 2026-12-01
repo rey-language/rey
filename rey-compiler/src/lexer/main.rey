@@ -631,6 +631,28 @@ func scanNumber(lexer: Lexer): string {
             break;
         }
     }
+    if lexPeek(lexer) == "e" || lexPeek(lexer) == "E" {
+        lexAdvance(lexer);
+        if lexPeek(lexer) == "+" || lexPeek(lexer) == "-" { lexAdvance(lexer); }
+        var exponentDigits = 0;
+        var previousExponentDigit = false;
+        loop {
+            if lexer.pos >= lexer.source.len() { break; }
+            var c = lexPeek(lexer);
+            if isDigit(c) {
+                lexAdvance(lexer);
+                exponentDigits += 1;
+                previousExponentDigit = true;
+            } else if c == "_" {
+                if !previousExponentDigit || !isDigit(lexPeekAt(lexer, 1)) { valid = false; }
+                lexAdvance(lexer);
+                previousExponentDigit = false;
+            } else {
+                break;
+            }
+        }
+        if exponentDigits == 0 || !previousExponentDigit { valid = false; }
+    }
     if isAlpha(lexPeek(lexer)) {
         valid = false;
         loop {

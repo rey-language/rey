@@ -251,7 +251,7 @@ def linux_x64_verify(source, compiler, evidence, revision):
         "x02_decision": decision,
         "spec_exclusions": exclusions,
         "full_spec_claim": full_spec_claim,
-        "release_decision": "reserved for Wave 13 / Q02",
+        "release_decision": "reserved for Wave 14 / Q02",
     }
 
 
@@ -273,7 +273,7 @@ def linux_x64_main(arguments):
     print("PASS v0.4 Linux x64 readiness")
     print("compiler_sha256=" + report["compiler_sha256"])
     print("X02 default=" + report["x02_decision"])
-    print("release decision reserved for Wave 13 / Q02")
+    print("release decision reserved for Wave 14 / Q02")
     return 0
 
 platforms = (

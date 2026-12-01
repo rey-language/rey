@@ -1,0 +1,140 @@
+import std::math;
+
+func dot(left: Vec<float>, right: Vec<float>): float {
+    var result = 0.0;
+    var index = 0;
+    while index < left.len() {
+        result += left[index] * right[index];
+        index += 1;
+    }
+    return result;
+}
+
+func matvec(matrix: Vec<Vec<float>>, vector: Vec<float>): Vec<float> {
+    var result: Vec<float> = Vec.new();
+    for row in matrix { result.push(dot(row, vector)); }
+    return result;
+}
+
+func addInPlace(left: Vec<float>, right: Vec<float>): void {
+    var index = 0;
+    while index < left.len() {
+        left[index] += right[index];
+        index += 1;
+    }
+}
+
+func reluInPlace(values: Vec<float>): void {
+    var index = 0;
+    while index < values.len() {
+        if values[index] < 0.0 { values[index] = 0.0; }
+        index += 1;
+    }
+}
+
+func softmax(logits: Vec<float>): Vec<float> {
+    var maximum = logits[0];
+    var index = 1;
+    while index < logits.len() {
+        maximum = math.maxFloat(maximum, logits[index]);
+        index += 1;
+    }
+    var exponentials: Vec<float> = Vec.new();
+    var total = 0.0;
+    for value in logits {
+        var exponential = math.exp(value - maximum);
+        exponentials.push(exponential);
+        total += exponential;
+    }
+    var result: Vec<float> = Vec.new();
+    for value in exponentials { result.push(value / total); }
+    return result;
+}
+
+func crossEntropy(probabilities: Vec<float>, target: int): float {
+    return -math.log(probabilities[target]);
+}
+
+func forward(input: Vec<float>, weights1: Vec<Vec<float>>, bias1: Vec<float>, weights2: Vec<Vec<float>>, bias2: Vec<float>): Vec<float> {
+    var hidden = matvec(weights1, input);
+    addInPlace(hidden, bias1);
+    reluInPlace(hidden);
+    var logits = matvec(weights2, hidden);
+    addInPlace(logits, bias2);
+    return logits;
+}
+
+func main(): void {
+    var left: Vec<float> = [1.0, 2.0, 3.0];
+    var right: Vec<float> = [4.0, 5.0, 6.0];
+    println("dot = {dot(left, right)}");
+
+    var matrix: Vec<Vec<float>> = [[1.0, 2.0], [3.0, 4.0]];
+    var vector: Vec<float> = [2.0, -1.0];
+    println("matvec = {matvec(matrix, vector)}");
+
+    var stableLogits: Vec<float> = [1000.0, 1001.0, 1002.0];
+    var stableProbabilities = softmax(stableLogits);
+    println("stable softmax = {stableProbabilities}");
+    println("cross entropy = {crossEntropy(stableProbabilities, 2)}");
+
+    var input: Vec<float> = [0.6, 0.1];
+    var weights1: Vec<Vec<float>> = [[0.2, -0.3], [0.4, 0.1]];
+    var bias1: Vec<float> = [0.1, 0.2];
+    var weights2: Vec<Vec<float>> = [[-0.2, 0.3], [0.1, -0.4]];
+    var bias2: Vec<float> = [0.05, 0.0];
+    var target = 1;
+    var learningRate = 0.1;
+    var hidden = matvec(weights1, input);
+    addInPlace(hidden, bias1);
+    reluInPlace(hidden);
+    var probabilities = softmax(forward(input, weights1, bias1, weights2, bias2));
+    var lossBefore = crossEntropy(probabilities, target);
+    var outputDelta = probabilities;
+    outputDelta[target] -= 1.0;
+
+    var hiddenDelta: Vec<float> = Vec.new();
+    var hiddenIndex = 0;
+    while hiddenIndex < hidden.len() {
+        var gradient = 0.0;
+        var outputIndex = 0;
+        while outputIndex < outputDelta.len() {
+            gradient += weights2[outputIndex][hiddenIndex] * outputDelta[outputIndex];
+            outputIndex += 1;
+        }
+        if hidden[hiddenIndex] <= 0.0 { gradient = 0.0; }
+        hiddenDelta.push(gradient);
+        hiddenIndex += 1;
+    }
+
+    var outputIndex2 = 0;
+    while outputIndex2 < weights2.len() {
+        var hiddenIndex2 = 0;
+        while hiddenIndex2 < hidden.len() {
+            weights2[outputIndex2][hiddenIndex2] -= learningRate * outputDelta[outputIndex2] * hidden[hiddenIndex2];
+            hiddenIndex2 += 1;
+        }
+        bias2[outputIndex2] -= learningRate * outputDelta[outputIndex2];
+        outputIndex2 += 1;
+    }
+    var hiddenIndex3 = 0;
+    while hiddenIndex3 < weights1.len() {
+        var inputIndex = 0;
+        while inputIndex < input.len() {
+            weights1[hiddenIndex3][inputIndex] -= learningRate * hiddenDelta[hiddenIndex3] * input[inputIndex];
+            inputIndex += 1;
+        }
+        bias1[hiddenIndex3] -= learningRate * hiddenDelta[hiddenIndex3];
+        hiddenIndex3 += 1;
+    }
+
+    var updatedProbabilities = softmax(forward(input, weights1, bias1, weights2, bias2));
+    println("loss before SGD = {lossBefore}");
+    println("loss after SGD = {crossEntropy(updatedProbabilities, target)}");
+    println("updated W1[0][0] = {weights1[0][0]}");
+    println("updated W1[1][1] = {weights1[1][1]}");
+    println("updated W2[0][1] = {weights2[0][1]}");
+    println("updated W2[1][0] = {weights2[1][0]}");
+    println("updated b1 = {bias1}");
+    println("updated b2 = {bias2}");
+}

@@ -35,6 +35,7 @@ case "$BASE" in
     *) BASE="$CALLER/$BASE" ;;
 esac
 SEED=$(CDPATH= cd -- "$(dirname -- "$SEED")" && pwd -P)/$(basename -- "$SEED")
+. "$SRC/tests/v04/lib/driver.sh"
 BUDGET="$SRC/scripts/v04-linux-x64-budget.sh"
 CONTROL="$SRC/tests/v04/compiler-retention/control/managed/link/main.rey"
 CONTROL_SHA=af3b2dc9614d1954f9ff62433e14a2086830aead2ac25ab2878938768c495975
@@ -88,6 +89,14 @@ run_budget() {
     done
 }
 
+retention_driver_build() {
+    engine=$1
+    source=$2
+    output=$3
+    shift 3
+    run_budget "$REY_DRIVER_BUILD_LABEL" "$engine" build "$source" -o "$output" "$@"
+}
+
 stage_driver() {
     variant=$1
     stage="$OUT/stage/$variant/src"
@@ -96,9 +105,10 @@ stage_driver() {
     if [ "$variant" = control ]; then
         cp "$CONTROL" "$stage/ir/managed/link/main.rey"
     fi
-    run_budget "P01-build-$variant-driver" "$SEED" build "$stage/main.rey" \
-        -o "$OUT/compiler/$variant" --target linux-x64 --managed --regions \
-        --runtime-root "$SRC/runtime-rey"
+    REY_DRIVER_BUILD_CALLBACK=retention_driver_build \
+        REY_DRIVER_BUILD_LABEL="P01-build-$variant-driver" \
+        rey_build_cached_driver "$SEED" "$stage/main.rey" "$OUT/compiler/$variant" \
+        --target linux-x64 --managed --regions --runtime-root "$SRC/runtime-rey"
     test -x "$OUT/compiler/$variant"
 }
 

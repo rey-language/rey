@@ -673,7 +673,7 @@ func literalFromToken(tok: Token): Literal {
     if tok.kind == "CharLiteral" { return Literal { kind: LiteralKind::Char, text: tok.lexeme }; }
     if tok.kind == "True" || tok.kind == "False" { return Literal { kind: LiteralKind::Bool, text: tok.lexeme }; }
     if tok.kind == "Null" { return Literal { kind: LiteralKind::Null, text: tok.lexeme }; }
-    if tok.kind == "NumberLiteral" && tok.lexeme.contains(".") { return Literal { kind: LiteralKind::Float, text: tok.lexeme }; }
+    if tok.kind == "NumberLiteral" && (tok.lexeme.contains(".") || tok.lexeme.contains("e") || tok.lexeme.contains("E")) { return Literal { kind: LiteralKind::Float, text: tok.lexeme }; }
     return Literal { kind: LiteralKind::Int, text: tok.lexeme };
 }
 
@@ -1420,7 +1420,7 @@ func parsePrimary(p: Parser): Expr {
     }
     if tok.kind == "NumberLiteral" {
         advance(p);
-        if tok.lexeme.contains(".") {
+        if tok.lexeme.contains(".") || tok.lexeme.contains("e") || tok.lexeme.contains("E") {
             return Expr::Literal(LiteralExpr { kind: LiteralKind::Float, text: tok.lexeme, span: toSpan(tok.span) });
         }
         return Expr::Literal(LiteralExpr { kind: LiteralKind::Int, text: tok.lexeme, span: toSpan(tok.span) });

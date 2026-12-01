@@ -15,7 +15,8 @@ The four example outputs and current SPEC anchors are recorded in [`docs/V0.4-LI
 | 10 / S03 | Recursive value equality | Structural tuple and tagged payload equality; reference identity at reference leaves; float equality at scalar leaves. |
 | 11 / S04 | Indexed compound assignment | Evaluate each lvalue base and index once, preserve write barriers, and keep bounds, overflow, and zero checks. |
 | 12 / X02 and Q01 | Measure one x64 code-generation change and prepare Linux x64 packaging | Keep or reject the candidate policy from measured results; package only a hash-matched proven compiler. |
-| 13 / Q02 | Qualify a final Linux x64 binary | Reproduce the required bootstrap, native correctness, performance, provenance, and package evidence. |
+| 13 / F01 | Complete Linux x64 float support | Add f64 to managed storage, pure-Rey float math, and a fixed numeric proof program. |
+| 14 / Q02 | Qualify a final Linux x64 binary | Reproduce the required bootstrap, native correctness, performance, provenance, and package evidence. |
 
 The native implementation contracts and broader execution context are in [`docs/V0.4-EXECUTION-PLAN.md`](docs/V0.4-EXECUTION-PLAN.md).
 

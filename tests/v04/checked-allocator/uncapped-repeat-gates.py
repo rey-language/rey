@@ -60,7 +60,8 @@ def check_exec_trace(path, producer, label):
 
 
 class UncappedRegionGate:
-    def __init__(self, module, engine, source, out, trusted_driver):
+    def __init__(self, module, engine, source, out, trusted_driver, *, from_step=1,
+                 only_case=None, reuse_bin=None, resume_results=None):
         self.module = module
         self.engine = Path(engine).resolve(strict=True)
         self.source = Path(source).resolve(strict=True)
@@ -87,6 +88,36 @@ class UncappedRegionGate:
         self.runtime_evaluator_driver = None
         self.fixture_paths = None
         self.trusted_driver = trusted_driver
+        self.from_step = from_step
+        self.only_case = only_case
+        self.reuse_bin = Path(reuse_bin).resolve(strict=True) if reuse_bin else None
+        self.resume_path = Path(resume_results).resolve(strict=True) if resume_results else None
+        if self.reuse_bin is not None and (self.resume_path is None or from_step <= 3):
+            raise RuntimeError("--reuse-bin requires --resume-results and --from-step greater than 3")
+        self.resume_commands = []
+        if from_step > 1:
+            if self.resume_path is None:
+                raise RuntimeError("--from-step requires --resume-results with the prior R01 output")
+            results_path = self.resume_path / "results.json" if self.resume_path.is_dir() else self.resume_path
+            self.resume_path = results_path.parent
+            prior = json.loads(results_path.read_text())
+            commands = prior.get("commands", [])
+            if len(commands) < from_step - 1:
+                raise RuntimeError("resume results do not contain every command before step %d" % from_step)
+            self.resume_commands = commands[:from_step - 1]
+            for index, item in enumerate(self.resume_commands, 1):
+                if item.get("status") != item.get("expected_status"):
+                    raise RuntimeError("resume history command %03d did not pass its expected status" % index)
+            self.results["commands"] = list(self.resume_commands)
+            self.results["resume"] = {
+                "from_step": from_step,
+                "prior_results": str(results_path),
+                "prior_passed_steps": from_step - 1,
+                "prior_passed_elapsed_seconds": round(sum(
+                    float(item.get("elapsed_seconds", 0)) for item in self.resume_commands), 6),
+            }
+        if only_case and self.resume_path is None:
+            raise RuntimeError("--only-case requires --from-step and --resume-results")
 
     def __getattr__(self, name):
         member = getattr(self.module.RegionGate, name, None)
@@ -139,6 +170,47 @@ class UncappedRegionGate:
         self.results["manifests"] = self.module.RegionGate.validate_manifests(self)
         self.save()
 
+    def import_resume_workspace(self):
+        if self.resume_path is None:
+            return
+        copied = []
+        for name in ("bin", "images", "fixtures"):
+            source = self.resume_path / name
+            if source.is_dir():
+                shutil.copytree(source, self.out / name, dirs_exist_ok=True)
+                copied.append(name)
+        self.results["resume"]["copied_workspace_directories"] = copied
+        if self.reuse_bin is not None:
+            for name in ("region-driver", "ir-driver", "runtime-evaluator-driver", "static-managed-regions"):
+                path = self.reuse_bin / name
+                self.module.require(path.is_file() and os.access(path, os.X_OK),
+                                    "reused R01 driver is missing or not executable: " + str(path))
+                shutil.copy2(path, self.out / "bin" / name)
+        self.save()
+
+    def build_drivers(self):
+        if self.reuse_bin is None:
+            self.module.RegionGate.build_drivers(self)
+            return
+        self.region_driver = self.reuse_bin / "region-driver"
+        self.ir_driver = self.reuse_bin / "ir-driver"
+        self.runtime_evaluator_driver = self.reuse_bin / "runtime-evaluator-driver"
+        static_regions = self.reuse_bin / "static-managed-regions"
+        self.counter = 3
+        self.results["drivers"] = {
+            "region": {"path": str(self.region_driver), "sha256": self.module.digest_file(self.region_driver)},
+            "ir": {"path": str(self.ir_driver), "sha256": self.module.digest_file(self.ir_driver)},
+            "runtime_evaluator": {
+                "path": str(self.runtime_evaluator_driver),
+                "sha256": self.module.digest_file(self.runtime_evaluator_driver),
+            },
+            "static_managed_regions": {
+                "path": str(static_regions), "sha256": self.module.digest_file(static_regions),
+            },
+            "reused_from": str(self.reuse_bin),
+        }
+        self.save()
+
     def build_executable(self, label, source_file, output, *, runtime_root=None,
                          heavy=True, timeout=600):
         if self.trusted_driver is not None and label.startswith("build-static-"):
@@ -163,6 +235,18 @@ class UncappedRegionGate:
                 expected_status=0, expected_stdout=None, expected_stderr=None, env=None,
                 resource_limit_mib=None):
         self.counter += 1
+        if self.counter < self.from_step:
+            item = self.resume_commands[self.counter - 1]
+            self.module.require(item.get("label") == label,
+                                "resume history step %03d is %r, expected %r" %
+                                (self.counter, item.get("label"), label))
+            self.module.require(item.get("expected_status") == expected_status,
+                                "resume history expected status changed at step %03d" % self.counter)
+            stdout_path = Path(item["stdout_log"])
+            stderr_path = Path(item["stderr_log"])
+            self.module.require(stdout_path.is_file() and stderr_path.is_file(),
+                                "resume history logs are missing for step %03d" % self.counter)
+            return item, stdout_path.read_bytes(), stderr_path.read_bytes()
         slug = "%03d-%s" % (self.counter, self.module.safe_name(label))
         stdout_path = self.logs / (slug + ".stdout")
         stderr_path = self.logs / (slug + ".stderr")
@@ -255,13 +339,17 @@ class UncappedRegionGate:
 
     def run(self):
         self.prepare()
-        self.module.RegionGate.build_drivers(self)
+        self.import_resume_workspace()
+        self.build_drivers()
         self.module.RegionGate.build_and_run_static(self)
         self.module.RegionGate.run_evaluator_source_case(self)
         self.module.RegionGate.run_raw_intrinsic_rejection(self)
         self.module.RegionGate.run_function_cutoffs(self)
         self.module.RegionGate.run_region_sources(self)
         self.module.RegionGate.run_direct_runtime(self)
+        if self.only_case:
+            print("PASS region case " + self.only_case)
+            return
         self.module.RegionGate.run_reclamation(self)
         self.results["counts"] = {
             "normal": len(self.results["tests"]["region_source"]["normal"]),
@@ -277,10 +365,13 @@ class UncappedRegionGate:
         print("PASS region gate")
 
 
-def run_r01(seed, source, out, trusted_driver=None):
+def run_r01(seed, source, out, trusted_driver=None, *, from_step=1, only_case=None,
+            reuse_bin=None, resume_results=None):
     path = source / "tests/v04/linux-x64-region/run.py"
     module = load_module("r03_r01", path)
-    gate = UncappedRegionGate(module, seed, source, out, trusted_driver)
+    gate = UncappedRegionGate(module, seed, source, out, trusted_driver,
+                              from_step=from_step, only_case=only_case,
+                              reuse_bin=reuse_bin, resume_results=resume_results)
     gate.run()
     return gate.results
 
@@ -419,8 +510,15 @@ def main():
     parser.add_argument("source")
     parser.add_argument("out")
     parser.add_argument("--suite", choices=("r01", "r02"))
+    parser.add_argument("--from-step", type=int, default=1,
+                        help="resume R01 at this numbered command (requires --resume-results)")
+    parser.add_argument("--resume-results", help="prior R01 output directory or results.json")
+    parser.add_argument("--reuse-bin", help="directory containing prebuilt R01 drivers")
+    parser.add_argument("--only-case", help="run only this direct-runtime case")
     args = parser.parse_args()
     check_lock()
+    if args.suite != "r01" and (args.from_step != 1 or args.resume_results or args.reuse_bin or args.only_case):
+        raise RuntimeError("R01 resume options require --suite r01")
     seed = Path(args.seed).resolve(strict=True)
     expected_seed_hash = os.environ.get("REY_EXPECTED_SEED_SHA256")
     if expected_seed_hash and sha256(seed) != expected_seed_hash:
@@ -429,8 +527,16 @@ def main():
     out = Path(args.out).resolve()
     if args.suite:
         if args.suite == "r01":
-            run_r01(seed, source, out)
+            if args.from_step < 1:
+                raise RuntimeError("--from-step must be at least 1")
+            if args.only_case and args.from_step == 1:
+                raise RuntimeError("--only-case requires a resumed command step")
+            run_r01(seed, source, out, from_step=args.from_step,
+                    only_case=args.only_case, reuse_bin=args.reuse_bin,
+                    resume_results=args.resume_results)
         else:
+            if args.from_step != 1 or args.resume_results or args.reuse_bin or args.only_case:
+                raise RuntimeError("R01 resume options cannot be used with --suite r02")
             run_r02(seed, source, out)
         return
     trusted_driver = Path(os.environ["REY_CHECKED_ALLOCATOR_DRIVER"]).resolve(strict=True)
