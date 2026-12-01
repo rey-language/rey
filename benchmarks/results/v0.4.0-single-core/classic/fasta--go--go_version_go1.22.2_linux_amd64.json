@@ -1,0 +1,26 @@
+{
+  "bench": "fasta",
+  "lang": "go",
+  "compiler": "go version go1.22.2 linux/amd64",
+  "compiler_sha256": "38379bebce720e1abb72fa3232d3c7b07a4e71dd1e98fa5fcc6f9a56dd084a06",
+  "cores": "9",
+  "core": 9,
+  "runs": [
+    0.002897063037380576,
+    0.0027894380036741495,
+    0.0029432870214805007,
+    0.002677066018804908,
+    0.002605411980766803
+  ],
+  "median_s": 0.0027894380036741495,
+  "min_s": 0.002605411980766803,
+  "stddev_s": 0.00012767284104821467,
+  "peak_rss_kib": 1868,
+  "binary_bytes": 2430274,
+  "compile_s": 0.11723732395330444,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "GOMAXPROCS=1",
+  "notes": "1 warmup and 5 timed runs; taskset -c 9; /usr/bin/time -v records peak RSS; GOMAXPROCS=1; fresh pinned compile flags: go build -trimpath. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures. Go runtime receives GOMAXPROCS=1.",
+  "checksum": "checksum=858272384079042472 processed=200000"
+}

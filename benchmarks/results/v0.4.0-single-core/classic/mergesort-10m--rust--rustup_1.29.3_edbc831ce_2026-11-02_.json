@@ -1,0 +1,26 @@
+{
+  "bench": "mergesort-10m",
+  "lang": "rust",
+  "compiler": "rustup 1.29.3 (edbc831ce 2026-11-02)",
+  "compiler_sha256": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
+  "cores": "8",
+  "core": 8,
+  "runs": [
+    1.0643270569853485,
+    1.0668806899921037,
+    1.0666008430416696,
+    1.0704119230504148,
+    1.0700785180088133
+  ],
+  "median_s": 1.0668806899921037,
+  "min_s": 1.0643270569853485,
+  "stddev_s": 0.0022917223364228873,
+  "peak_rss_kib": 80192,
+  "binary_bytes": 4543664,
+  "compile_s": 0.4616064970032312,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup and 5 timed runs; taskset -c 8; /usr/bin/time -v records peak RSS; no runtime env overrides; fresh pinned compile flags: rustc --edition=2021 -O. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures.",
+  "checksum": "checksum=9697611070717296615 processed=10000000"
+}

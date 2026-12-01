@@ -1,0 +1,26 @@
+{
+  "bench": "fib-recursive",
+  "lang": "zig",
+  "compiler": "0.17.1",
+  "compiler_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+  "cores": "10",
+  "core": 10,
+  "runs": [
+    0.025046009046491235,
+    0.0241641640313901,
+    0.024227959976997226,
+    0.023659528989810497,
+    0.024384744989220053
+  ],
+  "median_s": 0.024227959976997226,
+  "min_s": 0.023659528989810497,
+  "stddev_s": 0.0004466527954304298,
+  "peak_rss_kib": 2104,
+  "binary_bytes": 3745920,
+  "compile_s": 10.651617016003001,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup and 5 timed runs; taskset -c 10; /usr/bin/time -v records peak RSS; no runtime env overrides; fresh pinned compile flags: zig build-exe -O ReleaseFast -lc. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures.",
+  "checksum": "checksum=9227465 processed=35"
+}

@@ -1,0 +1,26 @@
+{
+  "bench": "compile-time-throughput",
+  "lang": "rey-compiler",
+  "compiler": "rey-v0.4-chain-release (v0.4.0 chain release candidate)",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "9",
+  "core": 9,
+  "runs": [
+    43.89935322699603,
+    43.89181484404253,
+    43.871181344031356,
+    43.87526698800502,
+    43.85591821401613
+  ],
+  "median_s": 43.87526698800502,
+  "min_s": 43.85591821401613,
+  "stddev_s": 0.015400520845010836,
+  "peak_rss_kib": 1504572,
+  "binary_bytes": 450409,
+  "compile_s": 43.87526698800502,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup; 5 measured Rey compiler builds pinned with taskset -c 9; /usr/bin/time -v records peak RSS; output binary is not executed.",
+  "source_lines": 566
+}

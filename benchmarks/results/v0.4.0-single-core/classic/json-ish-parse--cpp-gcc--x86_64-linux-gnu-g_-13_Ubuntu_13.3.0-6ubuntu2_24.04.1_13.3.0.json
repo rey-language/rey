@@ -1,0 +1,26 @@
+{
+  "bench": "json-ish-parse",
+  "lang": "cpp-gcc",
+  "compiler": "x86_64-linux-gnu-g++-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "compiler_sha256": "1353e9bdd29a7295c7226bf6c63abccce056d8cac31f112e5cdbecc3f28c2769",
+  "cores": "9",
+  "core": 9,
+  "runs": [
+    0.003906975965946913,
+    0.003818551020231098,
+    0.0039022439741529524,
+    0.0039045970188453794,
+    0.0037617720081470907
+  ],
+  "median_s": 0.0039022439741529524,
+  "min_s": 0.0037617720081470907,
+  "stddev_s": 5.888985850959418e-05,
+  "peak_rss_kib": 2156,
+  "binary_bytes": 29280,
+  "compile_s": 0.3407215410261415,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup and 5 timed runs; taskset -c 9; /usr/bin/time -v records peak RSS; no runtime env overrides; fresh pinned compile flags: g++ -O2 -std=c++17 -x c++ -lm. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures. Shared C-compatible translation unit parsed as GNU++17.",
+  "checksum": "checksum=1302700000 processed=100000"
+}
