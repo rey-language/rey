@@ -13,11 +13,11 @@ The release includes one qualified platform package: Linux x86-64. Other target 
 
 ## Install
 
-Download the archive and its checksum from the [v0.4.0 GitHub release](https://github.com/rey-language/rey/releases/tag/v0.4.0):
+Download the [archive](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz) and its [checksum](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256) from the v0.4.0 tag:
 
 ```sh
-curl -LO https://github.com/rey-language/rey/releases/download/v0.4.0/rey-v0.4.0-linux-x64.tar.gz
-curl -LO https://github.com/rey-language/rey/releases/download/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256
+curl -fL -o rey-v0.4.0-linux-x64.tar.gz https://raw.githubusercontent.com/rey-language/rey/v0.4.0/release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz
+curl -fL -o rey-v0.4.0-linux-x64.tar.gz.sha256 https://raw.githubusercontent.com/rey-language/rey/v0.4.0/release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256
 sha256sum -c rey-v0.4.0-linux-x64.tar.gz.sha256
 tar -xzf rey-v0.4.0-linux-x64.tar.gz
 cd rey-v0.4.0-linux-x64
