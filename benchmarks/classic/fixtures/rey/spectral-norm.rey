@@ -1,0 +1,71 @@
+func squareRoot(value: float): float {
+    var guess = value;
+    if value < 1.0 { guess = 1.0; }
+    var i = 0;
+    loop {
+        if i >= 32 { break; }
+        guess = (guess + value / guess) / 2.0;
+        i += 1;
+    }
+    return guess;
+}
+
+func matrixA(i: int, j: int): float {
+    var q = i + j;
+    var denominator = q * (q + 1) / 2 + i + 1;
+    return 1.0 / denominator.toFloat();
+}
+
+func main(): void {
+    var u: Vec<float> = Vec.new();
+    var v: Vec<float> = Vec.new();
+    var i = 0;
+    loop {
+        if i >= 100 { break; }
+        u.push(1.0);
+        v.push(0.0);
+        i += 1;
+    }
+    var iteration = 0;
+    loop {
+        if iteration >= 10 { break; }
+        i = 0;
+        loop {
+            if i >= 100 { break; }
+            var sum = 0.0;
+            var j = 0;
+            loop {
+                if j >= 100 { break; }
+                sum += matrixA(i, j) * u[j];
+                j += 1;
+            }
+            v[i] = sum;
+            i += 1;
+        }
+        i = 0;
+        loop {
+            if i >= 100 { break; }
+            var sum = 0.0;
+            var j = 0;
+            loop {
+                if j >= 100 { break; }
+                sum += matrixA(j, i) * v[j];
+                j += 1;
+            }
+            u[i] = sum;
+            i += 1;
+        }
+        iteration += 1;
+    }
+    var vSquared = 0.0;
+    var uSquared = 0.0;
+    i = 0;
+    loop {
+        if i >= 100 { break; }
+        vSquared += v[i] * v[i];
+        uSquared += u[i] * u[i];
+        i += 1;
+    }
+    var checksum = (squareRoot(vSquared / uSquared) * 1000000000000.0 + 0.5).toInt();
+    println("checksum=" + checksum.toString() + " processed=100");
+}

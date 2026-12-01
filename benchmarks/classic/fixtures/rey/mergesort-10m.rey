@@ -1,0 +1,106 @@
+func xor32(leftValue: int, rightValue: int): int {
+    var result = 0;
+    var place = 1;
+    var bit = 0;
+    loop {
+        if bit >= 32 { break; }
+        if leftValue % 2 != rightValue % 2 { result += place; }
+        leftValue = leftValue / 2;
+        rightValue = rightValue / 2;
+        place = place * 2;
+        bit += 1;
+    }
+    return result;
+}
+
+func pad9(value: int): string {
+    var text = value.toString();
+    if value < 10 { return "00000000" + text; }
+    if value < 100 { return "0000000" + text; }
+    if value < 1000 { return "000000" + text; }
+    if value < 10000 { return "00000" + text; }
+    if value < 100000 { return "0000" + text; }
+    if value < 1000000 { return "000" + text; }
+    if value < 10000000 { return "00" + text; }
+    if value < 100000000 { return "0" + text; }
+    return text;
+}
+
+func uint64Text(high: int, low: int): string {
+    var value = high * 294967296 + low;
+    var lowGroup = value % 1000000000;
+    var carry = value / 1000000000;
+    var upper = carry + high * 4;
+    var middleGroup = upper % 1000000000;
+    var highGroup = upper / 1000000000;
+    if highGroup == 0 { return middleGroup.toString() + pad9(lowGroup); }
+    return highGroup.toString() + pad9(middleGroup) + pad9(lowGroup);
+}
+
+func main(): void {
+    var values: Vec<int> = Vec.new();
+    var temporary: Vec<int> = Vec.new();
+    var state = 1;
+    var i = 0;
+    loop {
+        if i >= 10000000 { break; }
+        state = (state * 48271) % 2147483647;
+        values.push(state);
+        temporary.push(0);
+        i += 1;
+    }
+    var width = 1;
+    loop {
+        if width >= 10000000 { break; }
+        var low = 0;
+        loop {
+            if low >= 10000000 { break; }
+            var middle = low + width;
+            if middle > 10000000 { middle = 10000000; }
+            var high = low + 2 * width;
+            if high > 10000000 { high = 10000000; }
+            var left = low;
+            var right = middle;
+            var output = low;
+            loop {
+                if left >= middle || right >= high { break; }
+                if values[left] <= values[right] {
+                    temporary[output] = values[left];
+                    left += 1;
+                } else {
+                    temporary[output] = values[right];
+                    right += 1;
+                }
+                output += 1;
+            }
+            loop {
+                if left >= middle { break; }
+                temporary[output] = values[left];
+                left += 1;
+                output += 1;
+            }
+            loop {
+                if right >= high { break; }
+                temporary[output] = values[right];
+                right += 1;
+                output += 1;
+            }
+            low += 2 * width;
+        }
+        var swap = values;
+        values = temporary;
+        temporary = swap;
+        width *= 2;
+    }
+    var sum = 0;
+    i = 0;
+    loop {
+        if i >= 10000000 { break; }
+        if i > 0 && values[i - 1] > values[i] { exit(3); }
+        sum += values[i];
+        i += 1;
+    }
+    var high = sum % 4294967296;
+    var low = xor32(values[0], values[9999999]);
+    println("checksum=" + uint64Text(high, low) + " processed=10000000");
+}

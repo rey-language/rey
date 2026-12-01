@@ -1,0 +1,68 @@
+func digitAt(text: string, position: int): int {
+    var ch = text[position];
+    if ch == '0' { return 0; }
+    if ch == '1' { return 1; }
+    if ch == '2' { return 2; }
+    if ch == '3' { return 3; }
+    if ch == '4' { return 4; }
+    if ch == '5' { return 5; }
+    if ch == '6' { return 6; }
+    if ch == '7' { return 7; }
+    if ch == '8' { return 8; }
+    if ch == '9' { return 9; }
+    return -1;
+}
+
+func parseNumber(text: string, start: int): int {
+    var value = 0;
+    var position = start;
+    loop {
+        if position >= text.len() { break; }
+        var digit = digitAt(text, position);
+        if digit < 0 { break; }
+        value = value * 10 + digit;
+        position += 1;
+    }
+    return value;
+}
+
+func parseRow(text: string): int {
+    var id = 0;
+    var score = 0;
+    var active = 0;
+    var nameLength = 0;
+    var position = 0;
+    loop {
+        if position >= text.len() { break; }
+        if text[position] == '"' {
+            if position + 4 < text.len() && text[position + 1] == 'i' && text[position + 2] == 'd' && text[position + 3] == '"' && text[position + 4] == ':' {
+                id = parseNumber(text, position + 5);
+            } else if position + 7 < text.len() && text[position + 1] == 's' && text[position + 2] == 'c' && text[position + 3] == 'o' && text[position + 4] == 'r' && text[position + 5] == 'e' && text[position + 6] == '"' && text[position + 7] == ':' {
+                score = parseNumber(text, position + 8);
+            } else if position + 8 < text.len() && text[position + 1] == 'a' && text[position + 2] == 'c' && text[position + 3] == 't' && text[position + 4] == 'i' && text[position + 5] == 'v' && text[position + 6] == 'e' && text[position + 7] == '"' && text[position + 8] == ':' {
+                if text[position + 9] == 't' { active = 1; }
+            } else if position + 6 < text.len() && text[position + 1] == 'n' && text[position + 2] == 'a' && text[position + 3] == 'm' && text[position + 4] == 'e' && text[position + 5] == '"' && text[position + 6] == ':' {
+                var namePosition = position + 8;
+                loop {
+                    if namePosition >= text.len() || text[namePosition] == '"' { break; }
+                    nameLength += 1;
+                    namePosition += 1;
+                }
+            }
+        }
+        position += 1;
+    }
+    return id + score + active + nameLength;
+}
+
+func main(): void {
+    var row = "{{\"id\":12345,\"score\":678,\"active\":true,\"name\":\"rey\"}}";
+    var total = 0;
+    var i = 0;
+    loop {
+        if i >= 100000 { break; }
+        total += parseRow(row);
+        i += 1;
+    }
+    println("checksum=" + total.toString() + " processed=100000");
+}

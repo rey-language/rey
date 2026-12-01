@@ -1,0 +1,76 @@
+func xorLowByte(value: int, byteValue: int): int {
+    var upper = value / 256;
+    var left = value % 256;
+    var result = 0;
+    var place = 1;
+    var bit = 0;
+    loop {
+        if bit >= 8 { break; }
+        if left % 2 != byteValue % 2 { result += place; }
+        left = left / 2;
+        byteValue = byteValue / 2;
+        place = place * 2;
+        bit += 1;
+    }
+    return upper * 256 + result;
+}
+
+func pad9(value: int): string {
+    var text = value.toString();
+    if value < 10 { return "00000000" + text; }
+    if value < 100 { return "0000000" + text; }
+    if value < 1000 { return "000000" + text; }
+    if value < 10000 { return "00000" + text; }
+    if value < 100000 { return "0000" + text; }
+    if value < 1000000 { return "000" + text; }
+    if value < 10000000 { return "00" + text; }
+    if value < 100000000 { return "0" + text; }
+    return text;
+}
+
+func uint64Text(high: int, low: int): string {
+    var value = high * 294967296 + low;
+    var lowGroup = value % 1000000000;
+    var carry = value / 1000000000;
+    var upper = carry + high * 4;
+    var middleGroup = upper % 1000000000;
+    var highGroup = upper / 1000000000;
+    if highGroup == 0 { return middleGroup.toString() + pad9(lowGroup); }
+    return highGroup.toString() + pad9(middleGroup) + pad9(lowGroup);
+}
+
+func main(): void {
+    var bytes: Vec<int> = Vec.new();
+    var i = 0;
+    loop {
+        if i >= 500000 { break; }
+        bytes.push(32 + (i * 17 + 11) % 95);
+        i += 1;
+    }
+    var h0 = 899;
+    var h1 = 29597;
+    var h2 = 4016;
+    var h3 = 5221;
+    i = 0;
+    loop {
+        if i >= bytes.len() { break; }
+        h0 = xorLowByte(h0, bytes[i]);
+        var old0 = h0;
+        var old1 = h1;
+        var t0 = old0 * 435;
+        h0 = t0 % 65536;
+        var carry = t0 / 65536;
+        var t1 = old1 * 435 + carry;
+        h1 = t1 % 65536;
+        carry = t1 / 65536;
+        var t2 = h2 * 435 + carry + old0 * 256;
+        h2 = t2 % 65536;
+        carry = t2 / 65536;
+        var t3 = h3 * 435 + carry + old1 * 256;
+        h3 = t3 % 65536;
+        i += 1;
+    }
+    var high = h2 + h3 * 65536;
+    var low = h0 + h1 * 65536;
+    println("checksum=" + uint64Text(high, low) + " processed=500000");
+}
