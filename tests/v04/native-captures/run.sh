@@ -6,7 +6,8 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REY=$1
+. "$SCRIPT_DIR/../lib/driver.sh"
+REY=${REY_DRIVER:-$1}
 case "$REY" in /*) ;; *) REY="$(pwd -P)/$REY" ;; esac
 OUT=$2
 case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac
@@ -47,9 +48,12 @@ done
 mkdir -p "$OUT/promotion-driver-src"
 cp -R "$SCRIPT_DIR/../../../rey-compiler/src/." "$OUT/promotion-driver-src/"
 cp "$SCRIPT_DIR/promotion-driver.rey" "$OUT/promotion-driver-src/main.rey"
-if ! build promotion-driver "$OUT/promotion-driver-src/main.rey"; then
+if ! REY_DRIVER_BUILD_TIMEOUT=1200 REY_DRIVER_BUILD_TIME="$OUT/promotion-driver.time" \
+    rey_build_cached_driver "$REY" "$OUT/promotion-driver-src/main.rey" "$OUT/promotion-driver" \
+    --target linux-x64 --managed --regions --runtime-root "$RUNTIME_ROOT" \
+    >"$OUT/promotion-driver.stdout" 2>"$OUT/promotion-driver.stderr"; then
     echo 'FAIL snapshot captures: promotion test driver did not build' >&2
-    tail -n 30 "$OUT/promotion-driver.time" >&2
+    cat "$OUT/promotion-driver.stderr" >&2
     exit 1
 fi
 chmod +x "$OUT/promotion-driver"

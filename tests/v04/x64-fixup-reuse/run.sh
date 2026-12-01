@@ -11,6 +11,7 @@ SRC=$(realpath "$2")
 OUT=$3
 case "$OUT" in /*) ;; *) echo 'X01 output directory must be absolute' >&2; exit 2 ;; esac
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+. "$ROOT/tests/v04/lib/driver.sh"
 BUDGET="$ROOT/scripts/v04-linux-x64-budget.sh"
 MANIFEST="$ROOT/tests/v04/x64-fixup-reuse/manifest.json"
 FIXTURES="$ROOT/tests/v04/x64-fixup-reuse/fixtures.rey"
@@ -52,15 +53,17 @@ RUNTIME_TREE=$(git -C "$SRC" rev-parse HEAD:runtime-rey)
     sha256sum "$BASE" "$SRC/rey-compiler/src/native/x64/main.rey" "$FIXTURES" "$MANIFEST"
 } > "$OUT/provenance.txt"
 
-run_build() {
-    stage=$1
-    label=$2
+fixup_driver_build() {
+    engine=$1
+    source=$2
+    output=$3
+    shift 3
+    label=$REY_DRIVER_BUILD_LABEL
     log="$HOME/rey/wave2/logs/X01-${label}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
     mkdir -p "$(dirname "$log")"
     set +e
     "$BUDGET" run --seconds 600 --label "X01-${label}" -- \
-        "$BASE" build "$stage/src/main.rey" -o "$stage/x64-fixup-driver" \
-        --target linux-x64 --regions --managed --runtime-root "$SRC/runtime-rey" > "$log" 2>&1
+        "$engine" build "$source" -o "$output" "$@" > "$log" 2>&1
     status=$?
     set -e
     cat "$log"
@@ -69,6 +72,15 @@ run_build() {
         return "$status"
     fi
     printf 'command_log=%s\n' "$log" >> "$OUT/provenance.txt"
+}
+
+run_build() {
+    stage=$1
+    label=$2
+    REY_DRIVER_BUILD_CALLBACK=fixup_driver_build \
+        REY_DRIVER_BUILD_LABEL="$label" \
+        rey_build_cached_driver "$BASE" "$stage/src/main.rey" "$stage/x64-fixup-driver" \
+        --target linux-x64 --regions --managed --runtime-root "$SRC/runtime-rey"
 }
 
 run_driver() {

@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-ENGINE="$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"
-RUNTIME="$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"
+. "$ROOT/tests/v04/lib/driver.sh"
+ENGINE=${REY_DRIVER:-${REY_ENGINE:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"}}
+RUNTIME=${REY_RUNTIME:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"}
 OUT="$ROOT/build/v04/managed-containers"
 mkdir -p "$OUT"
 STAGE=$(mktemp -d "$OUT/stage.XXXXXX")
@@ -19,7 +20,7 @@ cp "$ROOT/runtime-rey/managed/main.rey" "$STAGE/source/managed/main.rey"
 cp "$ROOT/runtime-rey/containers/main.rey" "$STAGE/source/containers/main.rey"
 cp "$ROOT/tests/v04/managed-containers/fixtures/"*.rey "$STAGE/fixtures/"
 
-"$ENGINE" build "$STAGE/compiler-src/main.rey" -o "$STAGE/managed-containers-driver" --runtime-dir "$RUNTIME"
+rey_build_cached_driver "$ENGINE" "$STAGE/compiler-src/main.rey" "$STAGE/managed-containers-driver" --runtime-dir "$RUNTIME"
 for case in core-strings refvec-gc refvec-gc-small map-cycles map-cycles-small reject-region-value missing-map-key malformed-string-to-int out-of-range-string-to-int intmax-string-to-int; do
     (cd "$ROOT" && "$STAGE/managed-containers-driver" "$STAGE/fixtures" "$STAGE/source" "$STAGE/out" "$case" "$@")
 done

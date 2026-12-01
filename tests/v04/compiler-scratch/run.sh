@@ -30,6 +30,7 @@ done
 CALLER=$(pwd -P)
 case "$OUT" in /*) ;; *) OUT="$CALLER/$OUT" ;; esac
 SRC=$(CDPATH= cd -- "$SRC" && pwd -P)
+. "$SRC/tests/v04/lib/driver.sh"
 case "$BASE" in /*) ;; *) BASE="$CALLER/$BASE" ;; esac
 SEED=$(CDPATH= cd -- "$(dirname -- "$SEED")" && pwd -P)/$(basename -- "$SEED")
 DRIVER_SOURCE="$SRC/tests/v04/compiler-scratch/main.rey"
@@ -80,15 +81,28 @@ run_build() {
         timeout --kill-after=30s 7200 "$@"
 }
 
+scratch_driver_build() {
+    engine=$1
+    source=$2
+    output=$3
+    shift 3
+    run_build "P02-build-scratch-driver" "$REY_DRIVER_BUILD_TIME" \
+        "$engine" build "$source" -o "$output" "$@"
+}
+
 ANALYSIS_DRIVER="$OUT/bin/compiler-scratch-analysis"
 REGION_LOWERING_DRIVER="$OUT/bin/compiler-scratch-region-lowering"
-run_build P02-build-scratch-analysis "$OUT/rss/build-analysis.time" \
-    "$SEED" build "$STAGE/main.rey" -o "$ANALYSIS_DRIVER" --target linux-x64 \
-    --no-regions --runtime-root "$COMPILER_RUNTIME_STAGE" >"$OUT/logs/build-driver.stdout" 2>"$OUT/logs/build-driver.stderr"
+REY_DRIVER_BUILD_CALLBACK=scratch_driver_build \
+    REY_DRIVER_BUILD_TIME="$OUT/rss/build-analysis.time" \
+    rey_build_cached_driver "$SEED" "$STAGE/main.rey" "$ANALYSIS_DRIVER" \
+    --target linux-x64 --no-regions --runtime-root "$COMPILER_RUNTIME_STAGE" \
+    >"$OUT/logs/build-driver.stdout" 2>"$OUT/logs/build-driver.stderr"
 test -x "$ANALYSIS_DRIVER"
-run_build P02-build-scratch-region-lowering "$OUT/rss/build-region-lowering.time" \
-    "$SEED" build "$REGION_STAGE/main.rey" -o "$REGION_LOWERING_DRIVER" --target linux-x64 \
-    --no-regions --runtime-root "$COMPILER_RUNTIME_STAGE" >"$OUT/logs/build-region-lowering.stdout" 2>"$OUT/logs/build-region-lowering.stderr"
+REY_DRIVER_BUILD_CALLBACK=scratch_driver_build \
+    REY_DRIVER_BUILD_TIME="$OUT/rss/build-region-lowering.time" \
+    rey_build_cached_driver "$SEED" "$REGION_STAGE/main.rey" "$REGION_LOWERING_DRIVER" \
+    --target linux-x64 --no-regions --runtime-root "$COMPILER_RUNTIME_STAGE" \
+    >"$OUT/logs/build-region-lowering.stdout" 2>"$OUT/logs/build-region-lowering.stderr"
 test -x "$REGION_LOWERING_DRIVER"
 find "$SRC/rey-compiler/src" -type f -print0 | sort -z | xargs -0 sha256sum >"$OUT/compiler-source.sha256"
 find "$SRC/runtime-rey" -type f -print0 | sort -z | xargs -0 sha256sum >"$OUT/runtime-source.sha256"

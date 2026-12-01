@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-ENGINE="$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"
-RUNTIME="$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"
+. "$ROOT/tests/v04/lib/driver.sh"
+ENGINE=${REY_DRIVER:-${REY_ENGINE:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/rey"}}
+RUNTIME=${REY_RUNTIME:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"}
 OUT="$ROOT/build/v04/layout-registry"
 mkdir -p "$OUT"
 STAGE=$(mktemp -d "$OUT/stage.XXXXXX")
@@ -15,7 +16,7 @@ cp "$ROOT/tests/v04/layout-registry/main.rey" "$STAGE/compiler-src/main.rey"
 cp "$ROOT/runtime-rey/layout/main.rey" "$STAGE/source/layout/main.rey"
 cp "$ROOT/tests/v04/layout-registry/fixtures/"*.rey "$STAGE/fixtures/"
 
-"$ENGINE" build "$STAGE/compiler-src/main.rey" -o "$STAGE/layout-registry-driver" --runtime-dir "$RUNTIME"
+rey_build_cached_driver "$ENGINE" "$STAGE/compiler-src/main.rey" "$STAGE/layout-registry-driver" --runtime-dir "$RUNTIME"
 for CASE in \
     valid \
     capacity-negative \

@@ -7,7 +7,7 @@ if [ "$#" -ne 2 ]; then
 fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REY=$1
+REY=${REY_DRIVER:-$1}
 case "$REY" in /*) ;; *) REY="$(pwd -P)/$REY" ;; esac
 OUT=$2
 case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac

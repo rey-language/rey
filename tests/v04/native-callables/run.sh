@@ -6,7 +6,8 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REY=$1
+. "$SCRIPT_DIR/../lib/driver.sh"
+REY=${REY_DRIVER:-$1}
 case "$REY" in /*) ;; *) REY="$(pwd -P)/$REY" ;; esac
 OUT=$2
 case "$OUT" in /*) ;; *) OUT="$(pwd -P)/$OUT" ;; esac
@@ -57,11 +58,12 @@ done
 mkdir -p "$OUT/effects-src"
 cp -R "$SCRIPT_DIR/../../../rey-compiler/src/." "$OUT/effects-src/"
 cp "$SCRIPT_DIR/effects.rey" "$OUT/effects-src/main.rey"
-if ! /usr/bin/time -v timeout --kill-after=30s 1200 "$REY" build "$OUT/effects-src/main.rey" \
-    -o "$OUT/effects" --target linux-x64 --managed --regions --runtime-root "$RUNTIME_ROOT" \
-    >"$OUT/effects.stdout" 2>"$OUT/effects.time"; then
+if ! REY_DRIVER_BUILD_TIMEOUT=1200 REY_DRIVER_BUILD_TIME="$OUT/effects.time" \
+    rey_build_cached_driver "$REY" "$OUT/effects-src/main.rey" "$OUT/effects" \
+    --target linux-x64 --managed --regions --runtime-root "$RUNTIME_ROOT" \
+    >"$OUT/effects.stdout" 2>"$OUT/effects.build.stderr"; then
     echo 'FAIL callable ABI: indirect-effect analysis fixture did not build' >&2
-    tail -n 30 "$OUT/effects.time" >&2
+    cat "$OUT/effects.build.stderr" >&2
     exit 1
 fi
 chmod +x "$OUT/effects"
