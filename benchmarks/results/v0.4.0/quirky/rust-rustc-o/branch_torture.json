@@ -1,0 +1,23 @@
+{
+  "bench": "branch_torture",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.002687797008547932,
+    0.0028399390284903347,
+    0.0026130140176974237,
+    0.002796321001369506,
+    0.0024527120403945446
+  ],
+  "median_s": 0.002687797008547932,
+  "min_s": 0.0024527120403945446,
+  "stddev_s": 0.00013805645433630312,
+  "peak_rss_kib": 2292,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

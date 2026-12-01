@@ -1,0 +1,23 @@
+{
+  "bench": "brainfuck_mandel",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    28.50571391999256,
+    28.5248106669751,
+    28.505469306954183,
+    28.49937348801177,
+    28.499834735994227
+  ],
+  "median_s": 28.505469306954183,
+  "min_s": 28.49937348801177,
+  "stddev_s": 0.009281308141977035,
+  "peak_rss_kib": 2388,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

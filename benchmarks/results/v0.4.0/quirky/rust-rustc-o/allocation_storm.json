@@ -1,0 +1,23 @@
+{
+  "bench": "allocation_storm",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.04972873703809455,
+    0.0498272770200856,
+    0.04995091300224885,
+    0.0499004140147008,
+    0.049200284993276
+  ],
+  "median_s": 0.0498272770200856,
+  "min_s": 0.049200284993276,
+  "stddev_s": 0.00027112608985909614,
+  "peak_rss_kib": 2492,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

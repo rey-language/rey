@@ -1,0 +1,23 @@
+{
+  "bench": "game_of_life",
+  "lang": "Zig",
+  "compiler": "zig 0.17.1 ReleaseFast",
+  "compiler_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.002507986966520548,
+    0.0024572249967604876,
+    0.0026015409966930747,
+    0.002444220008328557,
+    0.002406399988103658
+  ],
+  "median_s": 0.0024572249967604876,
+  "min_s": 0.002406399988103658,
+  "stddev_s": 6.739583158774594e-05,
+  "peak_rss_kib": 2096,
+  "binary_bytes": 3824400,
+  "compile_s": 11.957840262970421,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

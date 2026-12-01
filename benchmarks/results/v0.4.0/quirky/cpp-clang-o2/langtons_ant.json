@@ -1,0 +1,23 @@
+{
+  "bench": "langtons_ant",
+  "lang": "C++",
+  "compiler": "clang++ -O2",
+  "compiler_sha256": "8ef402d453d1ba4902e4ee0f0f847f6cfa01400c95aa43c24e97818b9c0e3f45",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.0018561019678600132,
+    0.002053254982456565,
+    0.0019893189892172813,
+    0.0018934680265374482,
+    0.0024032400106079876
+  ],
+  "median_s": 0.0019893189892172813,
+  "min_s": 0.0018561019678600132,
+  "stddev_s": 0.0001949222453481916,
+  "peak_rss_kib": 2032,
+  "binary_bytes": 21152,
+  "compile_s": 0.2844270839705132,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. C-compatible source compiled in C++ mode."
+}

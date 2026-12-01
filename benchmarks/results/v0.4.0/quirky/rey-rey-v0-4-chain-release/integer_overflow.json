@@ -1,0 +1,23 @@
+{
+  "bench": "integer_overflow",
+  "lang": "Rey",
+  "compiler": "rey-v0.4-chain-release",
+  "compiler_sha256": "365ffa8cb8b87119df34bad4c08e114b5ebf44b0907af8887b95abb94cfd7e83",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.008931487973313779,
+    0.009306287975050509,
+    0.008843176008667797,
+    0.008804264012724161,
+    0.008621638990007341
+  ],
+  "median_s": 0.008843176008667797,
+  "min_s": 0.008621638990007341,
+  "stddev_s": 0.00022624376684192443,
+  "peak_rss_kib": 1976,
+  "binary_bytes": 1275386,
+  "compile_s": 97.5311244399636,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. The compiler source supports scalar kernels. Dynamic arrays, object churn, and Brainfuck are recorded unsupported because the native managed backend rejects the needed collection and I/O features."
+}

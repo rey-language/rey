@@ -1,0 +1,23 @@
+{
+  "bench": "brainfuck_mandel",
+  "lang": "C",
+  "compiler": "gcc -O2",
+  "compiler_sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    12.18172684701858,
+    12.187851931957994,
+    12.174341188976541,
+    12.174508344032802,
+    12.197169571008999
+  ],
+  "median_s": 12.18172684701858,
+  "min_s": 12.174341188976541,
+  "stddev_s": 0.008636557663887432,
+  "peak_rss_kib": 1976,
+  "binary_bytes": 20992,
+  "compile_s": 0.14349626895273104,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

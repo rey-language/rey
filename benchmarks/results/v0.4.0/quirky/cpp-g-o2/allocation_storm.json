@@ -1,0 +1,23 @@
+{
+  "bench": "allocation_storm",
+  "lang": "C++",
+  "compiler": "g++ -O2",
+  "compiler_sha256": "1353e9bdd29a7295c7226bf6c63abccce056d8cac31f112e5cdbecc3f28c2769",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.02067390497541055,
+    0.020854344009421766,
+    0.020955200016032904,
+    0.020401803019922227,
+    0.020689197001047432
+  ],
+  "median_s": 0.020689197001047432,
+  "min_s": 0.020401803019922227,
+  "stddev_s": 0.00018844611117205034,
+  "peak_rss_kib": 2092,
+  "binary_bytes": 21048,
+  "compile_s": 0.1631767789949663,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. C-compatible source compiled in C++ mode."
+}

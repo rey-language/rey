@@ -1,0 +1,23 @@
+{
+  "bench": "quine_self_print",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.0029012070153839886,
+    0.0028901530313305557,
+    0.0031920140027068555,
+    0.0028211820172145963,
+    0.0030325809493660927
+  ],
+  "median_s": 0.0029012070153839886,
+  "min_s": 0.0028211820172145963,
+  "stddev_s": 0.0001314749455131355,
+  "peak_rss_kib": 2292,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

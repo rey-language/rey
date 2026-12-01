@@ -1,0 +1,23 @@
+{
+  "bench": "brainfuck_mandel",
+  "lang": "Node.js",
+  "compiler": "Node.js v22.23.5",
+  "compiler_sha256": "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    40.18406746000983,
+    40.26767811999889,
+    40.18644676799886,
+    40.186890684999526,
+    40.19086287799291
+  ],
+  "median_s": 40.186890684999526,
+  "min_s": 40.18406746000983,
+  "stddev_s": 0.032318262879150565,
+  "peak_rss_kib": 53848,
+  "binary_bytes": 0,
+  "compile_s": 0.0,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. Interpreted source size: 4599 bytes."
+}

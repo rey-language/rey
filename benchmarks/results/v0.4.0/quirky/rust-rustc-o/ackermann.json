@@ -1,0 +1,23 @@
+{
+  "bench": "ackermann",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.004533923987764865,
+    0.004170900967437774,
+    0.004468857019674033,
+    0.00422899896511808,
+    0.004223529947921634
+  ],
+  "median_s": 0.00422899896511808,
+  "min_s": 0.004170900967437774,
+  "stddev_s": 0.00014669878222191166,
+  "peak_rss_kib": 2276,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

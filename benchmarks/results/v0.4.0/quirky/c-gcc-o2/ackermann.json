@@ -1,0 +1,23 @@
+{
+  "bench": "ackermann",
+  "lang": "C",
+  "compiler": "gcc -O2",
+  "compiler_sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.10798648797208443,
+    0.10772932402323931,
+    0.10776322503807023,
+    0.10757243703119457,
+    0.10814669099636376
+  ],
+  "median_s": 0.10776322503807023,
+  "min_s": 0.10757243703119457,
+  "stddev_s": 0.00020260845426732271,
+  "peak_rss_kib": 1976,
+  "binary_bytes": 20992,
+  "compile_s": 0.14349626895273104,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

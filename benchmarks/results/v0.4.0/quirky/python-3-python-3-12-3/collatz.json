@@ -1,0 +1,23 @@
+{
+  "bench": "collatz",
+  "lang": "Python 3",
+  "compiler": "Python 3.12.3",
+  "compiler_sha256": "e50d468e8b0adfb05733f5b87b3cff34829c4a8c1aea50c865aa8bdfe4bb150f",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.10021895600948483,
+    0.09990402002586052,
+    0.10015050496440381,
+    0.09993043099530041,
+    0.0990651180036366
+  ],
+  "median_s": 0.09993043099530041,
+  "min_s": 0.0990651180036366,
+  "stddev_s": 0.0004127436005102169,
+  "peak_rss_kib": 12676,
+  "binary_bytes": 0,
+  "compile_s": 0.0,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. Interpreted source size: 7399 bytes."
+}

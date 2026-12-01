@@ -1,0 +1,23 @@
+{
+  "bench": "ackermann",
+  "lang": "Zig",
+  "compiler": "zig 0.17.1 ReleaseFast",
+  "compiler_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.004108724999241531,
+    0.004325567977502942,
+    0.004407905042171478,
+    0.004987225984223187,
+    0.004238418012391776
+  ],
+  "median_s": 0.004325567977502942,
+  "min_s": 0.004108724999241531,
+  "stddev_s": 0.00030346872299584255,
+  "peak_rss_kib": 2288,
+  "binary_bytes": 3824400,
+  "compile_s": 11.957840262970421,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

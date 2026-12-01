@@ -1,0 +1,23 @@
+{
+  "bench": "tail_call_loop",
+  "lang": "Rey",
+  "compiler": "rey-v0.4-F03-seed-S1-fixed",
+  "compiler_sha256": "ee4e22a6fd85d7fa182fa1e51de87289abdc70d1eb2b5acb798842ac34bcfafa",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.002365487045608461,
+    0.0020783800282515585,
+    0.0022479580366052687,
+    0.0023434290196746588,
+    0.0021638130419887602
+  ],
+  "median_s": 0.0022479580366052687,
+  "min_s": 0.0020783800282515585,
+  "stddev_s": 0.0001081047500144352,
+  "peak_rss_kib": 2400,
+  "binary_bytes": 1275386,
+  "compile_s": 105.28133326896932,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. The compiler source supports scalar kernels. Dynamic arrays, object churn, and Brainfuck are recorded unsupported because the native managed backend rejects the needed collection and I/O features. The compiler emitted a valid ELF image without executable mode bits; the runner added those bits before invocation."
+}

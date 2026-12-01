@@ -1,0 +1,23 @@
+{
+  "bench": "linked_list_churn",
+  "lang": "Go",
+  "compiler": "go build",
+  "compiler_sha256": "38379bebce720e1abb72fa3232d3c7b07a4e71dd1e98fa5fcc6f9a56dd084a06",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.00453605898655951,
+    0.004553089966066182,
+    0.00479834497673437,
+    0.004328500013798475,
+    0.004661493992898613
+  ],
+  "median_s": 0.004553089966066182,
+  "min_s": 0.004328500013798475,
+  "stddev_s": 0.0001549978366216523,
+  "peak_rss_kib": 3292,
+  "binary_bytes": 1360024,
+  "compile_s": 0.10244562401203439,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

@@ -1,0 +1,23 @@
+{
+  "bench": "integer_overflow",
+  "lang": "Rust",
+  "compiler": "rustc -O",
+  "compiler_sha256": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.0020188449998386204,
+    0.00201942102285102,
+    0.0021285369875840843,
+    0.00205149594694376,
+    0.00203939201310277
+  ],
+  "median_s": 0.00203939201310277,
+  "min_s": 0.0020188449998386204,
+  "stddev_s": 4.0439345533015114e-05,
+  "peak_rss_kib": 2160,
+  "binary_bytes": 4518608,
+  "compile_s": 0.26431967597454786,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source."
+}

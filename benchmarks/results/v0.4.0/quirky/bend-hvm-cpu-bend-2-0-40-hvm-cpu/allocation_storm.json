@@ -1,0 +1,17 @@
+{
+  "bench": "allocation_storm",
+  "lang": "Bend/HVM CPU",
+  "compiler": "bend 2.0.40 HVM CPU",
+  "compiler_sha256": "983e306459db3e3a1bc6b8452f964440301d4ec4fb2d8fe4d399b14e5edc3bd4",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [],
+  "median_s": null,
+  "min_s": null,
+  "stddev_s": null,
+  "peak_rss_kib": null,
+  "binary_bytes": 0,
+  "compile_s": 0.0,
+  "checksum_ok": "unsupported",
+  "status": "unsupported",
+  "notes": "Cell marked unsupported; no warmup or recorded runs. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. Combined Bend source size: 879 bytes. Matched fixtures: tail_call_loop and forth_interpreter. No matched Bend implementations were added for the other 14 kernels; collection, fixture I/O, and scalar ports are unmeasured. HVM invocation includes parsing/checking; no separate binary is produced. Both fixtures use @unsafe recursion because the checker does not prove arithmetic countdown, and bend --check-only reports those proof failures."
+}

@@ -1,0 +1,23 @@
+{
+  "bench": "branch_torture",
+  "lang": "Python 3",
+  "compiler": "Python 3.12.3",
+  "compiler_sha256": "e50d468e8b0adfb05733f5b87b3cff34829c4a8c1aea50c865aa8bdfe4bb150f",
+  "cores": "6-10 (each timed process pinned to one CPU with taskset)",
+  "runs": [
+    0.09939984796801582,
+    0.09918633499182761,
+    0.09910789399873465,
+    0.10095660202205181,
+    0.09920082299504429
+  ],
+  "median_s": 0.09920082299504429,
+  "min_s": 0.09910789399873465,
+  "stddev_s": 0.0006998069571317179,
+  "peak_rss_kib": 12784,
+  "binary_bytes": 0,
+  "compile_s": 0.0,
+  "checksum_ok": true,
+  "status": "ok",
+  "notes": "Warmups: 1 per cell; recorded runs: 5. Timed executions used /usr/bin/time -v taskset -c <one CPU from 6-10>; workers stayed pinned to their assigned CPU. Outputs are compared with the reference checksums recorded in the suite source. Interpreted source size: 7399 bytes."
+}
