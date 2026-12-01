@@ -310,6 +310,10 @@ pub func pow(base: float, exponent: float): float {
             return result;
         }
     }
+    // At magnitudes of 2^63 and above, every representable binary64 exponent is integral and even.
+    if (exponent > 9223372036854774784.0 || exponent < -9223372036854774784.0) && base < 0.0 {
+        return exp(exponent * log(absoluteBase));
+    }
     if base < 0.0 { return quietNaN(); }
     return exp(exponent * log(base));
 }
