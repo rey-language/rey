@@ -1,0 +1,98 @@
+import std::math;
+
+struct Reading {
+    pub value: float,
+}
+
+enum Signal {
+    Value(amount: float),
+    Empty,
+}
+
+var globalRate: float = 0.25;
+
+func check(condition: bool): void {
+    if !condition {
+        var one = 1;
+        var zero = 0;
+        var trapped = one / zero;
+    }
+}
+
+func mixed(f0: float, i0: int, f1: float, i1: int, f2: float, i2: int, f3: float, i3: int, f4: float, i4: int, f5: float, i5: int, f6: float, i6: int, f7: float): float {
+    return f0 + i0 + f1 + i1 + f2 + i2 + f3 + i3 + f4 + i4 + f5 + i5 + f6 + i6 + f7;
+}
+
+func ninthFloat(f0: float, f1: float, f2: float, f3: float, f4: float, f5: float, f6: float, f7: float, f8: float): float {
+    return f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8;
+}
+
+func roundTrip(value: float, bias: int): float {
+    return value + bias;
+}
+
+func makeAdder(offset: float): (float) -> float {
+    return (value: float) => value + offset;
+}
+
+func main(): void {
+    var values: Vec<float> = Vec.new();
+    values.push(1.25);
+    values.push(-0.0);
+    values[0] += 1.25;
+    check(values[0] == roundTrip(1.5, 1));
+    check(values[0].toString() == "2.5");
+    check(values.len() == 2);
+
+    var scores: HashMap<string, float> = HashMap.new();
+    scores.set("rate", 1.5);
+    scores["rate"] = scores["rate"] + 0.75;
+    check(scores["rate"] == 2.25);
+    var maybe: Option<float> = Option::Some(4.5);
+    check(maybe.unwrap() == 4.5);
+    var success: Result<float, int> = Result::Ok(5.5);
+    var failure: Result<int, float> = Result::Err(-6.5);
+    check(success.unwrap() == 5.5 && failure.unwrapErr() == -6.5);
+    var reading: Reading = Reading { value: 7.25 };
+    check(reading.value == 7.25);
+    var pair: (float, int) = (8.5, 9);
+    check(pair.0 == 8.5 && pair.1 == 9);
+    var signal: Signal = Signal::Value(9.5);
+    match signal {
+        Signal::Value(amount) => { check(amount == 9.5); },
+        Signal::Empty => { check(false); },
+    }
+
+    var positiveZero: float = 0.0;
+    var negativeZero: float = -0.0;
+    check(positiveZero == negativeZero);
+    var infinity: float = 1.7976931348623157e308 * 2.0;
+    var nan: float = infinity - infinity;
+    check(nan != nan && !(nan == nan));
+    check(!(nan < 1.0) && !(nan <= 1.0) && !(nan > 1.0) && !(nan >= 1.0));
+    check(!(1.0 < nan) && !(1.0 <= nan) && !(1.0 > nan) && !(1.0 >= nan));
+    check((nan, 1) != (nan, 1) && (0.0, 1) == (-0.0, 1));
+    check(Option::Some(nan) != Option::Some(nan));
+    check(nan.toString() == "NaN");
+    check(5.5 % 2.0 == 1.5 && -5.5 % 2.0 == -1.5);
+    check(5.5 % infinity == 5.5 && -5.5 % infinity == -5.5);
+    var negativeInfinity: float = infinity * -1.0;
+    var invalidRemainder: float = negativeInfinity % 2.0;
+    check(invalidRemainder != invalidRemainder);
+    check(4.75.toInt() == 4);
+
+    check(mixed(0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5) == 60.0);
+    check(ninthFloat(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) == 45.0);
+    var floatCallback: (float, int) -> float = roundTrip;
+    check(floatCallback(1.5, 1) == 2.5);
+    var addCaptured: (float) -> float = makeAdder(globalRate);
+    check(addCaptured(2.0) == 2.25);
+    globalRate = 0.75;
+    check(globalRate == 0.75);
+    check(4.0.sqrt() == 2.0);
+    check(math.sqrt(4.0) == 2.0);
+    check(math.exp(0.0) == 1.0);
+    check(math.log(1.0) == 0.0);
+
+    println("PASS native float arm64");
+}

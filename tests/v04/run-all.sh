@@ -39,6 +39,8 @@ run_float_gates() {
     sh "$ROOT/tests/v04/float-math/run.sh" "$COMPILER" "$OUT/float-math"
     sh "$ROOT/tests/v04/native-f64/run.sh" "$COMPILER" "$OUT/native-f64-core" --suite core
     sh "$ROOT/tests/v04/native-f64/run.sh" "$COMPILER" "$OUT/native-f64-format" --suite format
+    sh "$ROOT/tests/v04/native-float-windows/run.sh" "$COMPILER" "$OUT/native-float-windows"
+    sh "$ROOT/tests/v04/native-float-arm64/run.sh" "$COMPILER" "$OUT/native-float-arm64"
 }
 
 run_abi_gates() {
