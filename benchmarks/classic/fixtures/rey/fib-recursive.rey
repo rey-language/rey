@@ -1,0 +1,10 @@
+func fib(n: int): int {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func main(): void {
+    println("checksum=" + fib(35).toString() + " processed=35");
+}
