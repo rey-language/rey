@@ -394,8 +394,10 @@ var litReyRawMap: string = "__reyRawMap";
 var litReyRawUnmap: string = "__reyRawUnmap";
 var litReyRawOffset: string = "__reyRawOffset";
 var litReyRawLoadI64: string = "__reyRawLoadI64";
+var litReyRawLoadF64: string = "__reyRawLoadF64";
 var litReyRawLoadByte: string = "__reyRawLoadByte";
 var litReyRawStoreI64: string = "__reyRawStoreI64";
+var litReyRawStoreF64: string = "__reyRawStoreF64";
 var litReyRawStoreByte: string = "__reyRawStoreByte";
 var litReyRawEqual: string = "__reyRawEqual";
 var litReyRawLoadAddress: string = "__reyRawLoadAddress";
@@ -4832,7 +4834,9 @@ func lowerRawIntrinsic(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
     else if id == litReyRawUnmap { parameterTypes = [ir.irRawAddress(), irI64()]; }
     else if id == litReyRawOffset { parameterTypes = [ir.irRawAddress(), irI64()]; resultType = ir.irRawAddress(); }
     else if id == litReyRawLoadI64 || id == litReyRawLoadByte { parameterTypes = [ir.irRawAddress()]; resultType = irI64(); }
+    else if id == litReyRawLoadF64 { parameterTypes = [ir.irRawAddress()]; resultType = ir.irF64(); }
     else if id == litReyRawStoreI64 || id == litReyRawStoreByte { parameterTypes = [ir.irRawAddress(), irI64()]; }
+    else if id == litReyRawStoreF64 { parameterTypes = [ir.irRawAddress(), ir.irF64()]; }
     else if id == litReyRawEqual { parameterTypes = [ir.irRawAddress(), ir.irRawAddress()]; resultType = irBool(); }
     else if id == litReyRawLoadAddress { parameterTypes = [ir.irRawAddress()]; resultType = ir.irRawAddress(); }
     else if id == litReyRawStoreAddress { parameterTypes = [ir.irRawAddress(), ir.irRawAddress()]; }
@@ -4865,7 +4869,9 @@ func lowerRawIntrinsic(lowerer: FunctionLowerer, expression: Expr, callExpr: Cal
     else if id == litReyRawUnmap { instruction = ir.rawUnmap(operands[0], operands[1], source); }
     else if id == litReyRawOffset { instruction = ir.rawOffset(resultId, operands[0], operands[1], source); }
     else if id == litReyRawLoadI64 { instruction = ir.rawLoadI64(resultId, operands[0], source); }
+    else if id == litReyRawLoadF64 { instruction = ir.rawLoadF64(resultId, operands[0], source); }
     else if id == litReyRawStoreI64 { instruction = ir.rawStoreI64(operands[0], operands[1], source); }
+    else if id == litReyRawStoreF64 { instruction = ir.rawStoreF64(operands[0], operands[1], source); }
     else if id == litReyRawLoadByte { instruction = ir.rawLoadByte(resultId, operands[0], source); }
     else if id == litReyRawStoreByte { instruction = ir.rawStoreByte(operands[0], operands[1], source); }
     else if id == litReyRawEqual { instruction = ir.rawEqual(resultId, operands[0], operands[1], source); }
