@@ -5,6 +5,19 @@ ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 WAVE_ROOT=$(cd -- "$ROOT/.." && pwd -P)
 . "$ROOT/tests/v04/lib/driver.sh"
 
+ONLY_GROUP=
+if [[ $# -gt 0 ]]; then
+    if [[ $# -ne 2 || $1 != --only ]]; then
+        echo "usage: $0 [--only float|abi|region]" >&2
+        exit 2
+    fi
+    ONLY_GROUP=$2
+    case "$ONLY_GROUP" in
+        float|abi|region) ;;
+        *) echo "unknown group for --only: $ONLY_GROUP" >&2; exit 2 ;;
+    esac
+fi
+
 SEED=${REY_SEED:-/home/ubuntu/rey/wave12-X02-Q01/build/rey-X02}
 BASE=${REY_X02_BASE:-/home/ubuntu/rey/wave12-X02-Q01/build/rey-X02}
 RUNTIME=${REY_RUNTIME:-"$ROOT/build/release/v0.3.1/macos-arm64-winruntime/package/rey-v0.3.1-macos-arm64/bin/runtime"}
@@ -124,6 +137,18 @@ printf 'compiler=%s\nseed=%s\navailable_memory_mib=%s\ncores=%s\nmax_parallel=%s
     "$COMPILER" "$SEED" "$available_mib" "$cores" "$parallel" | tee "$OUT/run-info.txt"
 
 FAILED=0
+if [[ -n "$ONLY_GROUP" ]]; then
+    run_job "$ONLY_GROUP" "run_${ONLY_GROUP}_gates" & p_only=$!
+    wait_job "$ONLY_GROUP" "$p_only"
+    if (( FAILED )); then
+        printf 'FAIL v0.4 %s gate; see %s\n' "$ONLY_GROUP" "$LOGS" >&2
+        exit 1
+    fi
+    printf 'PASS v0.4 %s gate\n' "$ONLY_GROUP"
+    printf 'evidence=%s\n' "$OUT"
+    exit 0
+fi
+
 if (( parallel >= 3 )); then
     run_job float run_float_gates & p_float=$!
     run_job abi run_abi_gates & p_abi=$!
