@@ -630,6 +630,32 @@ func f64DivideBits(leftBits: int, rightBits: int): int {
     return binary64FromRatio(bigFromSmall(left.significand), bigFromSmall(right.significand), left.exponent2 - right.exponent2, negative);
 }
 
+func f64SquareRootBits(bits: int): int {
+    var value = decodeF64(bits);
+    if value.category == 2 { return 9221120237041090560; }
+    if value.category == 1 {
+        if value.negative { return 9221120237041090560; }
+        return bits;
+    }
+    if value.negative && value.significand != 0 { return 9221120237041090560; }
+    if value.significand == 0 { return bits; }
+    var exponent = value.exponent2 + 52;
+    var significand = value.significand;
+    while significand < 4503599627370496 { significand = significand * 2; exponent -= 1; }
+    var rootExponent = exponent / 2;
+    if exponent < 0 && exponent % 2 != 0 { rootExponent = (exponent - 1) / 2; }
+    var guess = binary64FromRatio([3], [2], rootExponent, false);
+    var half = 4602678819172646912;
+    var iteration = 0;
+    while iteration < 12 {
+        var quotient = f64DivideBits(bits, guess);
+        var sum = f64AddBits(guess, quotient, false);
+        guess = f64MultiplyBits(sum, half);
+        iteration += 1;
+    }
+    return guess;
+}
+
 func f64RemainderBits(leftBits: int, rightBits: int): int {
     var left = decodeF64(leftBits);
     var right = decodeF64(rightBits);
@@ -746,6 +772,10 @@ func evalFunction(program: IRProgram, state: RawState, functionId: int, argument
                 if negatedBits < 0 { negatedBits = negatedBits - (-9223372036854775807 - 1); }
                 else { negatedBits = -9223372036854775807 - 1 + negatedBits; }
                 writeFloatValue(frame, instruction.resultId, negatedBits);
+            } else if instruction.kind == InstructionKind::SqrtF64 {
+                var sqrtOperand = readValue(frame, instruction.operands[0]);
+                if !sqrtOperand.found || !sqrtOperand.isF64 { return failAt("f64 square root references a non-f64 or unavailable SSA value", instruction.source, currentSteps); }
+                writeFloatValue(frame, instruction.resultId, f64SquareRootBits(sqrtOperand.value));
             } else if instruction.kind == InstructionKind::AddF64 || instruction.kind == InstructionKind::SubF64 || instruction.kind == InstructionKind::MulF64 || instruction.kind == InstructionKind::DivF64 || instruction.kind == InstructionKind::RemF64 {
                 var leftF64 = readValue(frame, instruction.operands[0]);
                 var rightF64 = readValue(frame, instruction.operands[1]);

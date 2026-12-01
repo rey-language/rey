@@ -4044,6 +4044,13 @@ func lowerScalarNumericConversion(lowerer: FunctionLowerer, expression: Expr, ar
     return failExpression(lowerer, expression, "numeric conversion requires an int or float scalar");
 }
 
+func lowerScalarFloatSqrt(lowerer: FunctionLowerer, expression: Expr, argument: LowerValue, source: SourceRef): LowerValue {
+    if argument.id < 0 || argument.ty.kind != IRTypeKind::F64 { return failExpression(lowerer, expression, "float sqrt requires an f64 operand"); }
+    var result = allocateValue(lowerer, ir.irF64());
+    appendInstruction(lowerer, ir.sqrtF64(result.id, argument.id, source));
+    return LowerValue { id: result.id, ty: result.ty };
+}
+
 func lowerScalarBuiltinConversion(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr, info: CheckedExprInfo, intrinsic: string): LowerValue {
     var argumentExpression: Expr? = null;
     if intrinsic == litInt || intrinsic == litFloat {
@@ -4614,6 +4621,11 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         Expr::FieldAccess(access) => {
             if (info.receiverType.kind == kindInt || info.receiverType.kind == kindFloat) && (access.name == "toInt" || access.name == "toFloat") {
                 return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
+            }
+            if info.receiverType.kind == kindFloat && access.name == "sqrt" {
+                var operand = lowerExprExpected(lowerer, access.object, info.receiverType);
+                if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+                return lowerScalarFloatSqrt(lowerer, expression, operand, spanRef(lowerer.sourcePath, exprSpan(expression)));
             }
         },
         _ => {},

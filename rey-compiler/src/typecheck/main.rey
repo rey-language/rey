@@ -2195,6 +2195,7 @@ func methodSignature(ctx: TypecheckContext, receiver: Type, method: string, span
         if method == "toInt" { return makeSignature([], 0, false, any, int); }
         if method == "toFloat" { return makeSignature([], 0, false, any, makeType(kindFloat)); }
     }
+    if receiver.kind == kindFloat && method == "sqrt" { return makeSignature([], 0, false, any, makeType(kindFloat)); }
     if receiver.kind == kindArray {
         var inner = makeType(kindAny);
         var maybeInner = receiver.inner;

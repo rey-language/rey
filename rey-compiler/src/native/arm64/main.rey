@@ -165,6 +165,22 @@ func putLoadIncoming(emitter: Emitter, target: int, offset: int): void {
     emitWord(emitter, 4181722016 + (offset / 8) * 1024 + target);
 }
 
+func putLoadF64(emitter: Emitter, target: int, offset: int): void {
+    if offset < 0 || offset > 32760 || offset % 8 != 0 {
+        emitter.error = "native arm64: f64 stack load offset is not encodable";
+        return;
+    }
+    emitWord(emitter, 4248830944 + (offset / 8) * 1024 + target);
+}
+
+func putLoadF64Incoming(emitter: Emitter, target: int, offset: int): void {
+    if offset < 16 || offset > 32760 || offset % 8 != 0 {
+        emitter.error = "native arm64: incoming f64 argument offset is not encodable";
+        return;
+    }
+    emitWord(emitter, 4248830880 + (offset / 8) * 1024 + target);
+}
+
 func putStore(emitter: Emitter, source: int, offset: int): void {
     if offset <= -100000 {
         var target = -offset - 100000;
@@ -180,6 +196,26 @@ func putStore(emitter: Emitter, source: int, offset: int): void {
         return;
     }
     emitWord(emitter, 4177527776 + (offset / 8) * 1024 + source);
+}
+
+func putStoreF64(emitter: Emitter, source: int, offset: int): void {
+    if offset < 0 || offset > 32760 || offset % 8 != 0 {
+        emitter.error = "native arm64: f64 stack store offset is not encodable";
+        return;
+    }
+    emitWord(emitter, 4244636640 + (offset / 8) * 1024 + source);
+}
+
+func putLoadF64Value(emitter: Emitter, slots: ValueSlotTable, target: int, valueId: int): void {
+    var offset = slotOffset(slots, valueId);
+    if offset < 0 { emitter.error = "native arm64: f64 SSA value has no stack slot"; return; }
+    putLoadF64(emitter, target, offset);
+}
+
+func putStoreF64Value(emitter: Emitter, slots: ValueSlotTable, source: int, valueId: int): void {
+    var offset = slotOffset(slots, valueId);
+    if offset < 0 { emitter.error = "native arm64: f64 SSA result has no stack slot"; return; }
+    putStoreF64(emitter, source, offset);
 }
 
 func putMovImm16(emitter: Emitter, target: int, value: int, halfword: int, keep: bool): void {
@@ -306,6 +342,111 @@ func emitTrapBranch(emitter: Emitter, condition: int, overflowOffset: int): void
     addFixup(emitter, branchOffset, 4, -1, -1, overflowOffset, condition);
 }
 
+func emitLocalConditionalBranch(emitter: Emitter, condition: int, targetOffset: int): int {
+    var branchOffset = emitter.bytes.len();
+    emitWord(emitter, 1409286144 + condition);
+    addFixup(emitter, branchOffset, 4, -1, -1, targetOffset, condition);
+    return emitter.fixups.len() - 1;
+}
+
+func emitLocalBranch(emitter: Emitter, targetOffset: int): int {
+    var branchOffset = emitter.bytes.len();
+    emitWord(emitter, 335544320);
+    addFixup(emitter, branchOffset, 5, -1, -1, targetOffset, 0);
+    return emitter.fixups.len() - 1;
+}
+
+func setFixupTarget(emitter: Emitter, index: int, targetOffset: int): void {
+    if index < 0 || index >= emitter.fixups.len() { emitter.error = "native arm64: invalid local floating branch"; return; }
+    var fixup = emitter.fixups[index];
+    fixup.targetOffset = targetOffset;
+    emitter.fixups.set(index, fixup);
+}
+
+func f64Condition(predicate: CompareI64Predicate): int {
+    if predicate == CompareI64Predicate::Eq { return 0; }
+    if predicate == CompareI64Predicate::Ne { return 1; }
+    if predicate == CompareI64Predicate::Slt { return 11; }
+    if predicate == CompareI64Predicate::Sle { return 13; }
+    if predicate == CompareI64Predicate::Sgt { return 12; }
+    return 10;
+}
+
+func emitF64Remainder(emitter: Emitter, slots: ValueSlotTable, leftId: int, rightId: int, resultId: int, overflowOffset: int): void {
+    putLoad(emitter, 9, slotOffset(slots, leftId));
+    emitWord(emitter, 3544186880 + 63 * 65536 + 63 * 1024 + 9 * 32 + 12);
+    putLoadF64Value(emitter, slots, 0, leftId);
+    putLoadF64Value(emitter, slots, 1, rightId);
+
+    emitWord(emitter, 509616128); // fcmp d0, d0
+    var nanLeft = emitLocalConditionalBranch(emitter, 6, -1);
+    emitWord(emitter, 509616128 + 1 * 32 + 1 * 65536); // fcmp d1, d1
+    var nanRight = emitLocalConditionalBranch(emitter, 6, -1);
+
+    putConstant(emitter, 10, 9218868437227405312);
+    emitWord(emitter, 2657550336 + 10 * 32 + 2); // fmov d2, x10 (infinity)
+    emitWord(emitter, 509657088 + 3 * 32); // fabs d3, d0
+    emitWord(emitter, 509616128 + 3 * 32 + 2 * 65536); // fcmp d3, d2
+    var infiniteLeft = emitLocalConditionalBranch(emitter, 0, -1);
+    emitWord(emitter, 509657088 + 1 * 32 + 3); // fabs d3, d1
+    emitWord(emitter, 509616128 + 3 * 32 + 2 * 65536); // fcmp d3, d2
+    var infiniteRight = emitLocalConditionalBranch(emitter, 0, -1);
+    emitWord(emitter, 509616136 + 1 * 32); // fcmp d1, #0.0
+    emitTrapBranch(emitter, 0, overflowOffset);
+
+    emitWord(emitter, 509657088); // fabs d0, d0
+    emitWord(emitter, 509657088 + 1 * 32 + 1); // fabs d1, d1
+    emitWord(emitter, 509616128 + 1 * 32 + 1 * 65536); // fcmp d0, d1
+    var smallerThanDivisor = emitLocalConditionalBranch(emitter, 4, -1);
+    var equalToDivisor = emitLocalConditionalBranch(emitter, 0, -1);
+
+    putConstant(emitter, 10, 4611686018427387904); // 2.0
+    emitWord(emitter, 2657550336 + 10 * 32 + 4); // fmov d4, x10
+    var scaleStart = emitter.bytes.len();
+    emitWord(emitter, 509624320 + 1 * 32 + 2); // fmov d2, d1
+    var scaleAgain = emitter.bytes.len();
+    emitWord(emitter, 509609984 + 2 * 32 + 4 * 65536 + 3); // fmul d3, d2, d4
+    emitWord(emitter, 509616128 + 3 * 32 + 3 * 65536); // fcmp d3, d0
+    var subtractScale = emitLocalConditionalBranch(emitter, 12, -1);
+    emitWord(emitter, 509624320 + 3 * 32 + 2); // fmov d2, d3
+    emitLocalBranch(emitter, scaleAgain);
+
+    var subtractOffset = emitter.bytes.len();
+    emitWord(emitter, 509622272 + 2 * 65536); // fsub d0, d0, d2
+    emitWord(emitter, 509616128 + 1 * 32 + 1 * 65536); // fcmp d0, d1
+    emitLocalConditionalBranch(emitter, 10, scaleStart);
+    var finishedReduction = emitLocalBranch(emitter, -1);
+
+    var zeroOffset = emitter.bytes.len();
+    putConstant(emitter, 10, 0);
+    emitWord(emitter, 2657550336 + 10 * 32); // fmov d0, x10
+    var finishedZero = emitLocalBranch(emitter, -1);
+
+    var invalidOffset = emitter.bytes.len();
+    putConstant(emitter, 10, 9221120237041090560);
+    emitWord(emitter, 2657550336 + 10 * 32); // canonical quiet NaN
+    var finishedInvalid = emitLocalBranch(emitter, -1);
+
+    var signedOffset = emitter.bytes.len();
+    emitWord(emitter, 4043309087 + 12 * 32); // cmp x12, #0
+    var positiveResult = emitLocalConditionalBranch(emitter, 0, -1);
+    emitWord(emitter, 509689856); // fneg d0, d0
+    var resultOffset = emitter.bytes.len();
+    putStoreF64Value(emitter, slots, 0, resultId);
+
+    setFixupTarget(emitter, nanLeft, invalidOffset);
+    setFixupTarget(emitter, nanRight, invalidOffset);
+    setFixupTarget(emitter, infiniteLeft, invalidOffset);
+    setFixupTarget(emitter, infiniteRight, resultOffset);
+    setFixupTarget(emitter, smallerThanDivisor, signedOffset);
+    setFixupTarget(emitter, equalToDivisor, zeroOffset);
+    setFixupTarget(emitter, subtractScale, subtractOffset);
+    setFixupTarget(emitter, finishedReduction, signedOffset);
+    setFixupTarget(emitter, finishedZero, signedOffset);
+    setFixupTarget(emitter, finishedInvalid, signedOffset);
+    setFixupTarget(emitter, positiveResult, resultOffset);
+}
+
 func emitDivGuard(emitter: Emitter, leftRegister: int, rightRegister: int, overflowOffset: int): void {
     emitWord(emitter, 4043309087 + rightRegister * 32);
     emitTrapBranch(emitter, 0, overflowOffset);
@@ -357,7 +498,7 @@ func emitRawAddressCheck(emitter: Emitter, addressRegister: int, aligned: bool, 
     }
 }
 
-func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTable, instruction: Instruction, overflowOffset: int, targetOS: string): void {
+func emitInstruction(emitter: Emitter, program: IRProgram, function: IRFunction, slots: ValueSlotTable, instruction: Instruction, overflowOffset: int, targetOS: string): void {
     if instruction.kind == InstructionKind::FunctionRef {
         var addressOffset = emitter.bytes.len();
         emitWord(emitter, 2415919113);
@@ -373,6 +514,82 @@ func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTab
     }
     if instruction.kind == InstructionKind::ConstBool {
         putMovImm16(emitter, 9, instruction.immediate, 0, false);
+        putStore(emitter, 9, slotOffset(slots, instruction.resultId));
+        return;
+    }
+    if instruction.kind == InstructionKind::ConstF64 {
+        putConstant(emitter, 9, instruction.immediate);
+        putStore(emitter, 9, slotOffset(slots, instruction.resultId));
+        return;
+    }
+    if instruction.kind == InstructionKind::SignBitF64 {
+        putLoad(emitter, 9, slotOffset(slots, instruction.operands[0]));
+        emitWord(emitter, 3544186880 + 63 * 65536 + 63 * 1024 + 9 * 32 + 10); // lsr x10, x9, #63
+        putStore(emitter, 10, slotOffset(slots, instruction.resultId));
+        return;
+    }
+    if instruction.kind == InstructionKind::NegF64 {
+        putLoadF64Value(emitter, slots, 0, instruction.operands[0]);
+        emitWord(emitter, 509689856); // fneg d0, d0
+        putStoreF64Value(emitter, slots, 0, instruction.resultId);
+        return;
+    }
+    if instruction.kind == InstructionKind::SqrtF64 {
+        putLoadF64Value(emitter, slots, 0, instruction.operands[0]);
+        emitWord(emitter, 509722624); // fsqrt d0, d0
+        putStoreF64Value(emitter, slots, 0, instruction.resultId);
+        return;
+    }
+    if instruction.kind == InstructionKind::I64ToF64 {
+        putLoad(emitter, 9, slotOffset(slots, instruction.operands[0]));
+        emitWord(emitter, 2657222656 + 9 * 32); // scvtf d0, x9
+        putStoreF64Value(emitter, slots, 0, instruction.resultId);
+        return;
+    }
+    if instruction.kind == InstructionKind::F64ToI64Checked {
+        putLoadF64Value(emitter, slots, 0, instruction.operands[0]);
+        emitWord(emitter, 509616128); // fcmp d0, d0
+        emitTrapBranch(emitter, 6, overflowOffset); // unordered NaN
+        putConstant(emitter, 9, -4332462841530417152); // -2^63 as binary64
+        emitWord(emitter, 2657550336 + 9 * 32 + 1); // fmov d1, x9
+        emitWord(emitter, 509616128 + 1 * 65536); // fcmp d0, d1
+        emitTrapBranch(emitter, 4, overflowOffset); // value < -2^63
+        putConstant(emitter, 9, 4890909195324358656); // 2^63 as binary64
+        emitWord(emitter, 2657550336 + 9 * 32 + 1); // fmov d1, x9
+        emitWord(emitter, 509616128 + 1 * 65536); // fcmp d0, d1
+        emitTrapBranch(emitter, 10, overflowOffset); // value >= 2^63
+        emitWord(emitter, 2658664448 + 0 * 32 + 9); // fcvtzs x9, d0
+        putStore(emitter, 9, slotOffset(slots, instruction.resultId));
+        return;
+    }
+    if instruction.kind == InstructionKind::AddF64 || instruction.kind == InstructionKind::SubF64 || instruction.kind == InstructionKind::MulF64 || instruction.kind == InstructionKind::DivF64 || instruction.kind == InstructionKind::RemF64 {
+        if instruction.kind == InstructionKind::RemF64 {
+            emitF64Remainder(emitter, slots, instruction.operands[0], instruction.operands[1], instruction.resultId, overflowOffset);
+            return;
+        }
+        putLoadF64Value(emitter, slots, 0, instruction.operands[0]);
+        putLoadF64Value(emitter, slots, 1, instruction.operands[1]);
+        if instruction.kind == InstructionKind::DivF64 {
+            emitWord(emitter, 509616136 + 1 * 32); // fcmp d1, #0.0
+            emitTrapBranch(emitter, 0, overflowOffset);
+        }
+        var operation = 509618176; // fadd d0, d0, d1
+        if instruction.kind == InstructionKind::SubF64 { operation = 509622272; }
+        else if instruction.kind == InstructionKind::MulF64 { operation = 509609984; }
+        else if instruction.kind == InstructionKind::DivF64 { operation = 509614080; }
+        emitWord(emitter, operation + 1 * 65536);
+        putStoreF64Value(emitter, slots, 0, instruction.resultId);
+        return;
+    }
+    if instruction.kind == InstructionKind::CompareF64 {
+        putLoadF64Value(emitter, slots, 0, instruction.operands[0]);
+        putLoadF64Value(emitter, slots, 1, instruction.operands[1]);
+        emitWord(emitter, 509616128 + 1 * 65536); // fcmp d0, d1
+        emitWord(emitter, 446629856 + ((f64Condition(instruction.comparison) ^ 1) * 4096) + 9); // cset w9, condition
+        if instruction.comparison == CompareI64Predicate::Slt || instruction.comparison == CompareI64Predicate::Sle {
+            emitWord(emitter, 446629856 + ((7 ^ 1) * 4096) + 10); // cset w10, vc (ordered)
+            emitWord(emitter, 167772160 + 10 * 65536 + 9 * 32 + 9); // and w9, w9, w10
+        }
         putStore(emitter, 9, slotOffset(slots, instruction.resultId));
         return;
     }
@@ -547,39 +764,76 @@ func emitInstruction(emitter: Emitter, function: IRFunction, slots: ValueSlotTab
         return;
     }
     if instruction.kind == InstructionKind::CallIndirect {
-        var argumentIndex = 9;
-        while argumentIndex < instruction.operands.len() {
-            putLoad(emitter, 9, slotOffset(slots, instruction.operands[argumentIndex]));
-            putStore(emitter, 9, (argumentIndex - 9) * 8);
-            argumentIndex += 1;
-        }
-        argumentIndex = 0;
-        while argumentIndex < instruction.indirectSignature.parameterTypes.len() && argumentIndex < 8 {
-            putLoad(emitter, argumentIndex, slotOffset(slots, instruction.operands[argumentIndex + 1]));
-            argumentIndex += 1;
+        var integerIndex = 0;
+        var floatIndex = 0;
+        var stackIndex = 0;
+        var argumentIndex = 0;
+        while argumentIndex < instruction.indirectSignature.parameterTypes.len() {
+            var argumentId = instruction.operands[argumentIndex + 1];
+            if instruction.indirectSignature.parameterTypes[argumentIndex].kind == IRTypeKind::F64 {
+                if floatIndex < 8 { putLoadF64Value(emitter, slots, floatIndex, argumentId); }
+                else {
+                    putLoad(emitter, 9, slotOffset(slots, argumentId));
+                    putStore(emitter, 9, stackIndex * 8);
+                    stackIndex += 1;
+                }
+                floatIndex += 1;
+            } else {
+                if integerIndex < 8 { putLoad(emitter, integerIndex, slotOffset(slots, argumentId)); }
+                else {
+                    putLoad(emitter, 9, slotOffset(slots, argumentId));
+                    putStore(emitter, 9, stackIndex * 8);
+                    stackIndex += 1;
+                }
+                integerIndex += 1;
+            }
+            argumentIndex = argumentIndex + 1;
         }
         putLoad(emitter, 16, slotOffset(slots, instruction.operands[0]));
         emitWord(emitter, 3594455552);
-        if instruction.resultId >= 0 { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
+        if instruction.resultId >= 0 {
+            if instruction.ty.kind == IRTypeKind::F64 { putStoreF64Value(emitter, slots, 0, instruction.resultId); }
+            else { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
+        }
         return;
     }
     if instruction.kind == InstructionKind::Call {
-        var argumentIndex = 8;
-        while argumentIndex < instruction.operands.len() {
-            putLoad(emitter, 9, slotOffset(slots, instruction.operands[argumentIndex]));
-            putStore(emitter, 9, (argumentIndex - 8) * 8);
-            argumentIndex = argumentIndex + 1;
-        }
-        argumentIndex = 0;
-        loop {
-            if argumentIndex >= instruction.operands.len() || argumentIndex >= 8 { break; }
-            putLoad(emitter, argumentIndex, slotOffset(slots, instruction.operands[argumentIndex]));
+        var calleeIndex = 0;
+        while calleeIndex < program.functions.len() && program.functions[calleeIndex].id != instruction.functionId { calleeIndex += 1; }
+        if calleeIndex >= program.functions.len() { emitter.error = "native arm64: call target is missing"; return; }
+        var signature = program.functions[calleeIndex].signature;
+        var integerIndex = 0;
+        var floatIndex = 0;
+        var stackIndex = 0;
+        var argumentIndex = 0;
+        while argumentIndex < signature.parameterTypes.len() {
+            var argumentId = instruction.operands[argumentIndex];
+            if signature.parameterTypes[argumentIndex].kind == IRTypeKind::F64 {
+                if floatIndex < 8 { putLoadF64Value(emitter, slots, floatIndex, argumentId); }
+                else {
+                    putLoad(emitter, 9, slotOffset(slots, argumentId));
+                    putStore(emitter, 9, stackIndex * 8);
+                    stackIndex += 1;
+                }
+                floatIndex += 1;
+            } else {
+                if integerIndex < 8 { putLoad(emitter, integerIndex, slotOffset(slots, argumentId)); }
+                else {
+                    putLoad(emitter, 9, slotOffset(slots, argumentId));
+                    putStore(emitter, 9, stackIndex * 8);
+                    stackIndex += 1;
+                }
+                integerIndex += 1;
+            }
             argumentIndex = argumentIndex + 1;
         }
         var callOffset = emitter.bytes.len();
         emitWord(emitter, 2483027968);
         addFixup(emitter, callOffset, 3, instruction.functionId, -1, -1, 0);
-        if instruction.resultId >= 0 { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
+        if instruction.resultId >= 0 {
+            if instruction.ty.kind == IRTypeKind::F64 { putStoreF64Value(emitter, slots, 0, instruction.resultId); }
+            else { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
+        }
         return;
     }
     emitter.error = "native arm64: unsupported scalar instruction";
@@ -614,7 +868,10 @@ func emitTerminator(emitter: Emitter, function: IRFunction, slots: ValueSlotTabl
         return;
     }
     if terminator.kind == TerminatorKind::Return {
-        if terminator.valueId >= 0 { putLoad(emitter, 0, slotOffset(slots, terminator.valueId)); }
+        if terminator.valueId >= 0 {
+            if function.signature.returnType.kind == IRTypeKind::F64 { putLoadF64Value(emitter, slots, 0, terminator.valueId); }
+            else { putLoad(emitter, 0, slotOffset(slots, terminator.valueId)); }
+        }
         var returnOffset = emitter.bytes.len();
         emitWord(emitter, 335544320);
         addFixup(emitter, returnOffset, 1, -1, -1, -1, 0);
@@ -698,17 +955,44 @@ func resolveFunctionFixups(emitter: Emitter, function: IRFunction, localFixups: 
     }
 }
 
-func maxCallArguments(function: IRFunction): int {
+func stackArgumentCount(parameterTypes: Vec<IRType>): int {
+    var integerIndex = 0;
+    var floatIndex = 0;
+    var stackCount = 0;
+    var index = 0;
+    while index < parameterTypes.len() {
+        if parameterTypes[index].kind == IRTypeKind::F64 {
+            if floatIndex >= 8 { stackCount += 1; }
+            floatIndex += 1;
+        } else {
+            if integerIndex >= 8 { stackCount += 1; }
+            integerIndex += 1;
+        }
+        index += 1;
+    }
+    return stackCount;
+}
+
+func maxCallStackArguments(function: IRFunction, program: IRProgram): int {
     var maximum = 0;
     var blockIndex = 0;
     while blockIndex < function.blocks.len() {
         var instructionIndex = 0;
         while instructionIndex < function.blocks[blockIndex].instructions.len() {
             var instruction = function.blocks[blockIndex].instructions[instructionIndex];
-            if instruction.kind == InstructionKind::Call && instruction.operands.len() > maximum {
-                maximum = instruction.operands.len();
-            } else if instruction.kind == InstructionKind::CallIndirect && instruction.indirectSignature.parameterTypes.len() > maximum {
-                maximum = instruction.indirectSignature.parameterTypes.len();
+            if instruction.kind == InstructionKind::Call {
+                var calleeIndex = 0;
+                while calleeIndex < program.functions.len() {
+                    if program.functions[calleeIndex].id == instruction.functionId {
+                        var count = stackArgumentCount(program.functions[calleeIndex].signature.parameterTypes);
+                        if count > maximum { maximum = count; }
+                        break;
+                    }
+                    calleeIndex += 1;
+                }
+            } else if instruction.kind == InstructionKind::CallIndirect {
+                var count = stackArgumentCount(instruction.indirectSignature.parameterTypes);
+                if count > maximum { maximum = count; }
             }
             instructionIndex = instructionIndex + 1;
         }
@@ -717,7 +1001,7 @@ func maxCallArguments(function: IRFunction): int {
     return maximum;
 }
 
-func emitFunction(emitter: Emitter, function: IRFunction, overflowOffset: int, targetOS: string, layout: FunctionSlots, registerPlan: Arm64FunctionRegisterPlan, reuse: bool): void {
+func emitFunction(emitter: Emitter, program: IRProgram, function: IRFunction, overflowOffset: int, targetOS: string, layout: FunctionSlots, registerPlan: Arm64FunctionRegisterPlan, reuse: bool): void {
     if function.parameters.len() > 16 {
         emitter.error = "native arm64: functions with more than sixteen scalar arguments are unsupported";
         return;
@@ -740,8 +1024,7 @@ func emitFunction(emitter: Emitter, function: IRFunction, overflowOffset: int, t
         slotCount = registerPlan.spillCount;
         savedRegisters = registerPlan.savedRegisters;
     }
-    var outgoingSlots = maxCallArguments(function) - 8;
-    if outgoingSlots < 0 { outgoingSlots = 0; }
+    var outgoingSlots = maxCallStackArguments(function, program);
     if outgoingSlots > 0 {
         var shifted: Vec<ValueSlot> = [];
         var slotIndex = 0;
@@ -777,13 +1060,28 @@ func emitFunction(emitter: Emitter, function: IRFunction, overflowOffset: int, t
         savedIndex = savedIndex + 1;
     }
     var parameterIndex = 0;
+    var integerParameterIndex = 0;
+    var floatParameterIndex = 0;
+    var stackParameterIndex = 0;
     loop {
         if parameterIndex >= function.parameters.len() { break; }
-        if parameterIndex < 8 {
-            putStore(emitter, parameterIndex, slotOffset(slots, function.parameters[parameterIndex].id));
+        var parameter = function.parameters[parameterIndex];
+        if parameter.ty.kind == IRTypeKind::F64 {
+            if floatParameterIndex < 8 { putStoreF64Value(emitter, slots, floatParameterIndex, parameter.id); }
+            else {
+                putLoadF64Incoming(emitter, 0, 16 + stackParameterIndex * 8);
+                putStoreF64Value(emitter, slots, 0, parameter.id);
+                stackParameterIndex += 1;
+            }
+            floatParameterIndex += 1;
         } else {
-            putLoadIncoming(emitter, 9, 16 + (parameterIndex - 8) * 8);
-            putStore(emitter, 9, slotOffset(slots, function.parameters[parameterIndex].id));
+            if integerParameterIndex < 8 { putStore(emitter, integerParameterIndex, slotOffset(slots, parameter.id)); }
+            else {
+                putLoadIncoming(emitter, 9, 16 + stackParameterIndex * 8);
+                putStore(emitter, 9, slotOffset(slots, parameter.id));
+                stackParameterIndex += 1;
+            }
+            integerParameterIndex += 1;
         }
         parameterIndex = parameterIndex + 1;
     }
@@ -796,7 +1094,7 @@ func emitFunction(emitter: Emitter, function: IRFunction, overflowOffset: int, t
         var instructionIndex = 0;
         loop {
             if instructionIndex >= block.instructions.len() { break; }
-            emitInstruction(emitter, function, slots, block.instructions[instructionIndex], overflowOffset, targetOS);
+            emitInstruction(emitter, program, function, slots, block.instructions[instructionIndex], overflowOffset, targetOS);
             instructionIndex = instructionIndex + 1;
         }
         var before = emitter.fixups.len();
@@ -883,7 +1181,11 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
         if verification.errors.len() > 0 { return Result.Err("native arm64: invalid IR: " + verification.errors[0]); }
         return Result.Err("native arm64: invalid IR program");
     }
-    if armProgramHasF64(program) { return Result.Err("native arm64: f64 scalar ABI and instructions are not implemented"); }
+    // The current allocator uses only general-purpose registers. Keep f64
+    // functions spill-only so bit patterns stay in typed stack slots while the
+    // FP register bank follows AAPCS64 independently.
+    var useReuse = reuse;
+    if armProgramHasF64(program) { useReuse = false; }
     var entryIndex = 0;
     loop {
         if entryIndex >= program.functions.len() { break; }
@@ -922,7 +1224,7 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
     }
     var planned = ProgramSlots { functions: [] };
     var registerPlans = Arm64ProgramRegisterPlan { functions: [] };
-    if reuse {
+    if useReuse {
         var result = planSlots(program);
         if result.isErr() { return Result.Err("native arm64: " + result.unwrapErr()); }
         planned = result.unwrap();
@@ -939,13 +1241,13 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
         if i >= program.functions.len() { break; }
         var layout = FunctionSlots { functionId: -1, values: [], slotCount: 0 };
         var registerPlan = Arm64FunctionRegisterPlan { functionId: -1, values: [], savedRegisters: [], spillCount: 0, rawArgumentsReserved: false };
-        if reuse {
+        if useReuse {
             layout = planned.functions[i];
             if layout.functionId != program.functions[i].id { return Result.Err("native arm64: storage function order mismatch"); }
             registerPlan = registerPlans.functions[i];
             if registerPlan.functionId != program.functions[i].id { return Result.Err("native arm64: register function order mismatch"); }
         }
-        emitFunction(emitter, program.functions[i], overflowOffset, targetOS, layout, registerPlan, reuse);
+        emitFunction(emitter, program, program.functions[i], overflowOffset, targetOS, layout, registerPlan, useReuse);
         if emitter.error != "" { return Result.Err(emitter.error); }
         i = i + 1;
     }

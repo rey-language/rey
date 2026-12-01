@@ -5857,6 +5857,11 @@ func genExprValue(ctx: CodegenContext, expr: Expr): GenExprResult {
                     return GenExprResult { ty: "double", val: intToFloat, code: codeM };
                 }
             }
+            if receiverType == "float" && method == "sqrt" && argVals.len() == 0 && obj.ty == "double" {
+                var squareRoot = nextTemp(ctx);
+                codeM = codeM + squareRoot + " = call double @llvm.sqrt.f64(double " + obj.val + ")\n";
+                return GenExprResult { ty: "double", val: squareRoot, code: codeM };
+            }
             return cgErrorExpr(ctx, "unresolved qualified call; typed call symbol required");
         }
     }
