@@ -1,0 +1,26 @@
+{
+  "bench": "float-matmul",
+  "lang": "c-gcc",
+  "compiler": "x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "compiler_sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26",
+  "cores": "10",
+  "core": 10,
+  "runs": [
+    0.002617795020341873,
+    0.002339657978154719,
+    0.002117058029398322,
+    0.0023499700473621488,
+    0.002128034015186131
+  ],
+  "median_s": 0.002339657978154719,
+  "min_s": 0.002117058029398322,
+  "stddev_s": 0.0001830584242336663,
+  "peak_rss_kib": 2224,
+  "binary_bytes": 29200,
+  "compile_s": 0.26169942499836907,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup and 5 timed runs; taskset -c 10; /usr/bin/time -v records peak RSS; no runtime env overrides; fresh pinned compile flags: gcc -O2 -std=c11 -lm. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures.",
+  "checksum": "checksum=1951446419783 processed=96"
+}

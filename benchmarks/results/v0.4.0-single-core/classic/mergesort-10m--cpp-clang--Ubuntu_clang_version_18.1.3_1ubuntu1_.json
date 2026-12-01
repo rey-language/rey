@@ -1,0 +1,26 @@
+{
+  "bench": "mergesort-10m",
+  "lang": "cpp-clang",
+  "compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "compiler_sha256": "8ef402d453d1ba4902e4ee0f0f847f6cfa01400c95aa43c24e97818b9c0e3f45",
+  "cores": "8",
+  "core": 8,
+  "runs": [
+    0.7094043730176054,
+    0.7084812300163321,
+    0.7095810860046186,
+    0.7104853090131655,
+    0.7109540879609995
+  ],
+  "median_s": 0.7095810860046186,
+  "min_s": 0.7084812300163321,
+  "stddev_s": 0.0008652631754841288,
+  "peak_rss_kib": 81288,
+  "binary_bytes": 25416,
+  "compile_s": 0.2706984189571813,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "no runtime env overrides",
+  "notes": "1 warmup and 5 timed runs; taskset -c 8; /usr/bin/time -v records peak RSS; no runtime env overrides; fresh pinned compile flags: clang++ -O2 -std=c++17 -x c++ -lm. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures. Shared C-compatible translation unit parsed as GNU++17.",
+  "checksum": "checksum=9697611070717296615 processed=10000000"
+}

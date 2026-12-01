@@ -1,0 +1,26 @@
+{
+  "bench": "string-building",
+  "lang": "node",
+  "compiler": "v22.23.5",
+  "compiler_sha256": "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd",
+  "cores": "9",
+  "core": 9,
+  "runs": [
+    0.07639697199920192,
+    0.07745748799061403,
+    0.0749028169666417,
+    0.07733372098300606,
+    0.07680341799277812
+  ],
+  "median_s": 0.07680341799277812,
+  "min_s": 0.0749028169666417,
+  "stddev_s": 0.0009202643134981419,
+  "peak_rss_kib": 84892,
+  "binary_bytes": null,
+  "compile_s": null,
+  "checksum_ok": true,
+  "status": "ok",
+  "env": "UV_THREADPOOL_SIZE=1",
+  "notes": "1 warmup and 5 timed runs; taskset -c 9; /usr/bin/time -v records peak RSS; UV_THREADPOOL_SIZE=1; runtime flags: --single-threaded node --single-threaded. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures. This Node build supports --single-threaded.",
+  "checksum": "checksum=13085748701366038108 processed=500000"
+}
