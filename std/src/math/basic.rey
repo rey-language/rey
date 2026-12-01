@@ -1,16 +1,28 @@
-pub func clamp(value, min, max) {
+pub func clamp(value: int, min: int, max: int): int {
     if value < min { return min; }
     if value > max { return max; }
     return value;
 }
 
-pub func sign(n) {
+pub func clampFloat(value: float, min: float, max: float): float {
+    if value < min { return min; }
+    if value > max { return max; }
+    return value;
+}
+
+pub func sign(n: int): int {
     if n > 0 { return 1; }
     if n < 0 { return -1; }
     return 0;
 }
 
-pub func floor(n) {
+pub func signFloat(n: float): int {
+    if n > 0.0 { return 1; }
+    if n < 0.0 { return -1; }
+    return 0;
+}
+
+pub func floor(n: int): int {
     var i = 0;
     if n >= 0 {
         while i + 1 <= n {
@@ -26,11 +38,11 @@ pub func floor(n) {
     return i;
 }
 
-pub func ceil(n) {
+pub func ceil(n: int): int {
     return -floor(-n);
 }
 
-pub func round(n) {
+pub func round(n: int): int {
     if n >= 0 {
         return floor(n + 0.5);
     }

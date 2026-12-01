@@ -1,6 +1,6 @@
 import std::math;
 
-pub func sum(nums: ...int) {
+pub func sum(nums: ...int): int {
     var total = 0;
     for n in nums {
         total = total + n;
@@ -8,7 +8,7 @@ pub func sum(nums: ...int) {
     return total;
 }
 
-pub func mean(nums: ...int) {
+pub func mean(nums: ...int): int {
     if nums.len() == 0 {
         return 0;
     }
@@ -19,12 +19,12 @@ pub func mean(nums: ...int) {
     return total / nums.len();
 }
 
-pub func max(a, b) {
+pub func max(a: int, b: int): int {
     if a > b { return a; }
     return b;
 }
 
-pub func min(a, b) {
+pub func min(a: int, b: int): int {
     if a < b { return a; }
     return b;
 }

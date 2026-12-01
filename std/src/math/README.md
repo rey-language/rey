@@ -4,8 +4,8 @@ Math utilities for Rey. Public constants are exposed as functions because `pub c
 
 ## Number helpers
 
-- `clamp(value, minVal, maxVal)` bounds a value.
-- `sign(n)` returns `-1`, `0`, or `1`.
+- `clamp(value, minVal, maxVal)` bounds an integer value; `clampFloat` handles binary64 values.
+- `sign(n)` and `signFloat(n)` return `-1`, `0`, or `1` for integer and binary64 inputs.
 - `floor(n)`, `ceil(n)`, and `round(n)` return integer rounding results. `floorFloat` and `ceilFloat` retain a float result.
 - `abs(n)`, `max(a, b)`, and `min(a, b)` provide common comparisons.
 - `absFloat`, `minFloat`, and `maxFloat` make the binary64 intent explicit where type inference needs it.

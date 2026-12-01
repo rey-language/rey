@@ -1,4 +1,4 @@
-func normalizeRadians(x) {
+func normalizeRadians(x: float): float {
     var result = x;
     var twoPi = 6.28318530717958;
     while (result > 3.14159265358979) {
@@ -10,7 +10,7 @@ func normalizeRadians(x) {
     return result;
 }
 
-pub func sin(x) {
+pub func sin(x: float): float {
     var y = normalizeRadians(x);
     var term = y;
     var result = y;
@@ -33,7 +33,7 @@ pub func sin(x) {
     return result;
 }
 
-pub func cos(x) {
+pub func cos(x: float): float {
     var y = normalizeRadians(x);
     var term = 1.0;
     var result = 1.0;
@@ -56,14 +56,14 @@ pub func cos(x) {
     return result;
 }
 
-pub func tan(x) {
+pub func tan(x: float): float {
     return sin(x) / cos(x);
 }
 
-pub func toRadians(deg) {
+pub func toRadians(deg: float): float {
     return deg * 3.14159265358979 / 180.0;
 }
 
-pub func toDegrees(rad) {
+pub func toDegrees(rad: float): float {
     return rad * 180.0 / 3.14159265358979;
 }

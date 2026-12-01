@@ -87,6 +87,11 @@ func main(): void {
     check(math.absFloat(-3.5) == 3.5);
     check(math.minFloat(2.0, 3.0) == 2.0);
     check(math.maxFloat(2.0, 3.0) == 3.0);
+    check(math.clampFloat(-1.5, -1.0, 2.0) == -1.0);
+    check(math.clampFloat(1.5, -1.0, 2.0) == 1.5);
+    check(math.signFloat(-2.5) == -1);
+    check(math.signFloat(-0.0) == 0);
+    check(math.signFloat(2.5) == 1);
 
     var samples: Vec<float> = [1.0, 2.0, 3.0];
     check(math.sumFloat(samples) == 6.0);
