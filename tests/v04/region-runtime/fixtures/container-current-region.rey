@@ -7,7 +7,8 @@ func check(ok: bool): void {
 }
 
 func main(): void {
-    var registry = layoutRegistryCreate(2);
+    // This fixture registers the header, data, and scalar element layouts.
+    var registry = layoutRegistryCreate(3);
     var offsets = __reyRawMap(8);
     __reyRawStoreI64(offsets, 0);
     var headerLayout = layoutRegisterFixed(registry, 8, offsets, 1);
