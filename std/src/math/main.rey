@@ -527,12 +527,9 @@ pub func radToDeg(rad: float): float {
 }
 
 pub func trunc(x: float): int {
-    if x >= 0.0 {
-        return floor(x);
-    }
-    return ceil(x);
+    return x.toInt();
 }
 
 pub func fract(x: float): float {
-    return x - float(floor(x));
+    return x - floorFloat(x);
 }

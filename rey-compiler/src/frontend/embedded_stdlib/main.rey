@@ -499,8 +499,8 @@ func embeddedStdSource18Part1(): string {
     " = abs(b);\n    while right != 0 \x7B\n        var remainder = left % right;\n        left = right;\n        right = remainder;\n    \x7D\n    return left;\n\x7D\n\npub func lcm(a: int, b: int): int \x7B\n    if a ")) +
     (("== 0 || b == 0 \x7B\n        return 0;\n    \x7D\n    return abs((a / gcd(a, b)) * b);\n\x7D\n\npub func factorial(n: int): int \x7B\n    assert(n >= 0, \"factorial requires a non-negative integer\");\n    var resu" +
     "lt = 1;\n    var i = 2;\n    while i <= n \x7B\n        result = result * i;\n        i = i + 1;\n    \x7D\n    return result;\n\x7D\n\npub func degToRad(deg: float): float \x7B\n    return deg * 3.141592653589793 ") +
-    ("/ 180.0;\n\x7D\n\npub func radToDeg(rad: float): float \x7B\n    return rad * 180.0 / 3.141592653589793;\n\x7D\n\npub func trunc(x: float): int \x7B\n    if x >= 0.0 \x7B\n        return floor(x);\n    \x7D\n    return ce" +
-    "il(x);\n\x7D\n\npub func fract(x: float): float \x7B\n    return x - float(floor(x));\n\x7D\n")))));
+    ("/ 180.0;\n\x7D\n\npub func radToDeg(rad: float): float \x7B\n    return rad * 180.0 / 3.141592653589793;\n\x7D\n\npub func trunc(x: float): int \x7B\n    return x.toInt();\n\x7D\n\npub func fract(x: float): float \x7B\n   " +
+    " return x - floorFloat(x);\n\x7D\n")))));
 }
 
 func embeddedStdSource18(): string {
@@ -511,11 +511,11 @@ func embeddedStdSource18(): string {
 func embeddedStdSource19Part0(): string {
     return (("import std::math;\n\npub func sum(nums: ...int) \x7B\n    var total = 0;\n    for n in nums \x7B\n        total = total + n;\n    \x7D\n    return total;\n\x7D\n\npub func mean(nums: ...int) \x7B\n    if nums.len() == " +
     ("0 \x7B\n        return 0;\n    \x7D\n    var total = 0;\n    for n in nums \x7B\n        total = total + n;\n    \x7D\n    return total / nums.len();\n\x7D\n\npub func max(a, b) \x7B\n    if a > b \x7B return a; \x7D\n    return" +
-    " b;\n\x7D\n\npub func min(a, b) \x7B\n    if a < b \x7B return a; \x7D\n    return b;\n\x7D\n\npub func abs(n) \x7B\n    if n < 0 \x7B return -n; \x7D\n    return n;\n\x7D\n\npub func sumFloat(nums: Vec<float>): float \x7B\n    var tota")) +
-    (("l = 0.0;\n    for value in nums \x7B total += value; \x7D\n    return total;\n\x7D\n\npub func meanFloat(nums: Vec<float>): float \x7B\n    if nums.len() == 0 \x7B return 0.0; \x7D\n    return sumFloat(nums) / float(n" +
-    "ums.len());\n\x7D\n\npub func varianceFloat(nums: Vec<float>): float \x7B\n    var length = nums.len();\n    if length == 0 \x7B return 0.0; \x7D\n    var average = meanFloat(nums);\n    var squaredDifferences =") +
-    (" 0.0;\n    for value in nums \x7B\n        var difference = value - average;\n        squaredDifferences += difference * difference;\n    \x7D\n    return squaredDifferences / float(length);\n\x7D\n\npub func " +
-    "stdDevFloat(nums: Vec<float>): float \x7B\n    return math.sqrt(varianceFloat(nums));\n\x7D\n")));
+    " b;\n\x7D\n\npub func min(a, b) \x7B\n    if a < b \x7B return a; \x7D\n    return b;\n\x7D\n\npub func abs(n: int): int \x7B\n    if n < 0 \x7B return -n; \x7D\n    return n;\n\x7D\n\npub func sumFloat(nums: Vec<float>): float \x7B\n  ")) +
+    (("  var total = 0.0;\n    for value in nums \x7B total += value; \x7D\n    return total;\n\x7D\n\npub func meanFloat(nums: Vec<float>): float \x7B\n    if nums.len() == 0 \x7B return 0.0; \x7D\n    return sumFloat(nums)" +
+    " / float(nums.len());\n\x7D\n\npub func varianceFloat(nums: Vec<float>): float \x7B\n    var length = nums.len();\n    if length == 0 \x7B return 0.0; \x7D\n    var average = meanFloat(nums);\n    var squaredDif") +
+    ("ferences = 0.0;\n    for value in nums \x7B\n        var difference = value - average;\n        squaredDifferences += difference * difference;\n    \x7D\n    return squaredDifferences / float(length);\n\x7D\n" +
+    "\npub func stdDevFloat(nums: Vec<float>): float \x7B\n    return math.sqrt(varianceFloat(nums));\n\x7D\n")));
 }
 
 func embeddedStdSource19(): string {
