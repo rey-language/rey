@@ -10,7 +10,7 @@ func normalizeRadians(x: float): float {
     return result;
 }
 
-pub func sin(x: float): float {
+func sinCore(x: float): float {
     var y = normalizeRadians(x);
     var term = y;
     var result = y;
@@ -33,7 +33,11 @@ pub func sin(x: float): float {
     return result;
 }
 
-pub func cos(x: float): float {
+pub func sin(x: float): float {
+    return sinCore(x);
+}
+
+func cosCore(x: float): float {
     var y = normalizeRadians(x);
     var term = 1.0;
     var result = 1.0;
@@ -56,8 +60,12 @@ pub func cos(x: float): float {
     return result;
 }
 
+pub func cos(x: float): float {
+    return cosCore(x);
+}
+
 pub func tan(x: float): float {
-    return sin(x) / cos(x);
+    return sinCore(x) / cosCore(x);
 }
 
 pub func toRadians(deg: float): float {

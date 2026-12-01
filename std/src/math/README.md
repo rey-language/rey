@@ -6,7 +6,7 @@ Math utilities for Rey. Public constants are exposed as functions because `pub c
 
 - `clamp(value, minVal, maxVal)` bounds an integer value; `clampFloat` handles binary64 values.
 - `sign(n)` and `signFloat(n)` return `-1`, `0`, or `1` for integer and binary64 inputs.
-- `floor(n)`, `ceil(n)`, and `round(n)` return integer rounding results. `floorFloat` and `ceilFloat` retain a float result.
+- `floor(n)`, `ceil(n)`, and `round(n)` accept integers and return them unchanged. `floorFloat` and `ceilFloat` retain a float result.
 - `abs(n)`, `max(a, b)`, and `min(a, b)` provide common comparisons.
 - `absFloat`, `minFloat`, and `maxFloat` make the binary64 intent explicit where type inference needs it.
 - `pi()`, `e()`, and `tau()` return the corresponding mathematical constants.
@@ -17,7 +17,7 @@ Math utilities for Rey. Public constants are exposed as functions because `pub c
 - `toRadians(deg)` and `degToRad(deg)` convert degrees to radians.
 - `toDegrees(rad)` and `radToDeg(rad)` convert radians to degrees.
 - `trunc(x)` returns an `int` rounded toward zero.
-- `fract(x)` returns `x - floor(x)`, the fractional part in `[0, 1)`.
+- `fract(x)` returns `x - floorFloat(x)`, the fractional part in `[0, 1)`.
 
 ## Statistics
 

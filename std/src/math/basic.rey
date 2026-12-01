@@ -23,28 +23,13 @@ pub func signFloat(n: float): int {
 }
 
 pub func floor(n: int): int {
-    var i = 0;
-    if n >= 0 {
-        while i + 1 <= n {
-            i = i + 1;
-        }
-        return i;
-    }
-
-    while i > n {
-        i = i - 1;
-    }
-
-    return i;
+    return n;
 }
 
 pub func ceil(n: int): int {
-    return -floor(-n);
+    return n;
 }
 
 pub func round(n: int): int {
-    if n >= 0 {
-        return floor(n + 0.5);
-    }
-    return ceil(n - 0.5);
+    return n;
 }

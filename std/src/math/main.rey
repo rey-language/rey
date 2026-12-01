@@ -38,28 +38,15 @@ pub func signFloat(n: float): int {
 }
 
 pub func floor(n: int): int {
-    var i = 0;
-    if n >= 0 {
-        while i + 1 <= n {
-            i = i + 1;
-        }
-        return i;
-    }
-    while i > n {
-        i = i - 1;
-    }
-    return i;
+    return n;
 }
 
 pub func ceil(n: int): int {
-    return -floor(-n);
+    return n;
 }
 
 pub func round(n: int): int {
-    if n >= 0 {
-        return floor(n + 0.5);
-    }
-    return ceil(n - 0.5);
+    return n;
 }
 
 pub func toRadians(deg: float): float {
@@ -82,7 +69,7 @@ func normalizeRadians(x: float): float {
     return result;
 }
 
-pub func sin(x: float): float {
+func sinCore(x: float): float {
     var y = normalizeRadians(x);
     var term = y;
     var result = y;
@@ -111,7 +98,11 @@ pub func sin(x: float): float {
     return result;
 }
 
-pub func cos(x: float): float {
+pub func sin(x: float): float {
+    return sinCore(x);
+}
+
+func cosCore(x: float): float {
     var y = normalizeRadians(x);
     var term = 1.0;
     var result = 1.0;
@@ -140,8 +131,12 @@ pub func cos(x: float): float {
     return result;
 }
 
+pub func cos(x: float): float {
+    return cosCore(x);
+}
+
 pub func tan(x: float): float {
-    return sin(x) / cos(x);
+    return sinCore(x) / cosCore(x);
 }
 
 pub func sum(nums: ...int): int {
@@ -173,9 +168,13 @@ pub func min(a: int, b: int): int {
     return b;
 }
 
-pub func abs(n: int): int {
+func absInt(n: int): int {
     if n < 0 { return -n; }
     return n;
+}
+
+pub func abs(n: int): int {
+    return absInt(n);
 }
 
 func positiveInfinity(): float {
@@ -199,7 +198,7 @@ func expReduced(x: float): float {
     return result;
 }
 
-pub func exp(x: float): float {
+func expCore(x: float): float {
     if x != x { return x; }
     if x > 709.782712893384 { return positiveInfinity(); }
     if x < -745.1332191019411 { return 0.0; }
@@ -225,7 +224,11 @@ pub func exp(x: float): float {
     return result;
 }
 
-pub func sqrt(x: float): float {
+pub func exp(x: float): float {
+    return expCore(x);
+}
+
+func sqrtCore(x: float): float {
     if x != x { return x; }
     if x < 0.0 { return quietNaN(); }
     if x == 0.0 || x > 1.7976931348623157e308 { return x; }
@@ -248,8 +251,12 @@ pub func sqrt(x: float): float {
     return estimate * scale;
 }
 
+pub func sqrt(x: float): float {
+    return sqrtCore(x);
+}
+
 func integerPower(base: float, exponent: int): float {
-    if exponent == -9223372036854775808 { return exp(exponent.toFloat() * log(base)); }
+    if exponent == -9223372036854775808 { return expCore(exponent.toFloat() * logCore(base)); }
     var remaining = exponent;
     var negativeExponent = remaining < 0;
     if negativeExponent { remaining = -remaining; }
@@ -324,13 +331,13 @@ pub func pow(base: float, exponent: float): float {
     }
     // At magnitudes of 2^63 and above, every representable binary64 exponent is integral and even.
     if (exponent > 9223372036854774784.0 || exponent < -9223372036854774784.0) && base < 0.0 {
-        return exp(exponent * log(absoluteBase));
+        return expCore(exponent * logCore(absoluteBase));
     }
     if base < 0.0 { return quietNaN(); }
-    return exp(exponent * log(base));
+    return expCore(exponent * logCore(base));
 }
 
-pub func log(x: float): float {
+func logCore(x: float): float {
     if x != x { return x; }
     if x < 0.0 { return quietNaN(); }
     if x == 0.0 { return -positiveInfinity(); }
@@ -358,11 +365,15 @@ pub func log(x: float): float {
     return 2.0 * sum + power.toFloat() * 0.6931471805599453;
 }
 
+pub func log(x: float): float {
+    return logCore(x);
+}
+
 pub func tanh(x: float): float {
     if x != x { return x; }
     if x > 20.0 { return 1.0; }
     if x < -20.0 { return -1.0; }
-    var doubled = exp(2.0 * x);
+    var doubled = expCore(2.0 * x);
     return (doubled - 1.0) / (doubled + 1.0);
 }
 
@@ -384,7 +395,7 @@ pub func lerp(a: float, b: float, t: float): float {
 }
 
 pub func hypot(a: float, b: float): float {
-    return sqrt(a * a + b * b);
+    return sqrtCore(a * a + b * b);
 }
 
 func valueAtRank(nums: Vec<int>, target: int): int {
@@ -444,7 +455,7 @@ pub func variance(nums: Vec<int>): float {
 }
 
 pub func stdDev(nums: Vec<int>): float {
-    return sqrt(variance(nums));
+    return sqrtCore(variance(nums));
 }
 
 pub func sumFloat(nums: Vec<float>): float {
@@ -471,7 +482,7 @@ pub func varianceFloat(nums: Vec<float>): float {
 }
 
 pub func stdDevFloat(nums: Vec<float>): float {
-    return sqrt(varianceFloat(nums));
+    return sqrtCore(varianceFloat(nums));
 }
 
 pub func floorFloat(x: float): float {
@@ -502,8 +513,8 @@ pub func maxFloat(left: float, right: float): float {
 }
 
 pub func gcd(a: int, b: int): int {
-    var left = abs(a);
-    var right = abs(b);
+    var left = absInt(a);
+    var right = absInt(b);
     while right != 0 {
         var remainder = left % right;
         left = right;
@@ -516,7 +527,7 @@ pub func lcm(a: int, b: int): int {
     if a == 0 || b == 0 {
         return 0;
     }
-    return abs((a / gcd(a, b)) * b);
+    return absInt((a / gcd(a, b)) * b);
 }
 
 pub func factorial(n: int): int {
