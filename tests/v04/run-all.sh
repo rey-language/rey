@@ -99,8 +99,10 @@ run_q01_gate() {
 run_job() {
     local name=$1
     local function_name=$2
-    trap 'status=$?; printf "%s\\n" "$status" >"$LOGS/$name.status"; exit 0' EXIT
-    "$function_name" >"$LOGS/$name.log" 2>&1
+    local status=0
+    "$function_name" >"$LOGS/$name.log" 2>&1 || status=$?
+    printf '%s\n' "$status" >"$LOGS/$name.status"
+    return 0
 }
 
 wait_job() {
