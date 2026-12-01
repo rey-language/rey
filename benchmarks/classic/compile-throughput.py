@@ -34,7 +34,8 @@ def timed(command):
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, None, None, str(exc)
     rss = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", proc.stderr)
-    return proc.returncode, elapsed, int(rss.group(1)) if rss else None, proc.stderr[-4000:]
+    detail = proc.stdout + "\n" + proc.stderr
+    return proc.returncode, elapsed, int(rss.group(1)) if rss else None, detail[-4000:]
 
 
 def main():
@@ -43,17 +44,21 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--registry", type=Path, default=REGISTRY)
+    parser.add_argument("--compilers", help="comma-separated registry names to run")
     parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
     if args.runs < 5 or args.warmups < 1:
         raise SystemExit("runs must be >= 5 and warmups >= 1")
     compilers = json.loads(args.registry.read_text())
+    selected = set(args.compilers.split(",")) if args.compilers else None
     BUILD.mkdir(parents=True, exist_ok=True)
     SOURCE.write_text(SOURCE_INPUT.read_text(encoding="utf-8") + "\nfunc main(): void {}\n", encoding="utf-8")
     lines = sum(1 for _ in SOURCE.open(encoding="utf-8"))
     out = args.output.resolve()
     (BUILD / "compiler-builds").mkdir(parents=True, exist_ok=True)
     for compiler in compilers:
+        if selected is not None and compiler["name"] not in selected:
+            continue
         path = Path(compiler["path"])
         actual_sha = sha(path) if path.is_file() else None
         if actual_sha != compiler["sha256"]:
