@@ -1,0 +1,47 @@
+func main(): void {
+    var a: Vec<float> = Vec.new();
+    var b: Vec<float> = Vec.new();
+    var i = 0;
+    loop {
+        if i >= 96 { break; }
+        var k = 0;
+        loop {
+            if k >= 96 { break; }
+            a.push(((i * 17 + k * 13) % 101).toFloat() / 101.0);
+            k += 1;
+        }
+        i += 1;
+    }
+    var k = 0;
+    loop {
+        if k >= 96 { break; }
+        var j = 0;
+        loop {
+            if j >= 96 { break; }
+            b.push(((k * 7 + j * 19) % 103).toFloat() / 103.0);
+            j += 1;
+        }
+        k += 1;
+    }
+    var total = 0.0;
+    i = 0;
+    loop {
+        if i >= 96 { break; }
+        var j = 0;
+        loop {
+            if j >= 96 { break; }
+            var sum = 0.0;
+            k = 0;
+            loop {
+                if k >= 96 { break; }
+                sum += a[i * 96 + k] * b[k * 96 + j];
+                k += 1;
+            }
+            total += sum * (1 + (i * 96 + j) % 17).toFloat();
+            j += 1;
+        }
+        i += 1;
+    }
+    var checksum = (total * 1000000.0 + 0.5).toInt();
+    println("checksum=" + checksum.toString() + " processed=96");
+}

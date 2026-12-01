@@ -1,0 +1,73 @@
+func squareRoot(value: float): float {
+    var guess = value;
+    if value < 1.0 { guess = 1.0; }
+    var i = 0;
+    loop {
+        if i >= 32 { break; }
+        guess = (guess + value / guess) / 2.0;
+        i += 1;
+    }
+    return guess;
+}
+
+func main(): void {
+    var positions: Vec<float> = [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    var velocities: Vec<float> = [0.0, -0.15, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.0];
+    var step = 0;
+    loop {
+        if step >= 1000 { break; }
+        var i = 0;
+        loop {
+            if i >= 3 { break; }
+            var j = i + 1;
+            loop {
+                if j >= 3 { break; }
+                var dx = positions[j * 3] - positions[i * 3];
+                var dy = positions[j * 3 + 1] - positions[i * 3 + 1];
+                var dz = positions[j * 3 + 2] - positions[i * 3 + 2];
+                var distanceSquared = dx * dx + dy * dy + dz * dz;
+                var scale = 0.001 / (distanceSquared * squareRoot(distanceSquared));
+                velocities[i * 3] += dx * scale;
+                velocities[j * 3] -= dx * scale;
+                velocities[i * 3 + 1] += dy * scale;
+                velocities[j * 3 + 1] -= dy * scale;
+                velocities[i * 3 + 2] += dz * scale;
+                velocities[j * 3 + 2] -= dz * scale;
+                j += 1;
+            }
+            i += 1;
+        }
+        i = 0;
+        loop {
+            if i >= 9 { break; }
+            positions[i] += velocities[i];
+            i += 1;
+        }
+        step += 1;
+    }
+    var energy = 0.0;
+    var i = 0;
+    loop {
+        if i >= 3 { break; }
+        var k = 0;
+        loop {
+            if k >= 3 { break; }
+            var velocity = velocities[i * 3 + k];
+            energy += 0.5 * velocity * velocity;
+            k += 1;
+        }
+        var j = i + 1;
+        loop {
+            if j >= 3 { break; }
+            var dx = positions[j * 3] - positions[i * 3];
+            var dy = positions[j * 3 + 1] - positions[i * 3 + 1];
+            var dz = positions[j * 3 + 2] - positions[i * 3 + 2];
+            var distance = squareRoot(dx * dx + dy * dy + dz * dz);
+            energy -= 1.0 / distance;
+            j += 1;
+        }
+        i += 1;
+    }
+    var checksum = (energy * 1000000000.0 + 0.5).toInt();
+    println("checksum=" + checksum.toString() + " processed=1000");
+}
