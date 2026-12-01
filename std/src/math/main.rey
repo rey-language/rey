@@ -202,16 +202,11 @@ func expCore(x: float): float {
     if x != x { return x; }
     if x > 709.782712893384 { return positiveInfinity(); }
     if x < -745.1332191019411 { return 0.0; }
-    var reduced = x;
-    var power = 0;
-    while reduced > 0.34657359027997265 {
-        reduced -= 0.6931471805599453;
-        power += 1;
-    }
-    while reduced < -0.34657359027997265 {
-        reduced += 0.6931471805599453;
-        power -= 1;
-    }
+    var ln2 = 0.6931471805599453;
+    var power = (x / ln2).toInt();
+    var reduced = x - power.toFloat() * ln2;
+    if reduced > 0.34657359027997265 { reduced -= ln2; power += 1; }
+    if reduced < -0.34657359027997265 { reduced += ln2; power -= 1; }
     var result = expReduced(reduced);
     while power > 0 {
         result *= 2.0;
