@@ -212,6 +212,12 @@ func expCore(x: float): float {
         result *= 2.0;
         power -= 1;
     }
+    // Keep the intermediate normal for subnormal outputs. Repeatedly halving
+    // from a value near one rounds to zero before the final value is formed.
+    if power < -1022 {
+        result *= 2.2250738585072014e-308;
+        power += 1022;
+    }
     while power < 0 {
         result *= 0.5;
         power += 1;
