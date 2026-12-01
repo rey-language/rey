@@ -5862,14 +5862,23 @@ func assignGlobal(lowerer: FunctionLowerer, statement: AssignStmt, name: string)
     var newValue = right;
     if statement.op == opAddAssign || statement.op == opSubAssign || statement.op == opMulAssign || statement.op == opDivAssign || statement.op == opRemAssign {
         var current = emitGlobalLoad(lowerer, slot, spanRef(lowerer.sourcePath, statement.span));
-        if current.id < 0 || current.ty.kind != IRTypeKind::I64 || right.ty.kind != IRTypeKind::I64 {
+        if current.id < 0 || right.id < 0 || current.ty.kind != right.ty.kind {
             lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires i64 operands");
             return true;
         }
-        var sum = allocateValue(lowerer, irI64());
         var operation = statement.op.slice(0, statement.op.len() - 1);
-        finishAssignmentInstruction(lowerer, sum, current.id, right.id, operation, statement.span);
-        newValue = LowerValue { id: sum.id, ty: sum.ty };
+        if current.ty.kind == IRTypeKind::F64 {
+            var floatResult = allocateValue(lowerer, ir.irF64());
+            appendInstruction(lowerer, f64ArithmeticInstruction(operation, floatResult.id, current.id, right.id, spanRef(lowerer.sourcePath, statement.span)));
+            newValue = LowerValue { id: floatResult.id, ty: floatResult.ty };
+        } else if current.ty.kind == IRTypeKind::I64 {
+            var sum = allocateValue(lowerer, irI64());
+            finishAssignmentInstruction(lowerer, sum, current.id, right.id, operation, statement.span);
+            newValue = LowerValue { id: sum.id, ty: sum.ty };
+        } else {
+            lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires numeric scalar operands");
+            return true;
+        }
     } else if statement.op != opAssign {
         lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "assignment operator '" + statement.op + "' is unsupported by scalar IR lowering");
         return true;
@@ -5899,14 +5908,23 @@ func lowerAssignment(lowerer: FunctionLowerer, statement: AssignStmt) {
             if lowerer.error != emptyString { return; }
             var newValue = right;
             if statement.op == opAddAssign || statement.op == opSubAssign || statement.op == opMulAssign || statement.op == opDivAssign || statement.op == opRemAssign {
-                if location.binding.value.ty.kind != IRTypeKind::I64 || right.ty.kind != IRTypeKind::I64 || right.id < 0 {
+                if right.id < 0 || location.binding.value.ty.kind != right.ty.kind {
                     lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires i64 operands");
                     return;
                 }
-                var sum = allocateValue(lowerer, irI64());
                 var operation = statement.op.slice(0, statement.op.len() - 1);
-                finishAssignmentInstruction(lowerer, sum, location.binding.value.id, right.id, operation, statement.span);
-                newValue = LowerValue { id: sum.id, ty: sum.ty };
+                if location.binding.value.ty.kind == IRTypeKind::F64 {
+                    var floatResult = allocateValue(lowerer, ir.irF64());
+                    appendInstruction(lowerer, f64ArithmeticInstruction(operation, floatResult.id, location.binding.value.id, right.id, spanRef(lowerer.sourcePath, statement.span)));
+                    newValue = LowerValue { id: floatResult.id, ty: floatResult.ty };
+                } else if location.binding.value.ty.kind == IRTypeKind::I64 {
+                    var sum = allocateValue(lowerer, irI64());
+                    finishAssignmentInstruction(lowerer, sum, location.binding.value.id, right.id, operation, statement.span);
+                    newValue = LowerValue { id: sum.id, ty: sum.ty };
+                } else {
+                    lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "checked compound assignment requires numeric scalar operands");
+                    return;
+                }
             } else if statement.op != opAssign {
                 lowerer.error = lowerError(lowerer.sourcePath, statement.span.start, "assignment operator '" + statement.op + "' is unsupported by scalar IR lowering");
                 return;
