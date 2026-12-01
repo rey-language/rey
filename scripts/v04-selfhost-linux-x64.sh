@@ -113,7 +113,7 @@ stage_inputs() {
     input_mode=$5
     minimal_root="$work_dir/root"
     fixture_archive=
-    mkdir -p "$minimal_root/seed" "$minimal_root/src/compiler" "$minimal_root/out" \
+    mkdir -p "$minimal_root/seed" "$minimal_root/src/compiler/src" "$minimal_root/out" \
         "$work_dir/logs" "$work_dir/evidence" "$work_dir/archive"
     cp -p "$seed" "$minimal_root/seed/rey"
     check_hash "$minimal_root/seed/rey" "$seed_sha" || return 1
@@ -122,7 +122,7 @@ stage_inputs() {
     git -C "$source_dir" archive --format=tar "$revision" \
         rey-compiler/src rey-compiler/native-main.rey >"$archive"
     tar -xf "$archive" -C "$work_dir/archive"
-    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/src/compiler/"
+    cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/src/compiler/src/"
     cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/src/compiler/main.rey"
 
     if [ "$input_mode" = smoke ]; then
