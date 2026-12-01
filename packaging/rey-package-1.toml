@@ -8,6 +8,14 @@ runtime_abi = "rey-region-v0.4"
 runtime = "sources"
 clang_required = false
 
+[distribution.linux_x64_v04]
+format = "single-static-executable"
+target = "linux-x64"
+binary = "bin/rey"
+compiler_stage = "S3"
+evidence_required = true
+historical_probes_included = false
+
 # bin/rey
 # bin/runtime/main.rey or bin/runtime/runtime-rey/main.rey
 # std/src/

@@ -1,0 +1,22 @@
+func sum10(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int): int {
+    return a + b + c + d + e + f + g + h + i + j;
+}
+
+func branchCopy(flag: bool, a: int, b: int, c: int, d: int): int {
+    var carried = a + b + c + d;
+    var selected = 0;
+    if flag {
+        selected = carried + 1;
+    } else {
+        selected = carried - 1;
+    }
+    return selected;
+}
+
+func main(): void {
+    var first = sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    println(first);
+    var second = branchCopy(true, 1, 2, 3, 4);
+    println(second);
+    println(first + second);
+}
