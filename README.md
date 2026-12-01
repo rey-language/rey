@@ -1,220 +1,117 @@
 <p align="center">
-  <img src="assets/rey-logo.png" width="128" height="128" alt="Rey Programming Language Logo" />
+  <img src="assets/rey-logo.png" width="112" alt="Rey logo" />
 </p>
 
-# Rey Programming Language
+<h1 align="center">Rey</h1>
 
-**Rey** is a statically-typed, compiled programming language with clean syntax, built for clarity and hackability. The compiler is written in Rey itself — it bootstraps from a Rust reference interpreter and emits LLVM IR compiled to native binaries via `clang`.
+<p align="center">A statically typed language with concise syntax and a compiler written in Rey.</p>
 
-```rey
-func greet(name: String): String {
-    return "Hello, " + name + "!";
-}
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="https://github.com/rey-language/rey/releases"><img alt="Latest published release: v0.3.1" src="https://img.shields.io/badge/release-v0.3.1-blue"></a>
+  <img alt="Current source milestone: v0.4.0, unreleased" src="https://img.shields.io/badge/source-v0.4.0%20development-orange">
+</p>
 
-func main(): Void {
-    println(greet("Rey"));
-}
-```
+Rey combines familiar blocks and typed declarations with a self-hosting compiler project. The v0.4 compiler includes a direct native backend and compiler-inferred regions for managed values. Its Linux x86-64 backend currently covers a smaller scalar subset; v0.4 packaging and release gates are still in progress.
 
----
+## Install and run
 
-## Status
-
-| Component | State |
-|-----------|-------|
-| Lexer | ✅ Complete |
-| Parser | ✅ Complete |
-| Type checker | 🚧 Stub (inference only) |
-| LLVM backend | ✅ Complete |
-| C runtime library | ✅ Complete |
-| Self-hosting | ✅ Phase H — native compiler passes all e2e tests |
-
-The native compiler (`rey-compiler/main.rey`) compiles to a standalone binary using `clang`. No Rust is required at runtime.
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- macOS arm64 (other platforms: build from source)
-- `clang` on `PATH`
-
-### Pre-built binary (macOS arm64)
+The latest published toolchain is v0.3.1. Its installer sets up the published compiler and standard library:
 
 ```sh
-# Use the pre-built binary from releases/
-chmod +x releases/0.2.0/rey-macos-arm64
-
-# Compile a program
-./releases/0.2.0/rey-macos-arm64 rey-compiler/main.rey build examples/basic/hello.rey
-
-# Run a program
-./releases/0.2.0/rey-macos-arm64 rey-compiler/main.rey run examples/basic/hello.rey
+curl -fsSL https://raw.githubusercontent.com/rey-language/rey/master/install.sh | bash
 ```
 
-### Build from source
+The v0.3.1 compiler uses the legacy LLVM/Clang build path. The v0.4 native backend does not use an LLVM or Clang bridge, but v0.4 does not yet have official installable binaries. See the [v0.4 release readiness](docs/V0.4-RELEASE-READINESS.md) notes for current limits.
+
+Create `hello.rey`:
+
+```rey
+func main(): void {
+    println("Hello, Rey!");
+}
+```
+
+Run it with the installed compiler:
 
 ```sh
-# 1. Build the Rust bootstrap interpreter
-cd compiler/v1 && cargo build --release && cd ../..
-
-# 2. Compile the Rey compiler using the bootstrap
-./compiler/v1/target/release/rey-v0 rey-compiler/main.rey build rey-compiler/main.rey
-
-# 3. Sign the output (macOS)
-codesign -s - rey-compiler/main.bin
-
-# 4. Run a Rey program with the native compiler
-./rey-compiler/main.bin rey-compiler/main.rey run examples/basic/hello.rey
+rey run hello.rey
 ```
 
----
+## Language at a glance
 
-## Language Features
-
-### Variables and constants
+Typed functions, vectors, loops, and interpolation:
 
 ```rey
-var x = 42;
-var name: String = "Rey";
-const PI: float = 3.14159;
-```
-
-### Functions and lambdas
-
-```rey
-func add(a: int, b: int): int {
-    return a + b;
+func sum(values: Vec<int>): int {
+    var total = 0;
+    for value in values {
+        total += value;
+    }
+    return total;
 }
 
-var double = (x: int) => x * 2;
+func main(): void {
+    var numbers: Vec<int> = [2, 4, 6];
+    println("sum = {sum(numbers)}");
+}
 ```
 
-### Control flow
+Enums and exhaustive pattern matching:
 
 ```rey
-if x > 0 { println("positive"); } else { println("non-positive"); }
+enum State {
+    Ready,
+    Waiting,
+}
 
-while i < 10 { i = i + 1; }
-
-loop { if done { break; } }
-
-for item in [1, 2, 3] { println(item.toString()); }
+func main(): void {
+    var state = State::Ready;
+    match state {
+        State::Ready => { println("ready"); },
+        State::Waiting => { println("waiting"); },
+    }
+}
 ```
 
-### Structs
+Structs use named fields and typed methods:
 
 ```rey
-struct Point {
+pub struct Point {
     pub x: int,
     pub y: int,
 }
 
-var p = Point { x: 3, y: 4 };
-```
-
-### Enums and match
-
-```rey
-enum Color { Red, Green, Blue }
-
-match color {
-    Color.Red   => println("red"),
-    Color.Green => println("green"),
-    _           => println("other"),
+func manhattan(point: Point): int {
+    return point.x + point.y;
 }
 ```
 
-### Collections
+## What is in v0.4
 
-```rey
-var v = Vec.new();
-v.push("a");
-v.push("b");
-println(v.join(", "));   // a, b
+- **Direct native code generation.** Rey emits native images without routing the production backend through LLVM IR, Clang, or an external linker. Linux x86-64 has a verified scalar subset; platform and language coverage are still being completed.
+- **Region-based automatic memory management.** The compiler places managed allocations according to inferred lifetimes and promotes values that escape a shorter-lived region. The production managed path does not use tracing collection or reference counting.
+- **Typed language features.** Type-checked functions, structs, enums, modules, lambdas with immutable captures, vectors, maps, `Option`, and `Result`.
+- **A Rey implementation.** The compiler frontend, typed IR, memory analyses, and native emitters are implemented in Rey. The complete self-host and release gates remain open.
 
-var m = HashMap.new();
-m.set("count", 42);
-println(m.get("count").toString());
-```
+## Project status
 
-### Result and Option
+The current source milestone is v0.4.0; it is not a published release. The v0.4 release checklist still tracks bootstrap reproducibility, platform-native runs, package installation, full coverage, and benchmark evidence. See the [roadmap](ROADMAP.md) and [release readiness](docs/V0.4-RELEASE-READINESS.md) for details.
 
-```rey
-var r = readFile("data.txt");
-if r.isOk() {
-    println(r.unwrap());
-} else {
-    println("error: " + r.unwrapOr("unknown"));
-}
-```
+## Documentation
 
-### Imports
+- [Language syntax](syntax.md)
+- [Versioned language specification baseline](SPEC.md)
+- [Compiler architecture](ARCHITECTURE.md)
+- [v0.4 execution plan](docs/V0.4-EXECUTION-PLAN.md)
+- [Benchmarks and measurement limits](benchmarks/v04/README.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
 
-```rey
-import lexer;
-import parser;
+## Contributing
 
-var tokens = lexer.tokenize(source, "file.rey");
-var ast    = parser.parse(tokens, "file.rey");
-```
-
----
-
-## Repository Layout
-
-```
-rey-lang/
-├── compiler/v1/          # Rust bootstrap interpreter (not needed at runtime)
-│   └── src/              # Lexer, parser, tree-walk interpreter
-├── rey-compiler/         # Self-hosted LLVM compiler (written in Rey)
-│   ├── main.rey          # Compiler entry point and pipeline
-│   ├── src/
-│   │   ├── lexer/        # Tokenizer
-│   │   ├── parser/       # Recursive-descent parser + AST definitions
-│   │   ├── typecheck/    # Type checker (stub)
-│   │   └── codegen/      # LLVM IR emitter
-│   ├── runtime/          # C runtime library (librey_rt)
-│   │   ├── rey_rt.h      # Public ABI header
-│   │   ├── string.c      # String operations
-│   │   ├── vec.c         # Dynamic arrays
-│   │   ├── hashmap.c     # Hash maps
-│   │   ├── result.c      # Result/Option/instanceof
-│   │   ├── io.c          # File I/O and process
-│   │   └── mem.c         # Allocator
-│   └── tests/e2e/        # End-to-end test suite
-├── releases/             # Pre-built binaries (by version)
-├── examples/             # Example Rey programs
-├── spec/                 # Language specification
-└── tests/                # Interpreter-level test fixtures
-```
-
----
-
-## Testing
-
-```sh
-# Build runtime first (only needed once)
-make -C rey-compiler/runtime
-
-# Run all e2e tests with the native compiler
-bash rey-compiler/tests/e2e/run.sh
-```
-
-Expected output: `OK`
-
----
-
-## Docs
-
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — compiler pipeline and design
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — style guide and how to extend the language
-- [`ROADMAP.md`](ROADMAP.md) — future directions and known limitations
-- [`releases/0.2.0/RELEASE.md`](releases/0.2.0/RELEASE.md) — v0.2.0 release notes
-
----
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant v0.4 contracts before changing compiler or runtime behavior. Keep syntax changes aligned with `syntax.md`, document intentional specification changes, and add coverage to the existing conformance or v0.4 fixtures.
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+Rey is released under the [MIT License](LICENSE).
