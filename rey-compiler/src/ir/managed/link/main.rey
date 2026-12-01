@@ -60,6 +60,7 @@ func targetHostSourcePath(root: string, target: string): string {
     if canonical == "linux" { canonical = "linux-arm64"; }
     if canonical == "linux-x64" { return root + "/host/main.rey"; }
     if canonical == "linux-arm64" { return root + "/host/linux-arm64.rey"; }
+    if canonical == "windows-x64" { return root + "/host/windows-x64.rey"; }
     if canonical == "darwin-arm64" { return root + "/host/darwin-arm64.rey"; }
     if canonical == "darwin-x64" { return root + "/host/darwin.rey"; }
     return "";

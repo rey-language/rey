@@ -4044,6 +4044,13 @@ func lowerScalarNumericConversion(lowerer: FunctionLowerer, expression: Expr, ar
     return failExpression(lowerer, expression, "numeric conversion requires an int or float scalar");
 }
 
+func lowerScalarFloatSqrt(lowerer: FunctionLowerer, expression: Expr, argument: LowerValue, source: SourceRef): LowerValue {
+    if argument.id < 0 || argument.ty.kind != IRTypeKind::F64 { return failExpression(lowerer, expression, "float sqrt requires an f64 operand"); }
+    var result = allocateValue(lowerer, ir.irF64());
+    appendInstruction(lowerer, ir.sqrtF64(result.id, argument.id, source));
+    return LowerValue { id: result.id, ty: result.ty };
+}
+
 func lowerScalarBuiltinConversion(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr, info: CheckedExprInfo, intrinsic: string): LowerValue {
     var argumentExpression: Expr? = null;
     if intrinsic == litInt || intrinsic == litFloat {
@@ -4614,6 +4621,11 @@ func lowerCall(lowerer: FunctionLowerer, expression: Expr, callExpr: CallExpr): 
         Expr::FieldAccess(access) => {
             if (info.receiverType.kind == kindInt || info.receiverType.kind == kindFloat) && (access.name == "toInt" || access.name == "toFloat") {
                 return lowerScalarBuiltinConversion(lowerer, expression, callExpr, info, access.name);
+            }
+            if info.receiverType.kind == kindFloat && access.name == "sqrt" {
+                var operand = lowerExprExpected(lowerer, access.object, info.receiverType);
+                if lowerer.error != emptyString { return LowerValue { id: -1, ty: irVoid() }; }
+                return lowerScalarFloatSqrt(lowerer, expression, operand, spanRef(lowerer.sourcePath, exprSpan(expression)));
             }
         },
         _ => {},
@@ -6343,9 +6355,12 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var source = sourceRef(lowerer.sourcePath, lowerer.plan.declaration.span.start, lowerer.plan.declaration.span.end);
     var syscallNumber = 197;
     var flags = 4114;
+    var protValue = 3;
     if lowerTargetOS == "linux-x64" { syscallNumber = 9; flags = 50; }
     else if lowerTargetOS == "linux" || lowerTargetOS == "linux-arm64" { syscallNumber = 222; flags = 50; }
     else if lowerTargetOS == "darwin-x64" { syscallNumber = 33554629; }
+    else if lowerTargetOS == "darwin" || lowerTargetOS == "darwin-arm64" { syscallNumber = 197; }
+    else if lowerTargetOS == "windows-x64" { syscallNumber = 7121; flags = 4; protValue = 12288; }
     var number = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(number.id, syscallNumber, source));
     var address = allocateValue(lowerer, irI64());
@@ -6353,7 +6368,7 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var size = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(size.id, activeGlobalBytes, source));
     var prot = allocateValue(lowerer, irI64());
-    appendInstruction(lowerer, constI64(prot.id, 3, source));
+    appendInstruction(lowerer, constI64(prot.id, protValue, source));
     var flagValue = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, constI64(flagValue.id, flags, source));
     var fd = allocateValue(lowerer, irI64());
@@ -6374,7 +6389,8 @@ func emitGlobalSlab(lowerer: FunctionLowerer) {
     var offsetArg = allocateValue(lowerer, ir.irRawAddress());
     appendInstruction(lowerer, ir.rawFromInt(offsetArg.id, offset.id, source));
     var arguments: Vec<int> = [addressArg.id, sizeArg.id, protArg.id, flagsArg.id, fdArg.id, offsetArg.id];
-    appendInstruction(lowerer, ir.rawSyscall(mapped.id, number.id, arguments, source));
+    if lowerTargetOS == "windows-x64" { appendInstruction(lowerer, ir.rawHostSyscall(mapped.id, number.id, arguments, source)); }
+    else { appendInstruction(lowerer, ir.rawSyscall(mapped.id, number.id, arguments, source)); }
     var mappedBits = allocateValue(lowerer, irI64());
     appendInstruction(lowerer, ir.rawToInt(mappedBits.id, mapped.id, source));
     var matched = allocateValue(lowerer, irBool());

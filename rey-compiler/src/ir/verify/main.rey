@@ -738,8 +738,10 @@ func checkFunction(program: IRProgram, function: IRFunction, functionIndices: Ha
             } else if instruction.kind == InstructionKind::ConstF64 {
                 if instruction.ty.kind != IRTypeKind::F64 || instruction.resultId < 0 { errors.push(context + ": const.f64 requires an f64 result"); }
                 if operandCount != 0 || instruction.functionId != -1 || instruction.comparison != CompareI64Predicate::Eq { errors.push(context + ": const.f64 has invalid unused fields"); }
-            } else if instruction.kind == InstructionKind::NegF64 {
-                checkF64UnaryInstruction(errors, definitionTable, instruction, context, "neg.f64");
+            } else if instruction.kind == InstructionKind::NegF64 || instruction.kind == InstructionKind::SqrtF64 {
+                var name = "neg.f64";
+                if instruction.kind == InstructionKind::SqrtF64 { name = "sqrt.f64"; }
+                checkF64UnaryInstruction(errors, definitionTable, instruction, context, name);
             } else if instruction.kind == InstructionKind::AddF64 || instruction.kind == InstructionKind::SubF64 || instruction.kind == InstructionKind::MulF64 || instruction.kind == InstructionKind::DivF64 || instruction.kind == InstructionKind::RemF64 {
                 var f64Name = "add.f64";
                 if instruction.kind == InstructionKind::SubF64 { f64Name = "sub.f64"; }

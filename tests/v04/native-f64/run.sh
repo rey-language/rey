@@ -58,6 +58,16 @@ expect_build_failure() {
     fi
 }
 
+expect_build_success() {
+    label=$1
+    shift
+    if ! build "$label" "$@"; then
+        echo "FAIL f64 $SUITE: supported case did not build: $label" >&2
+        cat "$OUT/$label.stderr" >&2
+        exit 1
+    fi
+}
+
 run_status() {
     label=$1
     executable=$2
@@ -162,8 +172,9 @@ done
 
 build managed-unsupported managed-unsupported.rey linux-x64 --managed --regions
 run_status managed-unsupported "$OUT/managed-unsupported" 0
-expect_build_failure arm64-unsupported 'native arm64: f64 scalar ABI and instructions are not implemented' arm64-unsupported.rey linux-arm64
-expect_build_failure windows-unsupported 'native x64: f64 values require the SysV XMM ABI' windows-unsupported.rey windows-x64
+expect_build_success arm64-linux-f64 arm64-f64.rey linux-arm64
+expect_build_success arm64-darwin-f64 arm64-f64.rey darwin-arm64
+expect_build_success windows-x64-f64 windows-f64.rey windows-x64
 
 sha256sum "$REY" "$SCRIPT_DIR"/*.rey >"$OUT/input-hashes.sha256"
 max_rss_kib=0

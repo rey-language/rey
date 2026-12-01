@@ -63,6 +63,7 @@ func windowsHostCallArgumentCount(selector: int): int {
     if selector == 7101 { return 7; }
     if selector == 7102 || selector == 7103 || selector == 7107 { return 6; }
     if selector == 7118 { return 8; }
+    if selector == 7121 { return 4; }
     return 0;
 }
 
@@ -622,6 +623,14 @@ func emitWindowsHostCall(emitter: Emitter, instruction: Instruction, indexes: Id
         emitWindowsImportCall(emitter, "VirtualFree");
         return;
     }
+    if selector == 7121 {
+        emitLoadValue(emitter, indexes, 1, instruction.operands[1]);
+        emitLoadValue(emitter, indexes, 2, instruction.operands[2]);
+        emitLoadValue(emitter, indexes, 8, instruction.operands[3]);
+        emitLoadValue(emitter, indexes, 9, instruction.operands[4]);
+        emitWindowsImportCall(emitter, "VirtualAlloc");
+        return;
+    }
     emitter.error = "native x64: unsupported windows host-call selector " + selector.toString();
 }
 
@@ -1027,8 +1036,13 @@ func emitIndirectCall(emitter: Emitter, indexes: IdIndex, instruction: Instructi
         while index < count {
             var argument = instruction.operands[index + 1];
             if index < 4 {
-                if signature.parameterTypes[index].kind == IRTypeKind::F64 { emitLoadF64Xmm(emitter, indexes, index, argument); }
-                else { emitLoadValue(emitter, indexes, winRegisters[index], argument); }
+                if signature.parameterTypes[index].kind == IRTypeKind::F64 {
+                    // Windows duplicates floating register arguments in the matching
+                    // GPR for variadic and unprototyped calls. Duplicating for all
+                    // internal calls is harmless and keeps this path ABI-ready.
+                    emitLoadF64Xmm(emitter, indexes, index, argument);
+                }
+                emitLoadValue(emitter, indexes, winRegisters[index], argument);
             } else { emitLoadValue(emitter, indexes, 0, argument); emitStoreRsp(emitter, 0, 32 + (index - 4) * 8); }
             index += 1;
         }
@@ -1101,6 +1115,12 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
         emitMovImmediate(emitter, 1, -9223372036854775807 - 1);
         emitByte(emitter, 72); emitByte(emitter, 49); emitByte(emitter, 200);
         emitStoreValue(emitter, indexes, 0, instruction.resultId);
+        return;
+    }
+    if instruction.kind == InstructionKind::SqrtF64 {
+        emitLoadF64Xmm(emitter, indexes, 0, instruction.operands[0]);
+        emitByte(emitter, 242); emitByte(emitter, 15); emitByte(emitter, 81); emitByte(emitter, 192); // sqrtsd xmm0, xmm0
+        emitStoreF64Xmm(emitter, indexes, 0, instruction.resultId);
         return;
     }
     if instruction.kind == InstructionKind::I64ToF64 {
@@ -1240,25 +1260,32 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
     if instruction.kind == InstructionKind::CallIndirect { emitIndirectCall(emitter, indexes, instruction); return; }
     if instruction.kind == InstructionKind::Call && emitter.convention == "win64" {
         var count = instruction.operands.len();
-        var i = 4;
-        loop {
-            if i >= count { break; }
-            emitLoadValue(emitter, indexes, 0, instruction.operands[i]);
-            emitStoreRsp(emitter, 0, 32 + (i - 4) * 8);
-            i = i + 1;
-        }
+        var callee = findFunction(program, functionsById, instruction.functionId);
         var winRegisters: Vec<int> = [1, 2, 8, 9];
-        i = 0;
+        var i = 0;
         loop {
-            if i >= count || i >= 4 { break; }
-            emitLoadValue(emitter, indexes, winRegisters[i], instruction.operands[i]);
+            if i >= count || i >= callee.signature.parameterTypes.len() { break; }
+            var argument = instruction.operands[i];
+            var argumentType = callee.signature.parameterTypes[i];
+            if i < 4 {
+                if argumentType.kind == IRTypeKind::F64 { emitLoadF64Xmm(emitter, indexes, i, argument); }
+                // Win64 variadic/unprototyped callers duplicate each floating
+                // register argument into its positional GPR.
+                emitLoadValue(emitter, indexes, winRegisters[i], argument);
+            } else {
+                emitLoadValue(emitter, indexes, 0, argument);
+                emitStoreRsp(emitter, 0, 32 + (i - 4) * 8);
+            }
             i = i + 1;
         }
         emitByte(emitter, 232);
         var winCall = emitterLength(emitter);
         emitI32(emitter, 0);
         emitFixup(emitter, Fixup { offset: winCall, kind: 3, targetFunctionId: instruction.functionId, targetBlockId: -1, targetOffset: -1 });
-        if instruction.resultId >= 0 { emitStoreValue(emitter, indexes, 0, instruction.resultId); }
+        if instruction.resultId >= 0 {
+            if instruction.ty.kind == IRTypeKind::F64 { emitStoreF64Xmm(emitter, indexes, 0, instruction.resultId); }
+            else { emitStoreValue(emitter, indexes, 0, instruction.resultId); }
+        }
         return;
     }
     if instruction.kind == InstructionKind::Call {
@@ -1451,7 +1478,7 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
                 emitter.error = "native x64: raw.syscall is unavailable on windows-x64";
                 return;
             }
-            if (windowsSelector < 7101 || windowsSelector > 7118) && windowsSelector != 7120 {
+            if (windowsSelector < 7101 || windowsSelector > 7118) && windowsSelector != 7120 && windowsSelector != 7121 {
                 emitter.error = "native x64: windows host-call selector must be a known literal";
                 return;
             }
@@ -1634,7 +1661,10 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
         var winArgumentRegisters: Vec<int> = [1, 2, 8, 9];
         while parameterIndex < function.parameters.len() {
             var parameter = function.parameters[parameterIndex];
-            if parameterIndex < 4 { emitStoreValue(emitter, slotIndexes, winArgumentRegisters[parameterIndex], parameter.id); }
+            if parameterIndex < 4 {
+                if parameter.ty.kind == IRTypeKind::F64 { emitStoreF64Xmm(emitter, slotIndexes, parameterIndex, parameter.id); }
+                else { emitStoreValue(emitter, slotIndexes, winArgumentRegisters[parameterIndex], parameter.id); }
+            }
             else { emitLoadPositive(emitter, 0, incomingBase + (parameterIndex - 4) * 8); emitStoreValue(emitter, slotIndexes, 0, parameter.id); }
             parameterIndex += 1;
         }
@@ -1782,11 +1812,12 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
     var entryFunction = program.functions[entryIndex];
     if entryFunction.parameters.len() != 0 { return Result.Err("native x64: program entry function must have zero scalar arguments"); }
     if entryFunction.signature.returnType.kind == IRTypeKind::F64 { return Result.Err("native x64: program entry function cannot return f64"); }
-    if convention == "win64" && programHasF64(program) { return Result.Err("native x64: f64 values require the SysV XMM ABI; windows x64 f64 is unsupported"); }
     var i = 0;
     loop {
         if i >= program.functions.len() { break; }
-        if program.functions[i].parameters.len() > 16 { return Result.Err("native x64: functions with more than sixteen scalar arguments are unsupported"); }
+        if program.functions[i].parameters.len() > 16 {
+            return Result.Err("native x64: function " + program.functions[i].key.module + "::" + program.functions[i].key.name + " has more than sixteen scalar arguments");
+        }
         var b = 0;
         loop {
             if b >= program.functions[i].blocks.len() { break; }

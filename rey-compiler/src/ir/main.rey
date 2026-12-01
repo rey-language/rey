@@ -53,6 +53,7 @@ pub enum InstructionKind {
     RawHostSyscall,
     RawArgCount,
     RawArg,
+    SqrtF64,
 }
 
 pub enum TerminatorKind {
@@ -320,6 +321,7 @@ func f64Binary(kind: InstructionKind, resultId: int, leftId: int, rightId: int, 
 }
 
 pub func negF64(resultId: int, valueId: int, source: SourceRef): Instruction { return f64Unary(InstructionKind::NegF64, resultId, valueId, source); }
+pub func sqrtF64(resultId: int, valueId: int, source: SourceRef): Instruction { return f64Unary(InstructionKind::SqrtF64, resultId, valueId, source); }
 pub func addF64(resultId: int, leftId: int, rightId: int, source: SourceRef): Instruction { return f64Binary(InstructionKind::AddF64, resultId, leftId, rightId, source); }
 pub func subF64(resultId: int, leftId: int, rightId: int, source: SourceRef): Instruction { return f64Binary(InstructionKind::SubF64, resultId, leftId, rightId, source); }
 pub func mulF64(resultId: int, leftId: int, rightId: int, source: SourceRef): Instruction { return f64Binary(InstructionKind::MulF64, resultId, leftId, rightId, source); }
@@ -635,8 +637,9 @@ func instructionText(instruction: Instruction): string {
     if instruction.kind == InstructionKind::SignBitF64 {
         return prefix + "signbit.f64 " + valueText(instruction.operands[0]) + " " + sourceText(instruction.source);
     }
-    if instruction.kind == InstructionKind::NegF64 || instruction.kind == InstructionKind::I64ToF64 || instruction.kind == InstructionKind::F64ToI64Checked {
+    if instruction.kind == InstructionKind::NegF64 || instruction.kind == InstructionKind::SqrtF64 || instruction.kind == InstructionKind::I64ToF64 || instruction.kind == InstructionKind::F64ToI64Checked {
         var operation = "neg.f64";
+        if instruction.kind == InstructionKind::SqrtF64 { operation = "sqrt.f64"; }
         if instruction.kind == InstructionKind::I64ToF64 { operation = "i64.to.f64"; }
         if instruction.kind == InstructionKind::F64ToI64Checked { operation = "f64.to.i64.checked"; }
         return prefix + operation + " " + valueText(instruction.operands[0]) + " " + sourceText(instruction.source);
