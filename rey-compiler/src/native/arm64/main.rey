@@ -797,7 +797,7 @@ func emitInstruction(emitter: Emitter, program: IRProgram, function: IRFunction,
             argumentIndex = argumentIndex + 1;
         }
         putLoad(emitter, 16, slotOffset(slots, instruction.operands[0]));
-        emitWord(emitter, 3594455552);
+        emitWord(emitter, 3594453504); // blr x16
         if instruction.resultId >= 0 {
             if instruction.ty.kind == IRTypeKind::F64 { putStoreF64Value(emitter, slots, 0, instruction.resultId); }
             else { putStore(emitter, 0, slotOffset(slots, instruction.resultId)); }
