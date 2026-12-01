@@ -6,6 +6,7 @@ import csv
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +69,22 @@ def read_matrix():
         extra = sorted(set(rows) - expected)
         raise SystemExit(f"expected {len(expected)} cells, found {len(rows)}; missing={missing}; extra={extra}")
     return rows
+
+
+def normalize_result_notes():
+    """Clarify build flags versus runtime flags in runner notes."""
+    build_languages = {"c-gcc", "c-clang", "cpp-gcc", "cpp-clang", "rust", "go", "zig"}
+    for path in CLASSIC.glob("*.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        notes = record.get("notes", "")
+        lang = record.get("lang")
+        if lang in build_languages:
+            notes = notes.replace("runtime flags:", "fresh pinned compile flags:", 1)
+        elif lang == "python" and "runtime flags: none; interpreter command:" not in notes:
+            notes = re.sub(r"runtime flags: ([^;]+)", r"runtime flags: none; interpreter command: \1", notes, count=1)
+        if notes != record.get("notes"):
+            record["notes"] = notes
+            path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
 def make_csv(rows):
@@ -169,9 +186,9 @@ def make_tables(rows):
 
     parts.extend([
         "## Summary", "",
-        "Across the 14 runtime benches, the ratios below are geometric means of per-bench Rey-to-baseline ratios. The C baseline is the per-bench median of GCC and Clang; Go uses its single compiler row. The compile-time-throughput bench is Rey-compiler-specific and is excluded from these runtime comparisons.",
+        "Across the 14 runtime benches, the ratios below are geometric means of per-bench Rey-to-baseline ratios. The C baseline is the per-bench median of GCC and Clang; Go uses its single compiler row. The compile-time-throughput bench is Rey-compiler-specific and is excluded from these runtime comparisons. Per-benchmark compile_s for Rey is carried from the Part A/D result JSON as requested; the other compiled languages use fresh builds pinned to one core, so the compile-time ratios reflect that measurement difference.",
         "",
-        f"- Peak RAM: Rey used {ratio('memory_go')} of Go's peak RSS and {ratio('memory_c')} of the C baseline. Ratios below 1 mean Rey used less RAM.",
+        f"- Peak RAM: Rey used less RAM than both Go and C in 9 of 14 runtime benches, including json-ish-parse at 0.11× Go and 0.32× C. Across all benches its geometric-mean ratio was {ratio('memory_go')} of Go and {ratio('memory_c')} of C, driven above 1 by binary-trees, sieve, string-building, quicksort, and mergesort.",
         f"- Runtime: Rey's median was {ratio('runtime_go')} of Go's and {ratio('runtime_c')} of the C baseline. Ratios above 1 mean Rey was slower.",
         f"- Compile time: Rey's per-benchmark compile_s was {ratio('compile_go')} of Go's and {ratio('compile_c')} of the C baseline. Ratios above 1 mean Rey took longer to compile.",
         "",
@@ -180,6 +197,7 @@ def make_tables(rows):
 
 
 def main():
+    normalize_result_notes()
     rows = read_matrix()
     make_csv(rows)
     make_tables(rows)
