@@ -14,6 +14,14 @@ func closeTo(actual: float, expected: float, tolerance: float): bool {
     return error <= tolerance;
 }
 
+func relativeCloseTo(actual: float, expected: float, tolerance: float): bool {
+    var error = actual - expected;
+    if error < 0.0 { error = -error; }
+    var scale = expected;
+    if scale < 0.0 { scale = -scale; }
+    return error / scale <= tolerance;
+}
+
 func main(): void {
     var positiveInfinity = 1.7976931348623157e308 * 2.0;
     var negativeInfinity = -positiveInfinity;
@@ -25,6 +33,7 @@ func main(): void {
     check(closeTo(math.exp(1.0), 2.718281828459045, 1e-14));
     check(closeTo(math.exp(-1.0), 0.36787944117144233, 1e-14));
     check(closeTo(math.exp(10.0), 22026.465794806718, 1e-10));
+    check(relativeCloseTo(math.exp(700.0), 1.0142320547350045e304, 1e-12));
     check(math.exp(positiveInfinity) == positiveInfinity);
     check(math.exp(negativeInfinity) == 0.0);
     check(math.exp(nan) != math.exp(nan));
@@ -35,6 +44,7 @@ func main(): void {
     check(closeTo(math.log(math.e()), 1.0, 1e-14));
     check(closeTo(math.log(2.0), 0.6931471805599453, 1e-14));
     check(closeTo(math.log(1e-200), -460.51701859880916, 1e-12));
+    check(closeTo(math.log(1e-300), -690.7755278982137, 1e-12));
     check(closeTo(math.log(1e300), 690.7755278982137, 1e-12));
     check(closeTo(math.log(smallestSubnormal), -744.4400719213812, 1e-12));
     check(math.log(0.0) == negativeInfinity);
@@ -47,7 +57,8 @@ func main(): void {
     check(math.sqrt(-0.0).toString() == "-0");
     check(math.sqrt(4.0) == 2.0);
     check(closeTo(math.sqrt(2.0), 1.4142135623730951, 1e-15));
-    check(closeTo(math.sqrt(smallestSubnormal), 2.2227587494850775e-162, 1e-174));
+    check(math.sqrt(smallestSubnormal) == 2.2227587494850775e-162);
+    check(relativeCloseTo(math.sqrt(1e300), 1e150, 1e-15));
     check(math.sqrt(positiveInfinity) == positiveInfinity);
     check(math.sqrt(-1.0) != math.sqrt(-1.0));
     check(math.sqrt(nan) != math.sqrt(nan));
@@ -56,6 +67,8 @@ func main(): void {
     check(math.pow(2.0, -3.0) == 0.125);
     check(math.pow(-2.0, 3.0) == -8.0);
     check(math.pow(-2.0, 4.0) == 16.0);
+    check(math.pow(-2.0, 9223372036854775808.0) == positiveInfinity);
+    check(math.pow(-2.0, -9223372036854775808.0) == 0.0);
     check(closeTo(math.pow(2.0, 0.5), 1.4142135623730951, 1e-14));
     check(math.pow(-2.0, 0.5) != math.pow(-2.0, 0.5));
     check(math.pow(0.0, -2.0) == positiveInfinity);
@@ -86,5 +99,10 @@ func main(): void {
     check(first == math.random());
     check(first > 0.0 && first < 1.0);
 
+    println("exp(700) = {math.exp(700.0)}");
+    println("log(1e-300) = {math.log(1e-300)}");
+    println("log(1e300) = {math.log(1e300)}");
+    println("sqrt(min subnormal) = {math.sqrt(smallestSubnormal)}");
+    println("sqrt(1e300) = {math.sqrt(1e300)}");
     println("PASS float math");
 }
