@@ -25,7 +25,7 @@ pub func sign(n) {
     return 0;
 }
 
-pub func floor(n) {
+pub func floor(n: int): int {
     var i = 0;
     if n >= 0 {
         while i + 1 <= n {
@@ -39,11 +39,11 @@ pub func floor(n) {
     return i;
 }
 
-pub func ceil(n) {
+pub func ceil(n: int): int {
     return -floor(-n);
 }
 
-pub func round(n) {
+pub func round(n: int): int {
     if n >= 0 {
         return floor(n + 0.5);
     }
@@ -161,7 +161,7 @@ pub func min(a, b) {
     return b;
 }
 
-pub func abs(n) {
+pub func abs(n: int): int {
     if n < 0 { return -n; }
     return n;
 }
@@ -263,13 +263,13 @@ pub func pow(base: float, exponent: float): float {
         if exponent < 0.0 {
             var infinity = positiveInfinity();
             if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
-                var zeroNegativeExponent = int(exponent);
+                var zeroNegativeExponent = exponent.toInt();
                 if float(zeroNegativeExponent) == exponent && zeroNegativeExponent % 2 != 0 { return -infinity; }
             }
             return infinity;
         }
         if base.toString() == "-0" && exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
-            var zeroExponent = int(exponent);
+            var zeroExponent = exponent.toInt();
             if float(zeroExponent) == exponent && zeroExponent % 2 != 0 { return -0.0; }
         }
         return 0.0;
@@ -291,7 +291,7 @@ pub func pow(base: float, exponent: float): float {
     }
     if base < -1.7976931348623157e308 {
         if exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0 {
-            var infinityExponent = int(exponent);
+            var infinityExponent = exponent.toInt();
             if float(infinityExponent) == exponent && infinityExponent % 2 != 0 {
                 if exponent > 0.0 { return -positiveInfinity(); }
                 return -0.0;
@@ -303,7 +303,7 @@ pub func pow(base: float, exponent: float): float {
     var integerExponent = 0;
     var integerRange = exponent >= -9223372036854774784.0 && exponent <= 9223372036854774784.0;
     if integerRange {
-        integerExponent = int(exponent);
+        integerExponent = exponent.toInt();
         if float(integerExponent) == exponent {
             var result = integerPower(absoluteBase, integerExponent);
             if base < 0.0 && integerExponent % 2 != 0 { return -result; }
@@ -465,7 +465,7 @@ pub func stdDevFloat(nums: Vec<float>): float {
 pub func floorFloat(x: float): float {
     if x != x { return x; }
     if x >= 9223372036854775808.0 || x < -9223372036854775808.0 { return x; }
-    var truncated = float(int(x));
+    var truncated = float(x.toInt());
     if x < truncated { return truncated - 1.0; }
     return truncated;
 }
