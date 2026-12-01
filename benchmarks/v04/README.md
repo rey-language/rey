@@ -1,19 +1,18 @@
 # Rey v0.4 matched native benchmarks
 
-The runner builds and directly executes one fixture per language/workload cell.
-The default matrix is C, C++, Rust, Zig, Go, and Rey across numeric, churn,
-parse, and stream workloads. Every output is checked against an independent
-Python oracle. Python fixtures remain available as an optional comparison with
-`--languages python,rey`.
+The runner builds and directly executes one fixture per toolchain/workload cell.
+The default matrix includes GCC and Clang for C and C++, Rust, Zig, Go, Python,
+Node.js, and Rey across numeric, churn, parse, and stream workloads. Every
+output is checked against an independent Python oracle.
 
 ## Run
 
 ```sh
 python3 -B benchmarks/v04/run.py \
   --rey "$SEED" \
-  --languages c,cpp,rust,zig,go,rey \
+  --languages c-gcc,c-clang,cpp-gcc,cpp-clang,rust,zig,go,python,node,rey \
   --workloads numeric,churn,parse,stream \
-  --repeats 3 --warmups 1 --timeout 600 \
+  --repeats 5 --warmups 2 --timeout 600 --cpu 0-5 \
   --output-dir "$W/bench"
 ```
 
