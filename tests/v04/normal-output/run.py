@@ -522,6 +522,14 @@ func o01FaultPath(path: __rey_raw_address, suffixLength: int, expectedHash: int)
         require(data_existing.read_bytes() == b"plain writeFile data\n" and file_mode(data_existing) == 0o600,
                 "plain writeFile changed existing data permissions")
 
+        checked_large = self.out / "images/checked-large"
+        self.run_program("checked-large-single-image", [str(writer_driver), "checked-large", str(checked_large)],
+                         expected_stdout=b"writer success\n")
+        expected_large = bytes((index * 31 + 7) % 256 for index in range(1048576))
+        require(checked_large.is_file() and checked_large.read_bytes() == expected_large and
+                file_mode(checked_large) == 0o755,
+                "checked single-image output lost bytes or executable mode after image allocation")
+
         fault_root = self.stage_modules(faulted=True)
         fault_source = fault_root / "fault-writer.rey"
         fault_source.write_text('''import native::output::{writeVerifiedCompilerOutputBytes};

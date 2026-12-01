@@ -71,6 +71,17 @@ func main(): void {
     if argv[1] == "plain" { ok = writePlainImage(argv[2]); }
     else if argv[1] == "managed" { ok = writeManagedImage(argv[2]); }
     else if argv[1] == "packed" { ok = writePackedImage(argv[2]); }
+    else if argv[1] == "checked-large" {
+        var bytes: Vec<int> = [];
+        var index = 0;
+        while index < 1048576 {
+            bytes.push((index * 31 + 7) % 256);
+            index += 1;
+        }
+        var written = writeCheckedCompilerOutputBytes(argv[2], bytes);
+        if written.isErr() { eprintln(written.unwrapErr()); exit(1); return; }
+        ok = fileExists(argv[2]);
+    }
     else if argv[1] == "data" {
         writeFile(argv[2], "plain writeFile data\n");
         ok = fileExists(argv[2]);
