@@ -350,11 +350,23 @@ def run_runtime(bench: str, lang: str, core: int) -> dict:
     compile_timed_out = False
     if lang not in ("node", "python"):
         metric_binary = BUILD / "single-builds" / f"{lang}-{bench}-core{core}-compile"
-        _, build = build_command(lang, bench, metric_binary)
-        build_command_pinned = ["taskset", "-c", str(core), *build]
-        started = time.perf_counter()
-        rc, build_error, compile_timed_out = command_output(build_command_pinned, 1800)
-        compile_s = time.perf_counter() - started
+        metric_info = metric_binary.with_suffix(".meta.json")
+        if metric_info.is_file():
+            saved = json.loads(metric_info.read_text(encoding="utf-8"))
+            compile_s = saved.get("compile_s")
+            rc = saved.get("returncode")
+            build_error = saved.get("detail")
+            compile_timed_out = bool(saved.get("timeout"))
+        else:
+            _, build = build_command(lang, bench, metric_binary)
+            build_command_pinned = ["taskset", "-c", str(core), *build]
+            started = time.perf_counter()
+            rc, build_error, compile_timed_out = command_output(build_command_pinned, 1800)
+            compile_s = time.perf_counter() - started
+            saved = {"compile_s": compile_s, "returncode": rc, "detail": build_error,
+                     "timeout": compile_timed_out, "binary_bytes": metric_binary.stat().st_size if metric_binary.is_file() else None,
+                     "core": core}
+            metric_info.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
         if rc != 0 or not metric_binary.is_file():
             if existing.is_file():
                 build_error = (build_error or "") + "\nFresh pinned compile failed; continuing with the existing binary."
@@ -374,7 +386,7 @@ def run_runtime(bench: str, lang: str, core: int) -> dict:
     else:
         result["notes"] += "; interpreted source, no binary build"
 
-    launch, _, _ = fixture_and_build(lang, bench, binary)
+    _, launch, _ = fixture_and_build(lang, bench, binary)
     # The classic runner's launch does not include Node's threading flags.
     if lang == "node":
         node_exe = os.environ.get("NODE", "node")
@@ -436,7 +448,7 @@ def run_runtime(bench: str, lang: str, core: int) -> dict:
         "checksum_ok": good,
         "status": "timeout" if any(e.get("timeout") for e in errors) else "ok" if good else "failed",
         "checksum": expected,
-        "notes": f"{WARMUPS} warmup and {RUNS} timed runs; taskset -c {core}; /usr/bin/time -v records peak RSS; {env_desc}; runtime flags: {flags}. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures.",
+        "notes": f"{WARMUPS} warmup and {RUNS} timed runs; taskset -c {core}; /usr/bin/time -v records peak RSS; {env_desc}; {'runtime flags' if lang in ('node', 'python') else 'fresh pinned compile flags'}: {flags}. Source audit found no explicit thread creation or parallel APIs in C, C++, Rust, Go, or Zig fixtures.",
     })
     if errors:
         result["errors"] = errors
