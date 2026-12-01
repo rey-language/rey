@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
+ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 WAVE_ROOT=$(cd -- "$ROOT/.." && pwd -P)
 . "$ROOT/tests/v04/lib/driver.sh"
 
