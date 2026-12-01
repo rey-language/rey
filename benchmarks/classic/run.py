@@ -48,7 +48,7 @@ def resolved(exe: str) -> Path | None:
 def cli():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--benches", default=",".join(BENCHES))
-    p.add_argument("--languages", default="python,node,c-gcc,c-clang,cpp-gcc,cpp-clang,rust,go", help="implemented toolchains from: " + ", ".join(LANGS))
+    p.add_argument("--languages", default="python,node,c-gcc,c-clang,cpp-gcc,cpp-clang,rust,go,zig", help="implemented toolchains from: " + ", ".join(LANGS))
     p.add_argument("--cores", default="0-5")
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--warmups", type=int, default=1)
@@ -77,7 +77,7 @@ def command_for(lang: str, source: Path, bench: str, binary: Path | None):
         return [str(binary), bench], [compiler, "build", "-trimpath", "-o", str(binary), str(source)]
     if lang == "zig":
         compiler = os.environ.get("ZIG", "zig")
-        return [str(binary), bench], [compiler, "build-exe", "-O", "ReleaseFast", str(source), f"-femit-bin={binary}"]
+        return [str(binary), bench], [compiler, "build-exe", "-O", "ReleaseFast", "-lc", str(source), f"-femit-bin={binary}"]
     raise ValueError(lang)
 
 
@@ -101,6 +101,8 @@ def run_cell(bench: str, lang: str, cores: str, runs: int, warmups: int, out: Pa
     fixture_lang = {"c-gcc": "c", "c-clang": "c", "cpp-gcc": "cpp", "cpp-clang": "cpp"}.get(lang, lang)
     ext = {"c": "c", "cpp": "cpp", "rust": "rs", "go": "go", "zig": "zig", "python": "py", "node": "js"}[fixture_lang]
     source = HERE / "fixtures" / fixture_lang / f"{bench}.{ext}"
+    if lang == "zig":
+        source = HERE / "fixtures/zig/driver.zig"
     if fixture_lang in ("c", "cpp"):
         source = HERE / "fixtures/c/driver.c"
     if lang == "python":

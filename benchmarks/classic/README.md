@@ -5,8 +5,9 @@ restricted to Part A's CPUs:
 
 ```sh
 RUSTC="$HOME/.cargo/bin/rustc" \
+ZIG="$HOME/.local/zig-x86_64-linux-0.17.1/zig" \
 python3 -B benchmarks/classic/run.py \
-  --languages python,node,c-gcc,c-clang,cpp-gcc,cpp-clang,rust,go \
+  --languages python,node,c-gcc,c-clang,cpp-gcc,cpp-clang,rust,go,zig \
   --runs 5 --warmups 1 --cores 0-5
 ```
 
@@ -36,7 +37,7 @@ must match it on every warmup and measured sample.
 
 The C and C++ frontend rows compile the same C-compatible translation unit;
 the GNU++17 rows are marked in their notes and measure compiler-front-end
-differences, not idiomatic C++ container code. Rust and Go use native drivers.
+differences, not idiomatic C++ container code. Rust, Go, and Zig use native drivers.
 The Bend driver measures recursive Fibonacci on its sequential CPU backend and
 on its generated C backend. The Rey control drivers cover recursive Fibonacci
 for every compiler in the shared registry; `compile-throughput.py` measures
