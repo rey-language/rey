@@ -57,7 +57,7 @@ set -- sudo -n /usr/bin/systemd-run --system --wait --pipe --collect --unit="rey
 
 case "$mode" in
     build)
-        set -- "$@" -p "ReadOnlyPaths=$root/seed $root/src" \
+        set -- "$@" -p "ReadOnlyPaths=$root/seed $root/src $root/workspace" \
             -p "ReadWritePaths=$root/out $work_root/logs $work_root/evidence" \
             -- /bin/sh "$helper" "$root" "$work_root" "$cap" "$seed_sha" \
             "$input" "$output" "$trace" "$stdout_file" "$stderr_file" "$expected_stdout" "$build_mode"

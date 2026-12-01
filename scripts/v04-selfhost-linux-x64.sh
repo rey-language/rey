@@ -113,7 +113,8 @@ stage_inputs() {
     input_mode=$5
     minimal_root="$work_dir/root"
     fixture_archive=
-    mkdir -p "$minimal_root/seed" "$minimal_root/workspace/src/compiler" "$minimal_root/out" \
+    mkdir -p "$minimal_root/seed" "$minimal_root/src" \
+        "$minimal_root/workspace/src/compiler" "$minimal_root/out" \
         "$work_dir/logs" "$work_dir/evidence" "$work_dir/archive"
     cp -p "$seed" "$minimal_root/seed/rey"
     check_hash "$minimal_root/seed/rey" "$seed_sha" || return 1
