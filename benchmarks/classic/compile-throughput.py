@@ -42,11 +42,12 @@ def main():
     parser.add_argument("--cores", default="0-5")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--registry", type=Path, default=REGISTRY)
     parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
     if args.runs < 5 or args.warmups < 1:
         raise SystemExit("runs must be >= 5 and warmups >= 1")
-    compilers = json.loads(REGISTRY.read_text())
+    compilers = json.loads(args.registry.read_text())
     BUILD.mkdir(parents=True, exist_ok=True)
     SOURCE.write_text(SOURCE_INPUT.read_text(encoding="utf-8") + "\nfunc main(): void {}\n", encoding="utf-8")
     lines = sum(1 for _ in SOURCE.open(encoding="utf-8"))
@@ -72,7 +73,7 @@ def main():
             if i >= args.warmups:
                 samples.append(seconds)
         ok = len(samples) == args.runs and not failures
-        unsupported_markers = ("unknown option", "unrecognized option", "unsupported", "unknown intrinsic", "unknown type")
+        unsupported_markers = ("unknown option", "unrecognized option", "unsupported", "unknown intrinsic", "unknown type", "unknown command", "unexpected argument", "file not found", "invalid numeric literal")
         failure_text = " ".join(item.get("detail", "").lower() for item in failures)
         status = "ok" if ok else "unsupported" if failures and any(marker in failure_text for marker in unsupported_markers) else "compile_failed"
         median = statistics.median(samples) if samples else None

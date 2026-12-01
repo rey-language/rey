@@ -6,8 +6,9 @@ def fib(n: Nat) -> U32:
       0
     case 1n:
       1
-    case 2n+p:
-      (fib(1n+p) + fib(p) : U32)
+    case 2n+ +p:
+      a b = fib(1n+p) fib(p)
+      (a + b : U32)
 
 def main() -> IO(Unit):
   do IO<Unit>:

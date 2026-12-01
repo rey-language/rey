@@ -104,7 +104,7 @@ static void merge(int*a,int*t,int lo,int mid,int hi){int i=lo,j=mid,k=lo;while(i
 static u64 mergesort(int n){int*a=values(n),*t=(int*)malloc((size_t)n*sizeof(int));for(int w=1;w<n;w*=2){for(int lo=0;lo<n;lo+=2*w){int m=lo+w<n?lo+w:n,h=lo+2*w<n?lo+2*w:n;merge(a,t,lo,m,h);}int*x=a;a=t;t=x;}u64 x=sort_checksum(a,n);free(a);free(t);return x;}
 
 static u64 string_build(int n){unsigned char *s=(unsigned char*)malloc((size_t)n);u64 h=1469598103934665603ULL;for(int i=0;i<n;i++)s[i]=(unsigned char)(32+(i*17+11)%95);for(int i=0;i<n;i++)h=(h^s[i])*1099511628211ULL;free(s);return h;}
-static u64 json_parse(int n){const char *text="{\"id\":12345,\"score\":678,\"active\":true,\"name\":\"rey\"}";u64 one=0;const char*p=strstr(text,"\"id\":");one+=(u64)strtol(p+5,NULL,10);p=strstr(text,"\"score\":");one+=(u64)strtol(p+8,NULL,10);one+=1;one+=3;return one*(u64)n;}
+static u64 json_parse(int n){const char *text="{\"id\":12345,\"score\":678,\"active\":true,\"name\":\"rey\"}";u64 total=0;for(int i=0;i<n;i++){const char*p=strstr(text,"\"id\":");u64 one=(u64)strtol(p+5,NULL,10);p=strstr(text,"\"score\":");one+=(u64)strtol(p+8,NULL,10);one+=1;one+=3;total+=one;}return total;}
 
 static void emit(const char*name,u64 checksum,int processed){printf("checksum=%" PRIu64 " processed=%d\n",checksum,processed);(void)name;}
 int main(int argc,char**argv){if(argc!=2)return 2;const char*b=argv[1];

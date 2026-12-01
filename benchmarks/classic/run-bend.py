@@ -73,7 +73,9 @@ def main():
         print(f"bend-cpu build failed: {built.stderr[-2000:]}",flush=True)
     generated=BUILD/"bend-fib.c"
     start=time.perf_counter();emitted=subprocess.run([str(BEND),str(SOURCE),"-o",str(generated)],capture_output=True,text=True);emit_s=time.perf_counter()-start
-    cc=shutil.which("gcc") or shutil.which("clang")
+    # Bend's emitted C uses Clang's musttail attribute, so prefer Clang when
+    # both compilers are installed; GCC commonly rejects that generated code.
+    cc=shutil.which("clang") or shutil.which("gcc")
     if emitted.returncode!=0 or not generated.is_file() or not cc:
         print(f"bend-c-backend unavailable: {emitted.stderr[-2000:]}",flush=True);return
     cc_path=Path(cc).resolve();binary=BUILD/"bend-fib-c"

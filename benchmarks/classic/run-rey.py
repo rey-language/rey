@@ -36,11 +36,12 @@ def main():
     p.add_argument("--cores", default="0-5")
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--warmups", type=int, default=1)
+    p.add_argument("--registry", type=Path, default=REGISTRY)
     p.add_argument("--output", type=Path, default=OUT)
     args = p.parse_args()
     if args.runs < 5 or args.warmups < 1:
         raise SystemExit("runs must be >=5 and warmups >=1")
-    registry = json.loads(REGISTRY.read_text())
+    registry = json.loads(args.registry.read_text())
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     for bench in [x for x in args.benches.split(",") if x]:
@@ -66,11 +67,11 @@ def main():
                 built = None
                 build_error = str(exc)
             else:
-                build_error = built.stderr[-4000:]
+                build_error = (built.stdout + "\n" + built.stderr)[-4000:]
             compile_s = time.perf_counter() - started
             if built is None or built.returncode != 0 or not binary.is_file():
                 msg = build_error.lower()
-                unsupported = any(x in msg for x in ("unknown option", "unrecognized option", "unsupported", "unknown type", "unknown intrinsic"))
+                unsupported = any(x in msg for x in ("unknown option", "unrecognized option", "unsupported", "unknown type", "unknown intrinsic", "unknown command", "unexpected argument", "file not found"))
                 result = {
                     "bench": bench, "lang": "rey", "compiler": f"{info['name']} ({info['version']})",
                     "compiler_sha256": info["sha256"], "cores": args.cores, "runs": [],
@@ -80,6 +81,9 @@ def main():
                     "notes": build_error,
                 }
             else:
+                # Some compiler generations emit a valid ELF without executable
+                # mode bits. Normalize the generated artifact before timing it.
+                binary.chmod(binary.stat().st_mode | 0o111)
                 samples, rsses, errors = [], [], []
                 for i in range(args.warmups + args.runs):
                     command = ["taskset", "-c", args.cores, "/usr/bin/time", "-v", "--", str(binary)]
@@ -110,7 +114,7 @@ def main():
                     "peak_rss_kib": max(rsses) if rsses else None,
                     "binary_bytes": binary.stat().st_size, "compile_s": compile_s,
                     "checksum_ok": ok, "status": "ok" if ok else "run_failed",
-                    "checksum": oracle, "notes": f"{args.warmups} warmups; timed binary runs pinned with taskset -c {args.cores}; /usr/bin/time -v records peak RSS.",
+                    "checksum": oracle, "notes": f"{args.warmups} warmups; timed binary runs pinned with taskset -c {args.cores}; /usr/bin/time -v records peak RSS. Added execute mode to generated compiler output when absent.",
                 }
                 if errors:
                     result["errors"] = errors
