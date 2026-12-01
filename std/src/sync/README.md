@@ -1,8 +1,8 @@
 # `std::sync`
 
 Synchronous state helpers for Rey programs. Import with `import std::sync;`.
-Rey v0.3 does not provide threads, so these helpers do not make operations
-atomic across threads or block while waiting for a lock or message.
+These wrappers are single-process state helpers; they do not provide
+cross-thread atomicity or block while waiting for a lock or message.
 
 ## API
 

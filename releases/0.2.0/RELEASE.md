@@ -1,6 +1,6 @@
 # Rey v0.2.0 — Native Compiler (Self-Hosted)
 
-**Released:** 2026-04-24  
+**Released:** 2026-04-24
 **Platform:** macOS arm64
 
 ---
@@ -81,17 +81,17 @@ All e2e fixtures pass under the native compiler:
 
 | Test | Status |
 |------|--------|
-| hello | ✅ |
-| math | ✅ |
-| loops | ✅ |
-| functions | ✅ |
-| structs | ✅ |
-| enums | ✅ |
-| strings | ✅ |
-| vec | ✅ |
-| collections | ✅ |
-| io | ✅ |
-| imports | ✅ |
+| hello |  |
+| math |  |
+| loops |  |
+| functions |  |
+| structs |  |
+| enums |  |
+| strings |  |
+| vec |  |
+| collections |  |
+| io |  |
+| imports |  |
 
 ---
 

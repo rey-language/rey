@@ -9,7 +9,7 @@ working with bounded views over `Vec<any>` values. Import with
 - `sizeOfInt(): int`, `sizeOfFloat(): int`, `sizeOfBool(): int`, and
   `sizeOfChar(): int` return fixed byte counts: 8, 8, 1, and 4 respectively.
   The `char` value follows the requested module contract; it differs from the
-  current v0.3 syntax reference, which describes `char` as one byte.
+  current syntax reference, which describes `char` as one byte.
 - `Span { buffer: Vec<any>, offset: int, length: int }` describes a view into a
   vector. Its fields are public so callers can inspect or construct values.
 - `makeSpan(buffer, offset, length): Span` validates that the range fits in the

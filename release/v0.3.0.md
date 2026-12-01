@@ -1,12 +1,12 @@
 # Rey v0.3.0 Release — Multi-Platform & Standard Library Distribution
 
-**Released:** 2026-10-20  
-**Version:** v0.3.0  
-**Architectures:** macOS arm64/x86_64, Linux musl x86_64/aarch64, Windows x86_64  
+**Released:** 2026-10-20
+**Version:** v0.3.0
+**Architectures:** macOS arm64/x86_64, Linux musl x86_64/aarch64, Windows x86_64
 
 ---
 
-## 📦 What's in this Release
+##  What's in this Release
 
 Rey v0.3.0 is a milestone release delivering **first-class multi-platform portability** and **seamless Standard Library linking** across all major desktop and server operating systems.
 
@@ -24,7 +24,7 @@ Each package includes the standalone compiler (`bin/rey` or `bin/rey.exe`) and t
 
 ---
 
-## 📚 Standard Library (28 Pure-Rey Modules)
+##  Standard Library (28 Pure-Rey Modules)
 
 The release includes the pure-Rey standard library directly linked to the distribution. Standard library modules can be imported without external configuration:
 
@@ -51,7 +51,7 @@ func main(): void {
 
 ---
 
-## ⚡ Module Caching & Resolution
+##  Module Caching & Resolution
 
 ### In-Memory AST Caching (Active)
 During compilation, all imported modules are memoized via `ResolverState::cache`. Diamond dependencies and shared domain schemas are parsed, resolved, and type-checked **only once** per compilation session.
@@ -68,7 +68,7 @@ Persistent disk-backed object compilation caching (`.capy/cache/`) is designed a
 
 ---
 
-## 🚀 Quick Start
+##  Quick Start
 
 ```sh
 # Unpack the archive

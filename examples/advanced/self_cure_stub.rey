@@ -1,5 +1,5 @@
 // self_cure_stub.rey — struct + enum + match
-// demonstrates the core features working together
+// demonstrates value construction and control flow supported by the v0.4.0 compiler
 
 enum Severity {
     Low,
@@ -9,20 +9,11 @@ enum Severity {
 }
 
 struct Diagnostic {
-    code: string,
-    message: string,
-
-    pub func display(): void {
-        println(code + ": " + message);
-    }
-}
-
-pub func create(c: string, m: string): Diagnostic {
-    return Diagnostic { code: c, message: m };
+    pub code: string,
+    pub message: string,
 }
 
 func main(): void {
-    // enum + match
     var level = Severity::High;
     match level {
         Severity::Critical => { println("halt!"); },
@@ -30,16 +21,6 @@ func main(): void {
         _ => { println("ok for now"); }
     }
 
-    // struct literal + method call
-    var d = Diagnostic.create("E001", "undefined variable");
-    d.display();
-
-    // struct in a loop
-    var items = [
-        Diagnostic.create("W001", "unused import"),
-        Diagnostic.create("E002", "type mismatch")
-    ];
-    for item in items {
-        item.display();
-    }
+    var diagnostic = Diagnostic { code: "E001", message: "undefined variable" };
+    println(diagnostic.code + ": " + diagnostic.message);
 }

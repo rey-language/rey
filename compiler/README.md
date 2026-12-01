@@ -1,17 +1,7 @@
-# Compiler Layout
+# Rust bootstrap and reference interpreter
 
-This repo currently contains two compiler tracks:
+`compiler/v1/` contains the Rust `rey-v0` interpreter used as a semantic reference and as a bootstrap seed for the Rey-written compiler. It is not the v0.4 production native backend.
 
-## `compiler/v1/`
-The shipping Rust implementation for Rey v0.
+The seed compiler in `rey-compiler/main.rey` retains the legacy LLVM/Clang route. The v0.4 native compiler is driven by `rey-compiler/native-main.rey` and emits machine code and executable images directly in Rey. Its bootstrap and release gates are tracked in [the v0.4 readiness notes](../docs/V0.4-RELEASE-READINESS.md).
 
-It is a reference interpreter + typechecker + import resolver used for day-to-day
-language development and releases.
-
-## `rey-compiler/`
-The long-term bootstrap target: a compiler written in Rey ("Rey-in-Rey").
-
-At the moment this is API-only (types + public function signatures) so we can
-stabilize the architecture and start iterating once the v1 Rust runtime is
-stable enough to host it.
-
+See [the native bootstrap notes](../docs/BOOTSTRAP.md) for the seed-compatible path and [`rey-compiler/README.md`](../rey-compiler/README.md) for the compiler entrypoints.

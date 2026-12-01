@@ -1,6 +1,6 @@
 # Rey v0.3 compiler and runtime contracts
 
-> Historical v0.3 contract and implementation handoff. The current v0.4.0 language contract is [`SPEC.md`](../SPEC.md); the released backend and memory model are documented in the [release notes](../releases/v0.4.0.md).
+> **Historical contract:** this document records the v0.3 compiler/runtime design. It is not the current v0.4 backend or memory-management status. Use the current [`SPEC.md`](../SPEC.md), [`syntax.md`](../syntax.md), [region memory contract](V0.4-REGION-MEMORY-CONTRACT.md), and [release readiness](V0.4-RELEASE-READINESS.md) for v0.4.0 details.
 
 Status: interface handoff for Phase B, checked against `SPEC.md`, the charter,
 and source files listed at the end. SPEC/charter are language authority. This

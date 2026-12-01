@@ -1,19 +1,25 @@
-# Rey v0.4.0
+<p align="center">
+  <picture>
+    <source srcset="assets/rey-logo.svg" type="image/svg+xml">
+    <img src="assets/rey-logo.png" width="112" alt="Rey logo" />
+  </picture>
+</p>
 
-<picture>
-  <source srcset="assets/rey-logo.svg" type="image/svg+xml">
-  <img src="assets/rey-logo.png" alt="Rey logo" width="128">
-</picture>
+<h1 align="center">Rey</h1>
 
-PNG fallback: [assets/rey-logo.png](assets/rey-logo.png).
+<p align="center">A statically typed language with concise syntax and a self-hosted native compiler.</p>
 
-Rey is a statically typed compiled language. Version 0.4.0 ships a self-hosted compiler for Linux x86-64. The compiler is written in Rey and emits native ELF executables directly; building a Rey program does not require LLVM, Clang, or a system linker.
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="releases/v0.4.0.md"><img alt="Release v0.4.0" src="https://img.shields.io/badge/release-v0.4.0-blue"></a>
+  <img alt="Linux x86-64 package" src="https://img.shields.io/badge/platform-Linux%20x86--64-informational">
+</p>
 
-The release includes one qualified platform package: Linux x86-64. Other target names and implementation work in the repository do not imply downloadable or fully qualified packages for those platforms.
+Rey v0.4.0 ships a compiler written in Rey for Linux x86-64. The compiler emits native ELF executables directly and uses compiler-inferred regions for managed values; building a Rey program does not invoke LLVM, Clang, or an external linker.
 
-## Install
+## Install and run
 
-Download the [archive](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz) and its [checksum](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256) from the v0.4.0 tag:
+Download the [Linux x86-64 archive](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz) and its [SHA-256 checksum](release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz.sha256) from the v0.4.0 tag:
 
 ```sh
 curl -fL -o rey-v0.4.0-linux-x64.tar.gz https://raw.githubusercontent.com/rey-language/rey/v0.4.0/release/v0.4.0/rey-v0.4.0-linux-x64.tar.gz
@@ -26,68 +32,92 @@ mkdir -p "$HOME/.local/bin"
 install -m 0755 rey "$HOME/.local/bin/rey"
 ```
 
-Add `$HOME/.local/bin` to `PATH` if it is not already there.
+Create `hello.rey`:
 
-## Build and run
+```rey
+func main(): void {
+    println("Hello, Rey!");
+}
+```
+
+Build and run it:
 
 ```sh
-cat > hello.rey <<'EOF_REY'
-func main(): void {
-    println("hello, rey!");
-}
-EOF_REY
-
 rey build hello.rey -o hello --target linux-x64 --regions --managed
 ./hello
 ```
 
-The compiler writes an executable image. Run that file directly; the CLI does not provide a source interpreter `run` command. `--regions` and `--managed` enable the managed Linux x86-64 path used by this release.
+The released package covers Linux x86-64. Other target names and source work in the repository do not imply downloadable or fully qualified packages for those platforms.
 
-## Language
+## Language at a glance
 
-Rey includes typed variables and constants, functions and lambdas, structs and methods, enums, pattern matching, vectors, string-keyed maps, tuples, `Option` and `Result`, modules and imports, interpolation, and structured control flow.
+Typed functions, vectors, loops, and interpolation:
 
 ```rey
-const greeting = "Hello";
-
-func twice(value: int): int {
-    return value * 2;
+func sum(values: Vec<int>): int {
+    var total = 0;
+    for value in values {
+        total += value;
+    }
+    return total;
 }
 
+func main(): void {
+    var numbers: Vec<int> = [2, 4, 6];
+    println("sum = {sum(numbers)}");
+}
+```
+
+Enums and pattern matching:
+
+```rey
+enum State {
+    Ready,
+    Waiting,
+}
+
+func status(state: State): string {
+    match state {
+        State::Ready => { return "ready"; },
+        State::Waiting => { return "waiting"; },
+    }
+}
+```
+
+Structs use named fields and typed field access:
+
+```rey
 struct Point {
     pub x: int,
     pub y: int,
 }
 
-enum Reply { Empty, Text(string) }
-
-var point = Point { x: twice(2), y: 3 };
-match Reply::Text("ready") {
-    Reply::Text(message) => println("{greeting}, {message}: {point.x}"),
-    _ => println("empty"),
+func main(): void {
+    var point = Point { x: 3, y: 4 };
+    println(point.x + point.y);
 }
 ```
 
-See the [language specification](SPEC.md) and the [syntax and API reference](syntax.md) for lexical rules, types, declarations, statements, expressions, operators, patterns, imports, built-ins, and standard library exports.
+See [`SPEC.md`](SPEC.md) and [`syntax.md`](syntax.md) for the full language contract, syntax forms, APIs, and grammar.
 
-## Runtime memory
+## What is in v0.4.0
 
-Managed allocations use compiler-inferred regions. The compiler places values according to their lifetimes and promotes references that must outlive a shorter region. Ending a region releases storage it still owns. Rey v0.4.0 does not use tracing garbage collection or reference counting on this path, and it does not expose manual pointer or region controls in ordinary source code.
+- **Direct native code generation.** The Linux x86-64 backend encodes machine instructions and writes ELF executables directly, without LLVM IR, Clang, or an external linker.
+- **Region-based memory management.** The compiler infers allocation lifetimes and promotes references that escape shorter regions. Region end reclaims storage it still owns; the managed path does not use tracing collection or reference counting.
+- **Typed language features.** The language includes functions and lambdas, structs, enums and matching, vectors, maps, tuples, imports, interpolation, `Option`, and `Result`.
+- **A self-hosted compiler.** The release reuses the existing Wave 14 S2 compiler image; it was not rebuilt for packaging.
 
 ## Benchmarks
 
-The single-core Wave 14 report covers 14 classic workloads and includes raw samples and checksum records. Rey is slower overall in this comparison: its runtime geometric mean is 43.27x Go and 67.70x the C baseline. It uses less peak RAM than both Go and C in 9 of 14 workloads, while allocation-heavy cases remain a significant limitation. See the [benchmark method and summary](benchmarks/results/v0.4.0/README.md) and [full tables](benchmarks/results/v0.4.0/FINAL-TABLES.md).
+The single-core report covers 14 classic benchmarks against C, C++, Rust, Go, Zig, Node.js, and Python. Rey wins peak RAM against both C and Go in 9 of 14 workloads. Its runtime geometric mean is 43.27x Go and 67.70x the C baseline; median compile time is 62.85 seconds per program. Allocation-heavy cases use substantially more memory. See the [benchmark method and summary](benchmarks/results/v0.4.0/README.md) and [detailed tables](benchmarks/results/v0.4.0/FINAL-TABLES.md).
 
-## Repository and docs
+## Project status and documentation
 
-- [`syntax.md`](syntax.md) — complete syntax and API reference.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — native compiler pipeline and runtime.
-- [`docs/V0.4-LINUX-X64-SURFACE.md`](docs/V0.4-LINUX-X64-SURFACE.md) — release target coverage and named gaps.
-- [`docs/V0.4-RELEASE-READINESS.md`](docs/V0.4-RELEASE-READINESS.md) — current package and platform status.
-- [`releases/v0.4.0.md`](releases/v0.4.0.md) — release notes, benchmark results, checksums, limitations, and v0.4.1 work.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — source layout and contribution workflow.
-
-Historical v0.3 documents remain in `docs/` for provenance. They describe older compiler and runtime paths and are not the current v0.4 backend specification.
+- [v0.4.0 release notes](releases/v0.4.0.md) — language changes, installation, backend and memory model, benchmark results, checksums, limitations, and v0.4.1 plans.
+- [Release readiness](docs/V0.4-RELEASE-READINESS.md) — shipped artifact, validation scope, and platform status.
+- [Linux x86-64 coverage ledger](docs/V0.4-LINUX-X64-SURFACE.md) — current native coverage and named gaps.
+- [Compiler architecture](ARCHITECTURE.md) and [contributor guide](CONTRIBUTING.md).
+- [Changelog](CHANGELOG.md) and [roadmap](ROADMAP.md).
 
 ## Focused native example check
 
@@ -97,8 +127,8 @@ With a Linux x86-64 compiler available as `./rey`, compile and run the tracked e
 sh tests/v04/linux-x64-spec/run.sh --compiler ./rey --source . --out /tmp/rey-examples --suite examples
 ```
 
-See the [release status](docs/V0.4-RELEASE-READINESS.md) for current validation scope.
+Historical v0.3 and pre-release engineering records are indexed in [`docs/README.md`](docs/README.md).
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+Rey is released under the [MIT License](LICENSE).

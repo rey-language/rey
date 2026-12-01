@@ -1,6 +1,6 @@
 # std::io
 
-Terminal output helpers for Rey v0.3. Import with `import std::io;`.
+Terminal output helpers for Rey. Import with `import std::io;`.
 
 - `printRed(msg: string): void`
 - `printGreen(msg: string): void`

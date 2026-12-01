@@ -1,5 +1,7 @@
 # Repository state baseline
 
+> **Historical audit:** this report describes a read-only checkout audit from 2026-10-16. Its branch, index, worktree, and backup-state observations are not current repository status. Current compiler and release status is in [v0.4 release readiness](V0.4-RELEASE-READINESS.md).
+
 Read-only audit, 2026-10-16. Root is on `master` at `f308e2f4d32dbb55118521ae9c1c7b1ff4f94201` (`rescue/pre-v0.3` points there).
 
 ## Safe inspection

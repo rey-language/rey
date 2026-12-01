@@ -1,6 +1,6 @@
 # `std::log`
 
-Simple leveled logging for Rey v0.3. Import with `import std::log;`.
+Simple leveled logging for Rey. Import with `import std::log;`.
 
 Levels are ordered from most detailed to most severe: trace (0), debug (1),
 info (2), warn (3), and error (4). The default threshold is info. A message is

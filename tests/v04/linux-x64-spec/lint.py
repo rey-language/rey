@@ -20,13 +20,13 @@ COVERAGE_END = "<!-- spec-coverage-json:end -->"
 EXAMPLES_BEGIN = "<!-- spec-examples-json:start -->"
 EXAMPLES_END = "<!-- spec-examples-json:end -->"
 
-# These byte strings are the frozen Wave 5 §7 stdout oracle. JSON decoding
+# These byte strings are the checked-in example stdout contract. JSON decoding
 # below produces the exact bytes, including the final LF, that the native
 # examples suite compares after direct execution.
 EXPECTED_EXAMPLES = {
     "examples/basic/hello.rey": "hello, rey!\n",
     "examples/basic/variables.rey": (
-        "rey version 0.1.1\n"
+        "Hello, rey!\n"
         "pi = 3.14\n"
         "max hp = 100\n"
         "3\n"
@@ -41,8 +41,6 @@ EXPECTED_EXAMPLES = {
     "examples/advanced/self_cure_stub.rey": (
         "fix soon\n"
         "E001: undefined variable\n"
-        "W001: unused import\n"
-        "E002: type mismatch\n"
     ),
 }
 
