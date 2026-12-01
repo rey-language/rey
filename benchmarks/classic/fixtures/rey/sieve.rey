@@ -1,0 +1,74 @@
+func or32(leftValue: int, rightValue: int): int {
+    var result = 0;
+    var place = 1;
+    var bit = 0;
+    loop {
+        if bit >= 32 { break; }
+        if leftValue % 2 != 0 || rightValue % 2 != 0 { result += place; }
+        leftValue = leftValue / 2;
+        rightValue = rightValue / 2;
+        place = place * 2;
+        bit += 1;
+    }
+    return result;
+}
+
+func pad9(value: int): string {
+    var text = value.toString();
+    if value < 10 { return "00000000" + text; }
+    if value < 100 { return "0000000" + text; }
+    if value < 1000 { return "000000" + text; }
+    if value < 10000 { return "00000" + text; }
+    if value < 100000 { return "0000" + text; }
+    if value < 1000000 { return "000" + text; }
+    if value < 10000000 { return "00" + text; }
+    if value < 100000000 { return "0" + text; }
+    return text;
+}
+
+func uint64Text(high: int, low: int): string {
+    var value = high * 294967296 + low;
+    var lowGroup = value % 1000000000;
+    var carry = value / 1000000000;
+    var upper = carry + high * 4;
+    var middleGroup = upper % 1000000000;
+    var highGroup = upper / 1000000000;
+    if highGroup == 0 { return middleGroup.toString() + pad9(lowGroup); }
+    return highGroup.toString() + pad9(middleGroup) + pad9(lowGroup);
+}
+
+func main(): void {
+    var prime: Vec<int> = Vec.new();
+    var i = 0;
+    loop {
+        if i > 2000000 { break; }
+        prime.push(1);
+        i += 1;
+    }
+    prime[0] = 0;
+    prime[1] = 0;
+    var p = 2;
+    loop {
+        if p * p > 2000000 { break; }
+        if prime[p] != 0 {
+            var multiple = p * p;
+            loop {
+                if multiple > 2000000 { break; }
+                prime[multiple] = 0;
+                multiple += p;
+            }
+        }
+        p += 1;
+    }
+    var count = 0;
+    var sum = 0;
+    i = 2;
+    loop {
+        if i > 2000000 { break; }
+        if prime[i] != 0 { count += 1; sum += i; }
+        i += 1;
+    }
+    var high = or32(count, sum / 4294967296);
+    var low = sum % 4294967296;
+    println("checksum=" + uint64Text(high, low) + " processed=2000000");
+}
