@@ -1,0 +1,18 @@
+struct LayoutWitness {
+    first: int,
+    second: int,
+}
+
+func denominator(): int {
+    return 0;
+}
+
+func trapped(): int {
+    return 17 / denominator();
+}
+
+func main(): void {
+    println("before-trap");
+    var value = trapped();
+    println(value.toString());
+}

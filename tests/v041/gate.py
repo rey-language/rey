@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable
 
@@ -179,6 +182,161 @@ def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
     result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
     return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
 
+def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
+                 target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
+    command = [candidate, "build", str(source), "-o", str(output), "--target", target,
+               "--cache-dir", str(cache_dir), *extra]
+    started = time.perf_counter()
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    elapsed = time.perf_counter() - started
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"compiler failed ({result.returncode}): {' '.join(command)}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    cache_lines = [line for line in result.stderr.splitlines() if line.startswith("REY_CACHE status=")]
+    if not cache_lines:
+        raise RuntimeError(f"compiler omitted REY_CACHE status: {result.stderr}")
+    fields = dict(item.split("=", 1) for item in cache_lines[0].split()[1:] if "=" in item)
+    return {"elapsed_s": elapsed, "command": command, "stdout": result.stdout,
+            "stderr": result.stderr, "status": fields.get("status"),
+            "reason": fields.get("reason"), "key": fields.get("key"),
+            "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
+
+
+def _run_native_image(path: Path) -> dict[str, Any]:
+    result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
+    return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+
+
+def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
+    fixture = ROOT / "tests/v041/g1/cache-reuse.rey"
+    with tempfile.TemporaryDirectory(prefix="rey-cache-reuse-") as temp_name:
+        temp = Path(temp_name)
+        source = temp / "cache-reuse.rey"
+        source.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+        cache_dir = temp / "cache"
+        cold_path = temp / "cold-image"
+        cold = _cache_build(args.candidate, source, cold_path, cache_dir)
+        if cold["status"] != "miss":
+            raise AssertionError(f"cold build should miss, got {cold['status']}")
+        cold_run = _run_native_image(cold_path)
+        if cold_run["returncode"] != 0 or cold_run["stdout"] != "value=41\n":
+            raise AssertionError(f"unexpected cold executable result: {cold_run}")
+
+        warm_path = temp / "warm-image"
+        warm = _cache_build(args.candidate, source, warm_path, cache_dir)
+        if warm["status"] != "hit" or cold_path.read_bytes() != warm_path.read_bytes():
+            raise AssertionError("warm cache did not reproduce the cold image byte-for-byte")
+        warm_run = _run_native_image(warm_path)
+        if warm_run != cold_run:
+            raise AssertionError(f"warm executable differs from cold executable: {warm_run}")
+
+        edited_text = source.read_text(encoding="utf-8").replace("return 41;", "return 42;")
+        if edited_text == source.read_text(encoding="utf-8"):
+            raise AssertionError("one-function edit did not find its source witness")
+        source.write_text(edited_text, encoding="utf-8")
+        edited_path = temp / "edited-image"
+        edited = _cache_build(args.candidate, source, edited_path, cache_dir)
+        if edited["status"] != "miss":
+            raise AssertionError("one-function edit reused a stale linked image")
+        edited_run = _run_native_image(edited_path)
+        if edited_run["returncode"] != 0 or edited_run["stdout"] != "value=42\n":
+            raise AssertionError(f"edited executable has the wrong output: {edited_run}")
+
+        edited_warm_path = temp / "edited-warm-image"
+        edited_warm = _cache_build(args.candidate, source, edited_warm_path, cache_dir)
+        if edited_warm["status"] != "hit" or edited_path.read_bytes() != edited_warm_path.read_bytes():
+            raise AssertionError("warm build after a one-function edit did not reuse its image")
+        if _run_native_image(edited_warm_path) != edited_run:
+            raise AssertionError("edited cached executable differs from the fresh edited executable")
+        return {"passed": True, "cold_s": cold["elapsed_s"], "warm_s": warm["elapsed_s"],
+                "edit_s": edited["elapsed_s"], "edited_warm_s": edited_warm["elapsed_s"],
+                "cold_image_sha256": cold["image_sha256"], "warm_image_sha256": warm["image_sha256"],
+                "edited_image_sha256": edited["image_sha256"], "edited_warm_image_sha256": edited_warm["image_sha256"],
+                "cache_states": [cold["status"], warm["status"], edited["status"], edited_warm["status"]]}
+
+
+def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
+    fixture = ROOT / "tests/v041/g1/cache-invalidation.rey"
+    with tempfile.TemporaryDirectory(prefix="rey-cache-invalidation-") as temp_name:
+        temp = Path(temp_name)
+        source = temp / "cache-invalidation.rey"
+        source.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+        cache_dir = temp / "cache"
+        builds: dict[str, dict[str, Any]] = {}
+
+        first_path = temp / "cold-image"
+        builds["cold"] = _cache_build(args.candidate, source, first_path, cache_dir)
+        if builds["cold"]["status"] != "miss":
+            raise AssertionError("first cache-invalidation build should miss")
+        first_run = _run_native_image(first_path)
+
+        warm_path = temp / "warm-image"
+        builds["warm"] = _cache_build(args.candidate, source, warm_path, cache_dir)
+        if builds["warm"]["status"] != "hit" or _run_native_image(warm_path) != first_run:
+            raise AssertionError("cached trap executable differs from fresh trap executable")
+        if first_path.read_bytes() != warm_path.read_bytes():
+            raise AssertionError("cached trap image differs from fresh trap image")
+
+        key = builds["warm"]["key"]
+        record = cache_dir / "objects" / key[:2] / f"{key}.record"
+        damaged = record.read_bytes()
+        record.write_bytes(b"corrupt" + damaged[7:])
+        repaired_path = temp / "repaired-image"
+        builds["corrupt"] = _cache_build(args.candidate, source, repaired_path, cache_dir)
+        if builds["corrupt"]["status"] != "miss" or builds["corrupt"]["reason"] != "corrupt":
+            raise AssertionError(f"corrupt cache record was not rejected: {builds['corrupt']}")
+        if repaired_path.read_bytes() != first_path.read_bytes() or _run_native_image(repaired_path) != first_run:
+            raise AssertionError("corrupt-record recovery changed the rebuilt image or trap")
+
+        def build_variant(name: str, target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
+            result = _cache_build(args.candidate, source, temp / f"{name}-image", cache_dir, target, extra)
+            if result["status"] != "miss":
+                raise AssertionError(f"{name} change did not invalidate the cache: {result}")
+            builds[name] = result
+            return result
+
+        build_variant("abi", extra=("--cache-abi", "g1-abi-change"))
+        build_variant("flags", extra=("--fold-constants",))
+        build_variant("target", target="darwin-x64")
+
+        project = temp / "dependency-project"
+        (project / "dep").mkdir(parents=True)
+        main_source = project / "main.rey"
+        dependency = project / "dep" / "main.rey"
+        main_source.write_text(
+            'import dep;\nfunc main(): void { println("dependency=" + dep.value().toString()); }\n',
+            encoding="utf-8",
+        )
+        dependency.write_text("pub func value(): int { return 7; }\n", encoding="utf-8")
+        builds["dependency"] = _cache_build(args.candidate, main_source, temp / "dependency-image", cache_dir)
+        if builds["dependency"]["status"] != "miss":
+            raise AssertionError("first dependency build should miss")
+        dependency.write_text("pub func value(): int { return 8; }\n", encoding="utf-8")
+        builds["dependency-edit"] = _cache_build(args.candidate, main_source, temp / "dependency-edit-image", cache_dir)
+        if builds["dependency-edit"]["status"] != "miss":
+            raise AssertionError("dependency source edit did not invalidate the cache")
+        dependency_run = _run_native_image(temp / "dependency-edit-image")
+        if dependency_run["returncode"] != 0 or dependency_run["stdout"] != "dependency=8\n":
+            raise AssertionError(f"dependency edit rebuilt the wrong executable: {dependency_run}")
+
+        source.write_text(source.read_text(encoding="utf-8").replace(
+            "    second: int,", "    second: int,\n    third: int,"), encoding="utf-8")
+        build_variant("layout")
+
+        runtime_copy = temp / "runtime-override"
+        shutil.copytree(ROOT / "runtime-rey", runtime_copy)
+        runtime_option = ("--runtime-root", str(runtime_copy))
+        build_variant("source-override", extra=runtime_option)
+        runtime_file = runtime_copy / "regions" / "main.rey"
+        runtime_file.write_text(runtime_file.read_text(encoding="utf-8") + "\n// cache identity change\n", encoding="utf-8")
+        build_variant("source-override-edit", extra=runtime_option)
+
+        return {"passed": True, "builds": builds, "trap_result": first_run,
+                "dependency_edit_result": dependency_run,
+                "invalidations": ["abi", "target", "flags", "dependency", "layout", "source-override", "corrupt-record"]}
+
 
 # Later waves add their named cases under g1 through g5; each gate remains an
 # independent list, so a verifier invocation can select exactly one gate.
@@ -191,6 +349,8 @@ GATES: dict[str, list[tuple[str, Case]]] = {
     "g1": [
         ("lexer-parity", case_lexer_parity),
         ("allocator-modes", case_allocator_modes),
+        ("cache-reuse", case_cache_reuse),
+        ("cache-invalidation", case_cache_invalidation),
     ],
 }
 
