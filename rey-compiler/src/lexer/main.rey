@@ -660,9 +660,14 @@ func scanNumber(lexer: Lexer): string {
 func scanIdentifier(lexer: Lexer) {
     loop {
         if lexer.pos >= lexer.source.len() { break; }
-        var c = lexPeek(lexer);
-        if !isAlphaNumeric(c) { break; }
-        lexAdvance(lexer);
+        var byte = int(lexer.source[lexer.pos]);
+        var letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95;
+        var digit = byte >= 48 && byte <= 57;
+        if !letter && !digit { break; }
+        // Identifier bytes are ASCII. Advance directly so we do not peek the
+        // same byte and then fetch it again through lexAdvance's cache.
+        lexer.pos += 1;
+        lexer.column += 1;
     }
 }
 
@@ -676,95 +681,59 @@ func canStartTupleIndex(lexer: Lexer): bool {
     return previousTokenIs(lexer, "Identifier") || previousTokenIs(lexer, "RightParen") || previousTokenIs(lexer, "RightBracket") || previousTokenIs(lexer, "Self") || previousTokenIs(lexer, "NumberLiteral");
 }
 
-func rangeIs2(lexer: Lexer, start: int, first: string, second: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second;
+struct KeywordClassification {
+    pub kind: string,
+    pub lexeme: string,
 }
 
-func rangeIs3(lexer: Lexer, start: int, first: string, second: string, third: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third;
+func keywordMatches(lexer: Lexer, start: int, end: int, word: string): bool {
+    if end - start != word.len() { return false; }
+    var index = 0;
+    while index < word.len() {
+        // Keyword matching is intentionally byte based and numeric. It avoids
+        // the scanner's byte-cache string construction and string comparisons.
+        if int(lexer.source[start + index]) != int(word[index]) { return false; }
+        index += 1;
+    }
+    return true;
 }
 
-func rangeIs4(lexer: Lexer, start: int, first: string, second: string, third: string, fourth: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third && lexByteStringAt(lexer, start + 3) == fourth;
-}
-
-func rangeIs5(lexer: Lexer, start: int, first: string, second: string, third: string, fourth: string, fifth: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third && lexByteStringAt(lexer, start + 3) == fourth && lexByteStringAt(lexer, start + 4) == fifth;
-}
-
-func rangeIs6(lexer: Lexer, start: int, first: string, second: string, third: string, fourth: string, fifth: string, sixth: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third && lexByteStringAt(lexer, start + 3) == fourth && lexByteStringAt(lexer, start + 4) == fifth && lexByteStringAt(lexer, start + 5) == sixth;
-}
-
-func rangeIs8(lexer: Lexer, start: int, first: string, second: string, third: string, fourth: string, fifth: string, sixth: string, seventh: string, eighth: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third && lexByteStringAt(lexer, start + 3) == fourth && lexByteStringAt(lexer, start + 4) == fifth && lexByteStringAt(lexer, start + 5) == sixth && lexByteStringAt(lexer, start + 6) == seventh && lexByteStringAt(lexer, start + 7) == eighth;
-}
-
-func rangeIs10(lexer: Lexer, start: int, first: string, second: string, third: string, fourth: string, fifth: string, sixth: string, seventh: string, eighth: string, ninth: string, tenth: string): bool {
-    return lexByteStringAt(lexer, start) == first && lexByteStringAt(lexer, start + 1) == second && lexByteStringAt(lexer, start + 2) == third && lexByteStringAt(lexer, start + 3) == fourth && lexByteStringAt(lexer, start + 4) == fifth && lexByteStringAt(lexer, start + 5) == sixth && lexByteStringAt(lexer, start + 6) == seventh && lexByteStringAt(lexer, start + 7) == eighth && lexByteStringAt(lexer, start + 8) == ninth && lexByteStringAt(lexer, start + 9) == tenth;
-}
-
-func keywordKindAt(lexer: Lexer, start: int, end: int): string {
+func keywordClassificationAt(lexer: Lexer, start: int, end: int): KeywordClassification {
     var length = end - start;
     if length == 2 {
-        if rangeIs2(lexer, start, "i", "f") { return "If"; }
-        if rangeIs2(lexer, start, "i", "n") { return "In"; }
+        if keywordMatches(lexer, start, end, "if") { return KeywordClassification { kind: "If", lexeme: "if" }; }
+        if keywordMatches(lexer, start, end, "in") { return KeywordClassification { kind: "In", lexeme: "in" }; }
     } else if length == 3 {
-        if rangeIs3(lexer, start, "v", "a", "r") { return "Var"; }
-        if rangeIs3(lexer, start, "f", "o", "r") { return "For"; }
-        if rangeIs3(lexer, start, "p", "u", "b") { return "Pub"; }
+        if keywordMatches(lexer, start, end, "var") { return KeywordClassification { kind: "Var", lexeme: "var" }; }
+        if keywordMatches(lexer, start, end, "for") { return KeywordClassification { kind: "For", lexeme: "for" }; }
+        if keywordMatches(lexer, start, end, "pub") { return KeywordClassification { kind: "Pub", lexeme: "pub" }; }
     } else if length == 4 {
-        if rangeIs4(lexer, start, "f", "u", "n", "c") { return "Func"; }
-        if rangeIs4(lexer, start, "e", "n", "u", "m") { return "Enum"; }
-        if rangeIs4(lexer, start, "e", "l", "s", "e") { return "Else"; }
-        if rangeIs4(lexer, start, "l", "o", "o", "p") { return "Loop"; }
-        if rangeIs4(lexer, start, "t", "r", "u", "e") { return "True"; }
-        if rangeIs4(lexer, start, "n", "u", "l", "l") { return "Null"; }
-        if rangeIs4(lexer, start, "s", "e", "l", "f") { return "Self"; }
+        if keywordMatches(lexer, start, end, "func") { return KeywordClassification { kind: "Func", lexeme: "func" }; }
+        if keywordMatches(lexer, start, end, "enum") { return KeywordClassification { kind: "Enum", lexeme: "enum" }; }
+        if keywordMatches(lexer, start, end, "else") { return KeywordClassification { kind: "Else", lexeme: "else" }; }
+        if keywordMatches(lexer, start, end, "loop") { return KeywordClassification { kind: "Loop", lexeme: "loop" }; }
+        if keywordMatches(lexer, start, end, "true") { return KeywordClassification { kind: "True", lexeme: "true" }; }
+        if keywordMatches(lexer, start, end, "null") { return KeywordClassification { kind: "Null", lexeme: "null" }; }
+        if keywordMatches(lexer, start, end, "self") { return KeywordClassification { kind: "Self", lexeme: "self" }; }
     } else if length == 5 {
-        if rangeIs5(lexer, start, "c", "o", "n", "s", "t") { return "Const"; }
-        if rangeIs5(lexer, start, "w", "h", "i", "l", "e") { return "While"; }
-        if rangeIs5(lexer, start, "b", "r", "e", "a", "k") { return "Break"; }
-        if rangeIs5(lexer, start, "m", "a", "t", "c", "h") { return "Match"; }
-        if rangeIs5(lexer, start, "f", "a", "l", "s", "e") { return "False"; }
+        if keywordMatches(lexer, start, end, "const") { return KeywordClassification { kind: "Const", lexeme: "const" }; }
+        if keywordMatches(lexer, start, end, "while") { return KeywordClassification { kind: "While", lexeme: "while" }; }
+        if keywordMatches(lexer, start, end, "break") { return KeywordClassification { kind: "Break", lexeme: "break" }; }
+        if keywordMatches(lexer, start, end, "match") { return KeywordClassification { kind: "Match", lexeme: "match" }; }
+        if keywordMatches(lexer, start, end, "false") { return KeywordClassification { kind: "False", lexeme: "false" }; }
     } else if length == 6 {
-        if rangeIs6(lexer, start, "i", "m", "p", "o", "r", "t") { return "Import"; }
-        if rangeIs6(lexer, start, "s", "t", "r", "u", "c", "t") { return "Struct"; }
-        if rangeIs6(lexer, start, "e", "x", "p", "o", "r", "t") { return "Export"; }
-        if rangeIs6(lexer, start, "r", "e", "t", "u", "r", "n") { return "Return"; }
+        if keywordMatches(lexer, start, end, "import") { return KeywordClassification { kind: "Import", lexeme: "import" }; }
+        if keywordMatches(lexer, start, end, "struct") { return KeywordClassification { kind: "Struct", lexeme: "struct" }; }
+        if keywordMatches(lexer, start, end, "export") { return KeywordClassification { kind: "Export", lexeme: "export" }; }
+        if keywordMatches(lexer, start, end, "return") { return KeywordClassification { kind: "Return", lexeme: "return" }; }
     } else if length == 8 {
-        if rangeIs8(lexer, start, "c", "o", "n", "t", "i", "n", "u", "e") { return "Continue"; }
+        if keywordMatches(lexer, start, end, "continue") { return KeywordClassification { kind: "Continue", lexeme: "continue" }; }
     } else if length == 10 {
-        if rangeIs10(lexer, start, "i", "n", "s", "t", "a", "n", "c", "e", "o", "f") { return "InstanceOf"; }
+        if keywordMatches(lexer, start, end, "instanceof") { return KeywordClassification { kind: "InstanceOf", lexeme: "instanceof" }; }
     }
-    return "Identifier";
-}
-
-func keywordText(kind: string): string {
-    if kind == "Var" { return "var"; }
-    if kind == "Const" { return "const"; }
-    if kind == "Func" { return "func"; }
-    if kind == "Struct" { return "struct"; }
-    if kind == "Enum" { return "enum"; }
-    if kind == "Import" { return "import"; }
-    if kind == "Export" { return "export"; }
-    if kind == "Pub" { return "pub"; }
-    if kind == "Return" { return "return"; }
-    if kind == "If" { return "if"; }
-    if kind == "Else" { return "else"; }
-    if kind == "While" { return "while"; }
-    if kind == "For" { return "for"; }
-    if kind == "In" { return "in"; }
-    if kind == "Loop" { return "loop"; }
-    if kind == "Break" { return "break"; }
-    if kind == "Continue" { return "continue"; }
-    if kind == "Match" { return "match"; }
-    if kind == "InstanceOf" { return "instanceof"; }
-    if kind == "True" { return "true"; }
-    if kind == "False" { return "false"; }
-    if kind == "Null" { return "null"; }
-    if kind == "Self" { return "self"; }
-    return "";
+    // Slice a non-keyword identifier once. Keyword lexemes above are canonical
+    // constants and preserve the established token golden output.
+    return KeywordClassification { kind: "Identifier", lexeme: lexer.source.slice(start, end) };
 }
 
 func scanToken(lexer: Lexer) {
@@ -870,14 +839,10 @@ func scanToken(lexer: Lexer) {
     }
 
     if isAlpha(c) {
-        lexer.pos = lexer.pos - 1;
-        lexer.column = lexer.column - 1;
         scanIdentifier(lexer);
-        var kind = keywordKindAt(lexer, lexer.start, lexer.pos);
-        var lexeme = keywordText(kind);
-        if kind == "Identifier" { lexeme = lexer.source.slice(lexer.start, lexer.pos); }
-        addToken(lexer, kind, lexeme);
-        if kind == "Export" {
+        var classified = keywordClassificationAt(lexer, lexer.start, lexer.pos);
+        addToken(lexer, classified.kind, classified.lexeme);
+        if classified.kind == "Export" {
             addError(lexer, "RemovedKeyword", "'export' is removed; use 'pub'");
         }
         return;

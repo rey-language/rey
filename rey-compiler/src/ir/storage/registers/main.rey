@@ -337,11 +337,20 @@ pub func planRegistersFromSlots(program: IRProgram, storage: ProgramSlots, reuse
     var functionIndex = 0;
     loop {
         if functionIndex >= program.functions.len() { break; }
-        var budget: Vec<int> = [1000000];
-        if !charge(budget) { return Result.Err("registers: planning work budget exhausted"); }
-        var planned = buildFunctionPlan(program.functions[functionIndex], storage.functions[functionIndex], reuseSpills, rawArgumentsReserved, budget);
-        if planned.isErr() { return Result.Err(planned.unwrapErr()); }
-        functions.push(planned.unwrap());
+        if storage.functions[functionIndex].fallbackToSpills {
+            // Keep this function on the deterministic spill layout selected by
+            // the slot planner while allowing register allocation elsewhere.
+            functions.push(FunctionRegisterPlan {
+                functionId: -1, locations: [], savedRegisters: [], spillCount: 0,
+                rawArgumentsReserved: rawArgumentsReserved, edges: [],
+            });
+        } else {
+            var budget: Vec<int> = [1000000];
+            if !charge(budget) { return Result.Err("registers: planning work budget exhausted"); }
+            var planned = buildFunctionPlan(program.functions[functionIndex], storage.functions[functionIndex], reuseSpills, rawArgumentsReserved, budget);
+            if planned.isErr() { return Result.Err(planned.unwrapErr()); }
+            functions.push(planned.unwrap());
+        }
         functionIndex = functionIndex + 1;
     }
     return Result.Ok(ProgramRegisterPlan { functions: functions });

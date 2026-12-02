@@ -12,6 +12,8 @@ import ir::verify::{verifyProgram};
 import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
 import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSourceHash, embeddedRuntimeSources};
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
+import ir::cache;
+import ir::cache::{CacheDecision, CacheRequest, CacheStore};
 import typecheck::{CheckedProgram, ResolvedSymbol};
 
 pub struct LinkedManagedProgram {
@@ -19,8 +21,16 @@ pub struct LinkedManagedProgram {
     pub bindings: RuntimeBindings,
 }
 
-func collectRuntimeReyFiles(directory: string, paths: Vec<string>, depth: int): bool {
+func collectRuntimeReyFiles(directory: string, paths: Vec<string>, visited: HashMap<string, bool>, depth: int): bool {
     if depth > 16 || paths.len() > 4096 { return false; }
+    // listDir traps when asked to open a regular file. `/.` confirms that the
+    // path resolves to a directory using the same follow-symlink behavior as
+    // fileExists in source resolution. Normalize before tracking so `a/../b`
+    // does not cause a second walk of the same path.
+    if !fileExists(runtimePathJoin(directory, ".")) { return true; }
+    var directoryKey = canonicalSourcePath(directory);
+    if visited.has(directoryKey) { return true; }
+    visited.set(directoryKey, true);
     var names = listDir(directory);
     var i = 0;
     while i < names.len() {
@@ -30,7 +40,7 @@ func collectRuntimeReyFiles(directory: string, paths: Vec<string>, depth: int): 
                 paths.push(path);
                 if paths.len() > 4096 { return false; }
             }
-        } else if !collectRuntimeReyFiles(path, paths, depth + 1) {
+        } else if !collectRuntimeReyFiles(path, paths, visited, depth + 1) {
             return false;
         }
         i += 1;
@@ -140,7 +150,8 @@ pub func runtimeCacheMaterial(runtimeRoot: string, target: string): Result<strin
     if hostPath == "" { return Result.Err("managed linker: no host runtime path for " + target); }
     if !fileExists(hostPath) { return Result.Err("managed linker: missing host runtime source for " + target + " at " + hostPath); }
     var discovered: Vec<string> = [];
-    if !collectRuntimeReyFiles(root, discovered, 0) { return Result.Err("managed linker: runtime override source walk failed"); }
+    var visitedDirectories: HashMap<string, bool> = HashMap.new();
+    if !collectRuntimeReyFiles(root, discovered, visitedDirectories, 0) { return Result.Err("managed linker: runtime override source walk failed"); }
     var paths = sortRuntimePaths(discovered);
     var pieces: Vec<string> = ["runtime-source-set-v1\n"];
     var i = 0;
@@ -152,6 +163,66 @@ pub func runtimeCacheMaterial(runtimeRoot: string, target: string): Result<strin
         i += 1;
     }
     return Result.Ok(joinRuntimeMaterial(pieces));
+}
+
+func runtimeArtifactFrame(name: string, value: string): string {
+    return name.len().toString() + ":" + name + value.len().toString() + ":" + value;
+}
+
+// Shared request constructor for compiled runtime machine-code artifacts.
+// The driver supplies a source-derived compiler identity and CacheStore; this
+// module keeps target, runtime ABI, compiler identity, and selected runtime
+// sources in the cache key. The artifact payload is owned by the backend codec.
+pub func managedRuntimeArtifactRequest(runtimeRoot: string, target: string, compilerIdentity: string): Result<CacheRequest, string> {
+    if compilerIdentity == "" { return Result.Err("managed linker: compiler identity is required for runtime artifacts"); }
+    var compilerAbi = cache.compilerCacheIdentity(compilerIdentity);
+    if compilerAbi == cache.compilerAbi() { return Result.Err("managed linker: compiler identity is not a valid cache token"); }
+    var sourceMaterial = runtimeCacheMaterial(runtimeRoot, target);
+    if sourceMaterial.isErr() { return Result.Err(sourceMaterial.unwrapErr()); }
+    var sourceDigest = cache.digestText(sourceMaterial.unwrap());
+    if sourceDigest.isErr() { return Result.Err("managed linker: runtime source digest failed"); }
+    var abi = cache.runtimeAbi();
+    var framed = runtimeArtifactFrame("target", target) + runtimeArtifactFrame("runtime-abi", abi)
+        + runtimeArtifactFrame("compiler", compilerAbi)
+        + runtimeArtifactFrame("source", sourceDigest.unwrap());
+    var dependencyDigest = cache.digestText("managed-runtime-artifact-identity-v1\n" + framed);
+    if dependencyDigest.isErr() { return Result.Err("managed linker: runtime artifact identity digest failed"); }
+    var effect = cache.digestText("managed-runtime-artifact-effects-v1\n" + abi);
+    var layout = cache.digestText("managed-runtime-artifact-layout-v1\n" + abi);
+    var inline = cache.digestText("managed-runtime-artifact-inline-v1\n" + abi);
+    var specialization = cache.digestText("managed-runtime-artifact-specialization-v1\n" + abi);
+    if effect.isErr() || layout.isErr() || inline.isErr() || specialization.isErr() {
+        return Result.Err("managed linker: runtime artifact contract digest failed");
+    }
+    return Result.Ok(CacheRequest {
+        kind: "managed-runtime-machine-code-v1",
+        unitId: "region-runtime",
+        sourceDigest: sourceDigest.unwrap(),
+        dependencyDigest: dependencyDigest.unwrap(),
+        compilerAbi: compilerAbi,
+        runtimeAbi: abi,
+        target: target,
+        semanticFlags: "managed-runtime-v1",
+        optimization: "native-machine-code-v1",
+        effectDigest: effect.unwrap(),
+        layoutDigest: layout.unwrap(),
+        inlineDigest: inline.unwrap(),
+        specializationDigest: specialization.unwrap(),
+        dependencyKeys: [],
+    });
+}
+
+pub func lookupManagedRuntimeArtifact(store: CacheStore, runtimeRoot: string, target: string, compilerIdentity: string): Result<CacheDecision, string> {
+    var request = managedRuntimeArtifactRequest(runtimeRoot, target, compilerIdentity);
+    if request.isErr() { return Result.Err(request.unwrapErr()); }
+    return Result.Ok(cache.lookup(store, request.unwrap()));
+}
+
+pub func storeManagedRuntimeArtifact(store: CacheStore, runtimeRoot: string, target: string, compilerIdentity: string, payload: string): Result<string, string> {
+    if payload == "" { return Result.Err("managed linker: refusing to cache an empty runtime artifact"); }
+    var request = managedRuntimeArtifactRequest(runtimeRoot, target, compilerIdentity);
+    if request.isErr() { return Result.Err(request.unwrapErr()); }
+    return cache.storeArtifact(store, request.unwrap(), payload);
 }
 
 func embeddedRuntimeHasPath(sources: Vec<EmbeddedSource>, path: string): bool {
@@ -284,16 +355,13 @@ func retentionProfileIR(event: string, program: IRProgram) {
         " instructions=" + instructions.toString() + " operand_slots=" + operands.toString());
 }
 
-func managedHookIdExists(hooks: Vec<ManagedHook>, functionId: int): bool {
-    var index = 0;
-    while index < hooks.len() {
-        if hooks[index].functionId == functionId { return true; }
-        index += 1;
-    }
-    return false;
-}
-
 func pruneUnusedManagedHooks(input: ManagedProgram): ManagedProgram {
+    var hookIds: HashMap<string, bool> = HashMap.new();
+    var hookIndex = 0;
+    while hookIndex < input.hooks.len() {
+        hookIds.set(input.hooks[hookIndex].functionId.toString(), true);
+        hookIndex += 1;
+    }
     var used: HashMap<string, bool> = HashMap.new();
     var hasIndirectCall = false;
     var functionIndex = 0;
@@ -307,7 +375,7 @@ func pruneUnusedManagedHooks(input: ManagedProgram): ManagedProgram {
                 var instruction = instructions[instructionIndex];
                 if instruction.kind == InstructionKind::CallIndirect { hasIndirectCall = true; }
                 if (instruction.kind == InstructionKind::FunctionRef || instruction.kind == InstructionKind::Call)
-                    && managedHookIdExists(input.hooks, instruction.functionId) {
+                    && hookIds.has(instruction.functionId.toString()) {
                     used.set(instruction.functionId.toString(), true);
                 }
                 instructionIndex += 1;
@@ -328,7 +396,7 @@ func pruneUnusedManagedHooks(input: ManagedProgram): ManagedProgram {
     while functionIndex < input.program.functions.len() {
         var function = input.program.functions[functionIndex];
         var unusedHookStub = function.key.module == "__rey_managed_hook"
-            && !hasIndirectCall && managedHookIdExists(input.hooks, function.id)
+            && !hasIndirectCall && hookIds.has(function.id.toString())
             && !used.has(function.id.toString());
         if !unusedHookStub { functions.push(function); }
         functionIndex += 1;

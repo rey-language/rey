@@ -233,7 +233,7 @@ func removeDefinitions(values: Vec<int>, definitions: HashMap<string, bool>, bud
     return result;
 }
 
-func instructionSnapshots(block: BasicBlock, afterTerminator: Vec<int>, budget: Vec<int>): Vec<InstructionLiveness> {
+func instructionSnapshots(block: BasicBlock, afterTerminator: Vec<int>, budget: Vec<int>, includeBefore: bool): Vec<InstructionLiveness> {
     var reversed: Vec<InstructionLiveness> = [];
     var live = copySet(afterTerminator, budget);
     var i = block.instructions.len();
@@ -245,9 +245,11 @@ func instructionSnapshots(block: BasicBlock, afterTerminator: Vec<int>, budget: 
         var liveAfter = copySet(live, budget);
         live = transferInstruction(instruction, live, budget);
         if budget[0] < 0 { return []; }
+        var liveBefore: Vec<int> = [];
+        if includeBefore { liveBefore = copySet(live, budget); }
         reversed.push(InstructionLiveness {
             instructionIndex: i,
-            liveBefore: copySet(live, budget),
+            liveBefore: liveBefore,
             liveAfter: liveAfter,
         });
         if budget[0] < 0 { return []; }
@@ -276,9 +278,11 @@ func validationError(errors: Vec<string>): string {
 
 // RawFail is modeled as an instruction use. We do not infer that it terminates
 // execution, so values live after it remain conservatively live before it.
-pub func analyzeProgram(program: IRProgram): Result<ProgramLiveness, string> {
-    var verification = verifyProgram(program);
-    if !verification.ok { return Result.Err(validationError(verification.errors)); }
+func analyzeProgramInternal(program: IRProgram, verifyInput: bool, includeBeforeSnapshots: bool): Result<ProgramLiveness, string> {
+    if verifyInput {
+        var verification = verifyProgram(program);
+        if !verification.ok { return Result.Err(validationError(verification.errors)); }
+    }
 
     // Functions have independent fixed points. Bound each function's analysis
     // without making unrelated library functions spend one shared allowance.
@@ -361,14 +365,20 @@ pub func analyzeProgram(program: IRProgram): Result<ProgramLiveness, string> {
             if !charge(budget) { return Result.Err(budgetError(function.id, phase)); }
             var block = function.blocks[blockIndex];
             var state = states[blockIndex];
-            var snapshots = instructionSnapshots(block, state.liveAtTerminator, budget);
+            var snapshots = instructionSnapshots(block, state.liveAtTerminator, budget, includeBeforeSnapshots);
             if budget[0] < 0 { return Result.Err(budgetError(function.id, phase)); }
+            var liveOut: Vec<int> = [];
+            var liveAtTerminator: Vec<int> = [];
+            if includeBeforeSnapshots {
+                liveOut = copySet(state.liveOut, budget);
+                liveAtTerminator = copySet(state.liveAtTerminator, budget);
+            }
             outputBlocks.push(BlockLiveness {
                 blockId: block.id,
                 liveIn: copySet(state.liveIn, budget),
-                liveOut: copySet(state.liveOut, budget),
+                liveOut: liveOut,
                 instructions: snapshots,
-                liveAtTerminator: copySet(state.liveAtTerminator, budget),
+                liveAtTerminator: liveAtTerminator,
             });
             if budget[0] < 0 { return Result.Err(budgetError(function.id, phase)); }
             blockIndex = blockIndex + 1;
@@ -377,4 +387,20 @@ pub func analyzeProgram(program: IRProgram): Result<ProgramLiveness, string> {
         functionIndex = functionIndex + 1;
     }
     return Result.Ok(ProgramLiveness { functions: resultFunctions });
+}
+
+pub func analyzeProgram(program: IRProgram): Result<ProgramLiveness, string> {
+    return analyzeProgramInternal(program, true, true);
+}
+
+// The emitter verifies the final IR before planning. This entry point reuses
+// that proof on the same immutable program revision and avoids a second full
+// verifier pass from the storage planner.
+pub func analyzeFunctionForSlotsVerified(function: IRFunction): Result<FunctionLiveness, string> {
+    var singleFunction = IRProgram { entryFunctionId: function.id, functions: [function] };
+    var analyzed = analyzeProgramInternal(singleFunction, false, false);
+    if analyzed.isErr() { return Result.Err(analyzed.unwrapErr()); }
+    var programLiveness = analyzed.unwrap();
+    if programLiveness.functions.len() != 1 { return Result.Err("liveness: function result is missing"); }
+    return Result.Ok(programLiveness.functions[0]);
 }

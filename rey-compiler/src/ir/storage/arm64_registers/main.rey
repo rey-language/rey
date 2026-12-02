@@ -97,6 +97,26 @@ func planFunction(layout: FunctionSlots, registers: Vec<int>, rawArgumentsReserv
     });
 }
 
+func spillFunctionPlan(layout: FunctionSlots, rawArgumentsReserved: bool): Arm64FunctionRegisterPlan {
+    var values: Vec<Arm64ValueLocation> = [];
+    var index = 0;
+    while index < layout.values.len() {
+        values.push(Arm64ValueLocation {
+            valueId: layout.values[index].valueId,
+            registerId: -1,
+            spillIndex: layout.values[index].index,
+        });
+        index += 1;
+    }
+    return Arm64FunctionRegisterPlan {
+        functionId: layout.functionId,
+        values: values,
+        savedRegisters: [],
+        spillCount: layout.slotCount,
+        rawArgumentsReserved: rawArgumentsReserved,
+    };
+}
+
 pub func planArm64RegistersFromSlots(program: IRProgram, storage: ProgramSlots): Result<Arm64ProgramRegisterPlan, string> {
     if storage.functions.len() != program.functions.len() {
         return Result.Err("arm64 registers: storage plan does not match the verified program");
@@ -111,9 +131,13 @@ pub func planArm64RegistersFromSlots(program: IRProgram, storage: ProgramSlots):
         if layout.functionId != program.functions[functionIndex].id {
             return Result.Err("arm64 registers: storage function order does not match the IR program");
         }
-        var plan = planFunction(layout, registers, rawArgumentsReserved);
-        if plan.isErr() { return Result.Err(plan.unwrapErr()); }
-        functions.push(plan.unwrap());
+        if layout.fallbackToSpills {
+            functions.push(spillFunctionPlan(layout, rawArgumentsReserved));
+        } else {
+            var plan = planFunction(layout, registers, rawArgumentsReserved);
+            if plan.isErr() { return Result.Err(plan.unwrapErr()); }
+            functions.push(plan.unwrap());
+        }
         functionIndex = functionIndex + 1;
     }
     return Result.Ok(Arm64ProgramRegisterPlan { functions: functions });
