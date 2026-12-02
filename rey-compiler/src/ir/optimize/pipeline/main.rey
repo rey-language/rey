@@ -30,6 +30,26 @@ pub func flagsAll(): OptimizeFlags {
     return OptimizeFlags { fold: true, propagate: true, copy: true, dead: true, range: true, inline: true, specialize: true, loops: true, bounds: true, loads: true, zero: true, fuse: true };
 }
 
+// The native driver currently enables only constant folding. Keep the
+// diagnostic prefix sequence explicit so adding a production pass later also
+// updates --opt-limit's deterministic order.
+pub func activePassCount(): int {
+    return 1;
+}
+
+pub func activePassOrderText(): string {
+    return "fold";
+}
+
+pub func optimizeProgramPrefix(program: IRProgram, limit: int): Result<IRProgram, string> {
+    if limit < 0 || limit > activePassCount() {
+        return Result.Err("optimization prefix limit is outside the active pass sequence");
+    }
+    var flags = flagsNone();
+    if limit > 0 { flags.fold = true; }
+    return optimizeProgram(program, flags);
+}
+
 func flagsFromName(flags: OptimizeFlags, name: string): OptimizeFlags {
     if name == "fold" { flags.fold = true; }
     else if name == "propagate" { flags.propagate = true; }
