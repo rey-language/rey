@@ -113,6 +113,33 @@ pub func patchU32Le(bytes: Vec<int>, offset: int, value: int): Result<bool, stri
     return Result.Ok(true);
 }
 
+var xorNibbleRows: Vec<string> = [
+    "0123456789abcdef", "1032547698badcfe", "23016745ab89efcd", "32107654ba98fedc",
+    "45670123cdef89ab", "54761032dcfe98ba", "67452301efcdab89", "76543210fedcba98",
+    "89abcdef01234567", "98badcfe10325476", "ab89efcd23016745", "ba98fedc32107654",
+    "cdef89ab45670123", "dcfe98ba54761032", "efcdab8967452301", "fedcba9876543210",
+];
+
+var andNibbleRows: Vec<string> = [
+    "0000000000000000", "0101010101010101", "0022002200220022", "0123012301230123",
+    "0000444400004444", "0101454501014545", "0022446600224466", "0123456701234567",
+    "0000000088888888", "0101010189898989", "0022002288aa88aa", "0123012389ab89ab",
+    "000044448888cccc", "010145458989cdcd", "0022446688aaccee", "0123456789abcdef",
+];
+
+var shaPowersOfTwo: Vec<int> = [
+    1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
+    65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608, 16777216,
+    33554432, 67108864, 134217728, 268435456, 536870912, 1073741824, 2147483648,
+    4294967296, 8589934592, 17179869184, 34359738368, 68719476736, 137438953472,
+    274877906944, 549755813888, 1099511627776, 2199023255552, 4398046511104,
+    8796093022208, 17592186044416, 35184372088832, 70368744177664, 140737488355328,
+    281474976710656, 562949953421312, 1125899906842624, 2251799813685248,
+    4503599627370496, 9007199254740992, 18014398509481984, 36028797018963968,
+    72057594037927936, 144115188075855872, 288230376151711744, 576460752303423488,
+    1152921504606846976, 2305843009213693952, 4611686018427387904,
+];
+
 func xor32(left: int, right: int): int {
     var a = left;
     var b = right;
@@ -120,13 +147,14 @@ func xor32(left: int, right: int): int {
     var result = 0;
     var i = 0;
     loop {
-        if i >= 32 { break; }
-        var abit = a % 2;
-        var bbit = b % 2;
-        if abit != bbit { result = result + weight; }
-        a = a / 2;
-        b = b / 2;
-        weight = weight * 2;
+        if i >= 8 { break; }
+        var encoded = int(xorNibbleRows[a % 16][b % 16]);
+        var nibble = encoded - 48;
+        if encoded > 57 { nibble = encoded - 87; }
+        result = result + nibble * weight;
+        a = a / 16;
+        b = b / 16;
+        weight = weight * 16;
         i = i + 1;
     }
     return result;
@@ -139,31 +167,22 @@ func and32(left: int, right: int): int {
     var result = 0;
     var i = 0;
     loop {
-        if i >= 32 { break; }
-        if a % 2 == 1 && b % 2 == 1 { result = result + weight; }
-        a = a / 2;
-        b = b / 2;
-        weight = weight * 2;
+        if i >= 8 { break; }
+        var encoded = int(andNibbleRows[a % 16][b % 16]);
+        var nibble = encoded - 48;
+        if encoded > 57 { nibble = encoded - 87; }
+        result = result + nibble * weight;
+        a = a / 16;
+        b = b / 16;
+        weight = weight * 16;
         i = i + 1;
     }
     return result;
 }
 
 func rotr32(value: int, count: int): int {
-    var divisor = 1;
-    var factor = 1;
-    var i = 0;
-    loop {
-        if i >= count { break; }
-        divisor = divisor * 2;
-        i = i + 1;
-    }
-    i = 0;
-    loop {
-        if i >= 32 - count { break; }
-        factor = factor * 2;
-        i = i + 1;
-    }
+    var divisor = shaPowersOfTwo[count];
+    var factor = shaPowersOfTwo[32 - count];
     return value / divisor + (value % divisor) * factor;
 }
 
@@ -192,14 +211,8 @@ func majority32(x: int, y: int, z: int): int {
 }
 
 func powerOfTwo(exponent: int): int {
-    var value = 1;
-    var i = 0;
-    loop {
-        if i >= exponent { break; }
-        value = value * 2;
-        i = i + 1;
-    }
-    return value;
+    if exponent < 0 || exponent >= shaPowersOfTwo.len() { return 0; }
+    return shaPowersOfTwo[exponent];
 }
 
 pub func sha256(bytes: Vec<int>): Result<Vec<int>, string> {
