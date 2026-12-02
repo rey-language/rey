@@ -353,6 +353,12 @@ func cacheSplit(text: string, delimiter: string): Vec<string> {
     return parts;
 }
 
+func splitKeys(text: string): Vec<string> {
+    var keys: Vec<string> = [];
+    if text == "-" { return keys; }
+    return cacheSplit(text, ",");
+}
+
 func frameDependencyKeys(keys: Vec<string>): string {
     var framed = keys.len().toString() + ":";
     var index = 0;
