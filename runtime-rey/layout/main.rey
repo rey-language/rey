@@ -58,10 +58,10 @@ func validationPolicyVariableEnabled(buffer: __rey_raw_address, index: int, leng
     return false;
 }
 
-func validationPolicyReadFlags(): int {
-    // Runtime modules have no portable environment getter yet. Reuse the raw
-    // Linux environment probe that backs REY_MEM_STATS and default to release
-    // validation when the host does not expose /proc/self/environ.
+func validationPolicyReadLinuxFallbackFlags(): int {
+    // Runtime modules have no portable environment getter yet. This fallback
+    // is explicitly Linux-only and reads the process environment once. Hosts
+    // without /proc/self/environ use release validation.
     var path = __reyRawMap(32);
     if __reyRawEqual(path, __reyRawNull()) { return 0; }
     __reyRawStoreByte(path, 47);
@@ -90,22 +90,26 @@ func validationPolicyReadFlags(): int {
     if __reyRawEqual(buffer, __reyRawNull()) { hostClose(fd); return 0; }
     var length = hostRead(fd, buffer, 65536);
     hostClose(fd);
-    var flags = 0;
+    var memStatsEnabled = false;
+    var allocatorDebugEnabled = false;
     if length >= 0 && length <= 65536 {
         var index = 0;
         while index < length {
-            if validationPolicyVariableEnabled(buffer, index, length, 1) { flags += 1; }
-            if validationPolicyVariableEnabled(buffer, index, length, 2) { flags += 2; }
+            if !memStatsEnabled && validationPolicyVariableEnabled(buffer, index, length, 1) { memStatsEnabled = true; }
+            if !allocatorDebugEnabled && validationPolicyVariableEnabled(buffer, index, length, 2) { allocatorDebugEnabled = true; }
             while index < length && __reyRawLoadByte(layoutAddressAt(buffer, index)) != 0 { index += 1; }
             index += 1;
         }
     }
     __reyRawUnmap(buffer, 65536);
+    var flags = 0;
+    if memStatsEnabled { flags += 1; }
+    if allocatorDebugEnabled { flags += 2; }
     return flags;
 }
 
 pub func validationPolicyInitialize(registry: __rey_raw_address): void {
-    __reyRawStoreI64(layoutAddressAt(registry, 40), validationPolicyReadFlags());
+    __reyRawStoreI64(layoutAddressAt(registry, 40), validationPolicyReadLinuxFallbackFlags());
     __reyRawStoreI64(layoutAddressAt(registry, 48), 0);
     __reyRawStoreI64(layoutAddressAt(registry, 56), 0);
 }
