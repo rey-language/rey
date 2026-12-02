@@ -260,24 +260,42 @@ def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
 def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="rey-compile-time-") as temp_name:
         temp = Path(temp_name)
-        source = temp / "scalar.rey"
-        source.write_text("func value(): int { return 41; }\nfunc main(): void { var result = value(); }\n", encoding="utf-8")
-        cache_dir = temp / "cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cold = _cache_build(args.candidate, source, temp / "cold-image", cache_dir)
-        warm = _cache_build(args.candidate, source, temp / "warm-image", cache_dir)
-        source.write_text(source.read_text(encoding="utf-8").replace("return 41;", "return 42;"), encoding="utf-8")
-        edited = _cache_build(args.candidate, source, temp / "edited-image", cache_dir)
-        times = [cold["elapsed_s"], warm["elapsed_s"], edited["elapsed_s"]]
-        median = statistics.median(times)
-        states = [cold["status"], warm["status"], edited["status"]]
+        def measure(name: str, original: str, before: str, after: str) -> dict[str, Any]:
+            source = temp / f"{name}.rey"
+            source.write_text(original, encoding="utf-8")
+            cache_dir = temp / f"{name}-cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cold = _cache_build(args.candidate, source, temp / f"{name}-cold-image", cache_dir)
+            warm = _cache_build(args.candidate, source, temp / f"{name}-warm-image", cache_dir)
+            source.write_text(source.read_text(encoding="utf-8").replace(before, after), encoding="utf-8")
+            edited = _cache_build(args.candidate, source, temp / f"{name}-edited-image", cache_dir)
+            times = [cold["elapsed_s"], warm["elapsed_s"], edited["elapsed_s"]]
+            return {
+                "cold_s": cold["elapsed_s"], "warm_s": warm["elapsed_s"],
+                "edit_s": edited["elapsed_s"], "median_s": statistics.median(times),
+                "cache_states": [cold["status"], warm["status"], edited["status"]],
+                "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"], "edit": edited["phase_events"]},
+                "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"], "edit": edited["phase_intervals"]},
+            }
+
+        scalar = measure(
+            "scalar", "func value(): int { return 41; }\nfunc main(): void { var result = value(); }\n",
+            "return 41;", "return 42;",
+        )
+        managed = measure(
+            "managed", 'func main(): void { println("cold program"); }\n',
+            "cold program", "edited program",
+        )
+        samples = [
+            scalar["cold_s"], scalar["warm_s"], scalar["edit_s"],
+            managed["cold_s"], managed["warm_s"], managed["edit_s"],
+        ]
+        states_ok = scalar["cache_states"] == ["miss", "hit", "miss"] and managed["cache_states"] == ["miss", "hit", "miss"]
+        median = statistics.median(samples)
         return {
-            "passed": states == ["miss", "hit", "miss"] and median < 10.0,
-            "cold_s": cold["elapsed_s"], "warm_s": warm["elapsed_s"],
-            "edit_s": edited["elapsed_s"], "median_s": median,
-            "under_10_s_median": median < 10.0, "cache_states": states,
-            "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"], "edit": edited["phase_events"]},
-            "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"], "edit": edited["phase_intervals"]},
+            "passed": states_ok and median < 10.0,
+            "median_s": median, "under_10_s_median": median < 10.0,
+            "cache_states_ok": states_ok, "scalar": scalar, "managed": managed,
         }
 
 
