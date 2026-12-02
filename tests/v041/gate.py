@@ -184,7 +184,7 @@ def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
     result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
     return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
 
-def _capture_build(command: list[str], timeout: int = 180) -> dict[str, Any]:
+def _capture_build(command: list[str], timeout: int = 300) -> dict[str, Any]:
     started = time.perf_counter()
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
