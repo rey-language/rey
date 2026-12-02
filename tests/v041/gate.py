@@ -476,8 +476,12 @@ def case_cache_self_check(args: argparse.Namespace) -> dict[str, Any]:
     fixture = ROOT / "tests/v041/g1/cache-self-check.rey"
     with tempfile.TemporaryDirectory(prefix="rey-cache-self-check-") as temp_name:
         temp = Path(temp_name)
+        source_root = temp / "compiler-project" / "src"
+        shutil.copytree(ROOT / "rey-compiler/src", source_root)
+        source = source_root / "cache-self-check.rey"
+        source.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
         image = temp / "cache-self-check-image"
-        command = [str(args.candidate), "build", str(fixture), "-o", str(image), "--target", "linux-x64"]
+        command = [str(args.candidate), "build", str(source), "-o", str(image), "--target", "linux-x64"]
         build = _capture_build(command)
         if build["timed_out"] or build["returncode"] != 0 or not image.is_file():
             raise AssertionError(
