@@ -358,6 +358,17 @@ func driverSplitLines(text: string): Vec<string> {
     return lines;
 }
 
+func decimalDigits(text: string): bool {
+    if text.len() == 0 { return false; }
+    var index = 0;
+    while index < text.len() {
+        var digit = int(text[index]);
+        if digit < 48 || digit > 57 { return false; }
+        index += 1;
+    }
+    return true;
+}
+
 func parseSourceIndex(text: string): Result<CacheSourceIndex, string> {
     var lines = driverSplitLines(text);
     if lines.len() < 5 || lines[0] != "rey-source-index 1" { return Result.Err("source index version"); }
