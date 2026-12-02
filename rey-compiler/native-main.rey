@@ -8,6 +8,7 @@ import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
 import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
 import ir::cache;
+import ir::cache::{CacheRequest, CacheStore};
 import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::arm64::{Arm64Code, emitArm64, emitArm64WithReuse};
@@ -204,7 +205,7 @@ func cacheBuildIdentity(descriptor: TargetDesc, runtimeRoot: string, hasStdRoot:
 }
 
 func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheBuildIdentity,
-    managedLowering: bool): Result<cache::CacheRequest, string> {
+    managedLowering: bool): Result<CacheRequest, string> {
     var flagsText = identity.semanticFlags + ";managed-lowering=" + boolFlag(managedLowering);
     var flags = cache.digestText(flagsText);
     if flags.isErr() { return Result.Err(flags.unwrapErr()); }
@@ -216,7 +217,7 @@ func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheB
     if inlining.isErr() { return Result.Err(inlining.unwrapErr()); }
     var specialization = cache.digestText("specialization-v1\n" + flagsText);
     if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
-    return Result.Ok(cache::CacheRequest {
+    return Result.Ok(CacheRequest {
         kind: "native-image", unitId: "linked-image", sourceDigest: source.entrySource,
         dependencyDigest: source.dependencyGraph, compilerAbi: identity.compilerAbi,
         runtimeAbi: identity.runtimeAbi, target: identity.target, semanticFlags: flags.unwrap(),
@@ -226,7 +227,7 @@ func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheB
     });
 }
 
-func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<cache::CacheRequest, string> {
+func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<CacheRequest, string> {
     var entryPathHash = cache.digestText("source-index-entry:" + canonicalSourcePath(entryPath));
     if entryPathHash.isErr() { return Result.Err(entryPathHash.unwrapErr()); }
     var indexKind = cache.digestText("source-index-v1");
@@ -240,7 +241,7 @@ func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<
     var specialization = cache.digestText("source-index-specialization-v1");
     if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
     var noKeys: Vec<string> = [];
-    return Result.Ok(cache::CacheRequest {
+    return Result.Ok(CacheRequest {
         kind: "source-index", unitId: "source-index", sourceDigest: entryPathHash.unwrap(),
         dependencyDigest: indexKind.unwrap(), compilerAbi: identity.compilerAbi,
         runtimeAbi: identity.runtimeAbi, target: identity.target, semanticFlags: identity.semanticFlags,
@@ -564,9 +565,9 @@ func main(): void {
     var embeddedStd: Vec<EmbeddedSource> = [];
     if !hasStdRoot { stdRoot = embeddedStdRoot(); embeddedStd = embeddedStdSources(); }
     var cacheActive = hasCacheDir && !hasSymbolMap && !hasRegisterPlanStats;
-    var cacheStoreResult: Result<cache::CacheStore, string> = Result.Err("cache disabled");
-    var cacheRequestResult: Result<cache::CacheRequest, string> = Result.Err("cache disabled");
-    var cacheIndexRequestResult: Result<cache::CacheRequest, string> = Result.Err("cache disabled");
+    var cacheStoreResult: Result<CacheStore, string> = Result.Err("cache disabled");
+    var cacheRequestResult: Result<CacheRequest, string> = Result.Err("cache disabled");
+    var cacheIndexRequestResult: Result<CacheRequest, string> = Result.Err("cache disabled");
     var cacheIdentityResult: Result<CacheBuildIdentity, string> = Result.Err("cache disabled");
     var priorCacheReason = "";
     if cacheActive {
