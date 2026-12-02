@@ -686,6 +686,11 @@ pub func managedFileExists(context: __rey_raw_address, path: __rey_raw_address):
     return hostAccess(containersPathData(path), 0) == 0;
 }
 
+pub func managedMkdir(context: __rey_raw_address, path: __rey_raw_address): void {
+    var ignored = hostMkdir(containersPathData(path));
+    return;
+}
+
 pub func managedDeleteFile(context: __rey_raw_address, path: __rey_raw_address): void {
     if hostUnlink(containersPathData(path)) != 0 { containersFail(2208); }
     return;

@@ -64,6 +64,7 @@ func windowsHostCallArgumentCount(selector: int): int {
     if selector == 7102 || selector == 7103 || selector == 7107 { return 6; }
     if selector == 7118 { return 8; }
     if selector == 7121 { return 4; }
+    if selector == 7122 { return 2; }
     return 0;
 }
 
@@ -629,6 +630,12 @@ func emitWindowsHostCall(emitter: Emitter, instruction: Instruction, indexes: Id
         emitLoadValue(emitter, indexes, 8, instruction.operands[3]);
         emitLoadValue(emitter, indexes, 9, instruction.operands[4]);
         emitWindowsImportCall(emitter, "VirtualAlloc");
+        return;
+    }
+    if selector == 7122 {
+        emitLoadValue(emitter, indexes, 1, instruction.operands[1]);
+        emitLoadValue(emitter, indexes, 2, instruction.operands[2]);
+        emitWindowsImportCall(emitter, "CreateDirectoryA");
         return;
     }
     emitter.error = "native x64: unsupported windows host-call selector " + selector.toString();
@@ -1478,7 +1485,7 @@ func emitInstruction(emitter: Emitter, function: IRFunction, program: IRProgram,
                 emitter.error = "native x64: raw.syscall is unavailable on windows-x64";
                 return;
             }
-            if (windowsSelector < 7101 || windowsSelector > 7118) && windowsSelector != 7120 && windowsSelector != 7121 {
+            if (windowsSelector < 7101 || windowsSelector > 7118) && windowsSelector != 7120 && windowsSelector != 7121 && windowsSelector != 7122 {
                 emitter.error = "native x64: windows host-call selector must be a known literal";
                 return;
             }

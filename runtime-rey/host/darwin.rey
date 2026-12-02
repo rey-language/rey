@@ -40,6 +40,10 @@ pub func hostOpen(path: __rey_raw_address, flags: int, mode: int): int {
     return __reyRawToInt(hostCall(5, path, hostRawInt(nativeFlags), hostRawInt(mode), __reyRawNull(), __reyRawNull(), __reyRawNull()));
 }
 
+pub func hostMkdir(path: __rey_raw_address): int {
+    return __reyRawToInt(hostCall(136, path, hostRawInt(511), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull()));
+}
+
 pub func hostClose(fd: int): int {
     return __reyRawToInt(hostCall(6, hostRawInt(fd), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull()));
 }
