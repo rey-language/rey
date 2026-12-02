@@ -187,7 +187,7 @@ func recordSeenEdge(graph: ConflictGraph, left: int, right: int, budget: Vec<int
     if slot < 0 { return false; }
     if graph.seenEdges[slot] == edgeKey { return true; }
     graph.seenEdges.set(slot, edgeKey);
-    graph.edgeCount += 1;
+    graph.edgeCount = graph.edgeCount + 1;
     return false;
 }
 

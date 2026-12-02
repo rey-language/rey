@@ -1895,8 +1895,8 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
                 registerPlan = allocated.unwrap();
                 var registerIndex = 0;
                 while registerIndex < registerPlan.functions.len() {
-                    if registerPlan.functions[registerIndex].functionId >= 0 { registerPlanStats.plannedFunctions += 1; }
-                    else { registerPlanStats.fallbackFunctions += 1; }
+                    if registerPlan.functions[registerIndex].functionId >= 0 { registerPlanStats.plannedFunctions = registerPlanStats.plannedFunctions + 1; }
+                    else { registerPlanStats.fallbackFunctions = registerPlanStats.fallbackFunctions + 1; }
                     registerIndex += 1;
                 }
             } else {

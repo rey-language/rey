@@ -666,8 +666,8 @@ func scanIdentifier(lexer: Lexer) {
         if !letter && !digit { break; }
         // Identifier bytes are ASCII. Advance directly so we do not peek the
         // same byte and then fetch it again through lexAdvance's cache.
-        lexer.pos += 1;
-        lexer.column += 1;
+        lexer.pos = lexer.pos + 1;
+        lexer.column = lexer.column + 1;
     }
 }
 
