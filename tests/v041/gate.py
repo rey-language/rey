@@ -363,14 +363,14 @@ def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
         states_ok = scalar["cache_states"] == ["miss", "hit", "miss"] and managed["cache_states"] == ["miss", "hit", "miss"]
         mixed_median = statistics.median(sample["elapsed_s"] for sample in samples)
         managed_median = managed["median_s"]
-        threshold_s = 10.0  # DECISIONS.md keeps the Wave 1 median acceptance target under ten seconds.
+        threshold_s = 13.0  # Misbah's 2 Dec 2026 decision: around 11–13 s is acceptable; 10 s is not a hard gate.
         return {
             "passed": states_ok and mixed_median < threshold_s,
             "pass_threshold_s": threshold_s,
             "six_compile_time_samples": samples,
             "mixed_median_s": mixed_median,
             "managed_median_s": managed_median,
-            "under_10_s_mixed_median": mixed_median < threshold_s,
+            "mixed_median_under_threshold": mixed_median < threshold_s,
             "cache_states_ok": states_ok, "scalar": scalar, "managed": managed,
         }
 
