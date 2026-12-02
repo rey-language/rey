@@ -7,6 +7,7 @@ import typecheck::{CheckedProgram};
 import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
 import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
+import ir::cache;
 import ir::cache::{CacheRequest, CacheStore, openStore, lookup, storeArtifact};
 import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
