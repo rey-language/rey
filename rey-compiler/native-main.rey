@@ -267,8 +267,22 @@ func sourceIndexPayload(checked: CheckedProgram, source: CacheSourceIdentity,
     return Result.Ok(text);
 }
 
+func driverSplitLines(text: string): Vec<string> {
+    var lines: Vec<string> = [];
+    var start = 0;
+    loop {
+        var rest = text.slice(start, text.len());
+        var newline = rest.indexOf("\n");
+        if newline < 0 { lines.push(rest); break; }
+        lines.push(text.slice(start, start + newline));
+        start = start + newline + 1;
+        if start == text.len() { lines.push(""); break; }
+    }
+    return lines;
+}
+
 func parseSourceIndex(text: string): Result<CacheSourceIndex, string> {
-    var lines = text.split("\n");
+    var lines = driverSplitLines(text);
     if lines.len() < 5 || lines[0] != "rey-source-index 1" { return Result.Err("source index version"); }
     if lines[1] != "0" && lines[1] != "1" { return Result.Err("source index lowering mode"); }
     if lines[2].len() != 64 || lines[3].len() != 128 || !decimalDigits(lines[4]) {

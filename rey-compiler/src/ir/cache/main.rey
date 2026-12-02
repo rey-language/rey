@@ -314,10 +314,25 @@ func isHex(text: string, count: int): bool {
     return true;
 }
 
+func cacheSplit(text: string, delimiter: string): Vec<string> {
+    var parts: Vec<string> = [];
+    if delimiter == "" { parts.push(text); return parts; }
+    var start = 0;
+    loop {
+        var rest = text.slice(start, text.len());
+        var separator = rest.indexOf(delimiter);
+        if separator < 0 { parts.push(rest); break; }
+        parts.push(text.slice(start, start + separator));
+        start = start + separator + delimiter.len();
+        if start == text.len() { parts.push(""); break; }
+    }
+    return parts;
+}
+
 func splitKeys(text: string): Vec<string> {
     var keys: Vec<string> = Vec.new();
     if text == "-" || text == "" { return keys; }
-    var parts = text.split(",");
+    var parts = cacheSplit(text, ",");
     var i = 0;
     while i < parts.len() {
         keys.push(parts[i]);
@@ -343,7 +358,7 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
     if at < 0 { return Result.Err("missing header"); }
     var header = text.slice(0, at);
     var rest = text.slice(at + marker.len(), text.len());
-    var lines = header.split("\n");
+    var lines = cacheSplit(header, "\n");
     if lines.len() != 19 { return Result.Err("header line count"); }
     if lines[0] != "rey-cache 1" { return Result.Err("version"); }
     var sequenceText = headerLine(lines[1], "sequence ");
@@ -1123,7 +1138,7 @@ func fieldValue(line: string, prefix: string): Result<string, string> {
 
 func parseFunctionLine(line: string): Result<FunctionSnapshot, string> {
     if !line.startsWith("fn ") { return Result.Err("function line"); }
-    var parts = line.slice(3, line.len()).split(" ");
+    var parts = cacheSplit(line.slice(3, line.len()), " ");
     if parts.len() != 6 { return Result.Err("function line"); }
     var i = 0;
     while i < parts.len() {
@@ -1138,7 +1153,7 @@ func parseFunctionLine(line: string): Result<FunctionSnapshot, string> {
 
 func parseManifest(text: string): Result<Vec<UnitSnapshot>, string> {
     if !text.startsWith("rey-manifest 1\n") { return Result.Err("manifest version"); }
-    var lines = text.split("\n");
+    var lines = cacheSplit(text, "\n");
     if lines.len() < 2 { return Result.Err("manifest truncated"); }
     var countText = fieldValue(lines[1], "units ");
     if countText.isErr() { return Result.Err("manifest unit count"); }
