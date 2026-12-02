@@ -1,4 +1,4 @@
-import host::{hostAccess, hostArg, hostArgCount, hostArgRelease, hostClose, hostExit, hostFchmod, hostFstat, hostGetdirentries, hostLseek, hostMkdir, hostOpen, hostOpenat, hostOutputSafetySupported, hostRead, hostRenameat2, hostUnlink, hostUnlinkat, hostWrite};
+import host::{hostAccess, hostArg, hostArgCount, hostArgRelease, hostClose, hostExit, hostFchmod, hostFstat, hostGetdirentries, hostLseek, hostOpen, hostOpenat, hostOutputSafetySupported, hostRead, hostRenameat2, hostUnlink, hostUnlinkat, hostWrite};
 import layout::{layoutDescriptorForPayload, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
 import managed::{managedAllocateSized, managedLiveObjects, managedStoreReference};
 import regions::{regionMemStatsRecordBackingGrowth};
@@ -684,11 +684,6 @@ pub func managedExit(context: __rey_raw_address, code: int): void {
 
 pub func managedFileExists(context: __rey_raw_address, path: __rey_raw_address): bool {
     return hostAccess(containersPathData(path), 0) == 0;
-}
-
-pub func managedMkdir(context: __rey_raw_address, path: __rey_raw_address): void {
-    var ignored = hostMkdir(containersPathData(path));
-    return;
 }
 
 pub func managedDeleteFile(context: __rey_raw_address, path: __rey_raw_address): void {

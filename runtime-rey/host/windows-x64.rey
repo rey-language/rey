@@ -111,10 +111,6 @@ pub func hostOpen(path: __rey_raw_address, flags: int, mode: int): int {
     return fd;
 }
 
-pub func hostMkdir(path: __rey_raw_address): int {
-    return __reyRawToInt(__reyRawHostSyscall(7122, path, __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull()));
-}
-
 pub func hostClose(fd: int): int {
     if fd == 0 || fd == 1 || fd == 2 { return 0; }
     return __reyRawToInt(__reyRawHostSyscall(7104, hostRawInt(fd), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull(), __reyRawNull()));

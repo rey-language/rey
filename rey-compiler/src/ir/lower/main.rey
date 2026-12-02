@@ -334,7 +334,6 @@ var litFileExists: string = "fileExists";
 var litDeleteFile: string = "deleteFile";
 var litReadFile: string = "readFile";
 var litWriteFile: string = "writeFile";
-var litMkdir: string = "mkdir";
 var litAppendFile: string = "appendFile";
 var litListDir: string = "listDir";
 var litExit: string = "exit";
@@ -3020,12 +3019,6 @@ func lowerManagedBuiltinCall(lowerer: FunctionLowerer, expression: Expr, callExp
         var path = lowerExpr(lowerer, callExpr.args[0]);
         if path.id < 0 || path.ty.kind != IRTypeKind::RawAddress { return failExpression(lowerer, expression, "fileExists path must be a managed string"); }
         return managedCallHook(lowerer, "managedFileExists", irBool(), [path.id], source);
-    }
-    if intrinsic == litMkdir {
-        if callExpr.args.len() != 1 { return failExpression(lowerer, expression, "mkdir expects one path"); }
-        var path = lowerExpr(lowerer, callExpr.args[0]);
-        if path.id < 0 || path.ty.kind != IRTypeKind::RawAddress { return failExpression(lowerer, expression, "mkdir path must be a managed string"); }
-        return managedCallHook(lowerer, "managedMkdir", irVoid(), [path.id], source);
     }
     if intrinsic == litDeleteFile {
         if callExpr.args.len() != 1 { return failExpression(lowerer, expression, "deleteFile expects one path"); }
@@ -6742,7 +6735,7 @@ func managedHookNames(): Vec<string> {
         "managedStringConcat", "managedStringSlice", "managedStringFromInt", "managedStringToInt", "managedStringToFloat", "managedFloatToString", "managedStringContains",
         "managedStringIndexOf", "managedStringStartsWith", "managedStringEndsWith", "managedStringCase", "managedStringTrim",
         "managedStringRepeat", "managedStringReplace", "managedStringPad", "managedWriteString",
-        "managedArgsCreate", "managedExit", "managedFileExists", "managedMkdir", "managedDeleteFile", "managedWriteFile", "managedAppendFile",
+        "managedArgsCreate", "managedExit", "managedFileExists", "managedDeleteFile", "managedWriteFile", "managedAppendFile",
         "managedReadFile", "managedListDir", "managedVecCreate", "managedVecJoin", "managedVecToString", "managedVecLength", "managedVecCapacity", "managedVecGetI64", "managedVecGetF64", "managedVecGetReference",
         "managedVecSetI64", "managedVecSetF64", "managedVecSetReference", "managedVecPushI64", "managedVecPushF64", "managedVecPushReference", "managedVecPopI64", "managedVecPopF64",
         "managedVecPopReference", "managedVecContainsI64", "managedVecContainsF64", "managedVecContainsReference", "managedVecContainsString", "managedVecTruncate",
@@ -6795,7 +6788,7 @@ func managedHookParameters(name: string): Vec<IRType> {
     if name == litManagedWritePackedSegments { return [raw, raw, raw, irI64(), irI64()]; }
     if name == litManagedArgsCreate { return [irI64(), irI64(), irI64()]; }
     if name == litManagedExit { return [irI64()]; }
-    if name == litManagedFileExists || name == "managedMkdir" || name == litManagedDeleteFile { return [raw]; }
+    if name == litManagedFileExists || name == litManagedDeleteFile { return [raw]; }
     if name == litManagedWriteFile || name == litManagedAppendFile { return [raw, raw]; }
     if name == litManagedReadFile { return [raw, irI64()]; }
     if name == litManagedListDir { return [raw, irI64(), irI64(), irI64()]; }
