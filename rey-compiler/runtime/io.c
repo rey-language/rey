@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "rey_rt.h"
 #include <errno.h>
 #include <poll.h>
@@ -7,6 +10,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <dirent.h>
 #if defined(__APPLE__)
@@ -28,8 +32,118 @@ void rey_eprintln(const char* s) {
 
 // --- file I/O ---
 
+static int rey_path_marker(const char* path, const char* marker, size_t marker_len, int64_t* path_len) {
+    if (!path) return 0;
+    int64_t length = rey_str_len(path);
+    if (length < 0 || (uint64_t)length < marker_len || memcmp(path, marker, marker_len) != 0) return 0;
+    if (path_len) *path_len = length;
+    return 1;
+}
+
+static char* rey_copy_path_slice(const char* path, int64_t start, int64_t length) {
+    if (!path || start < 0 || length <= 0 || start > rey_str_len(path) - length || memchr(path + start, 0, (size_t)length)) return NULL;
+    char* copy = (char*)malloc((size_t)length + 1);
+    if (!copy) return NULL;
+    memcpy(copy, path + start, (size_t)length);
+    copy[length] = '\0';
+    return copy;
+}
+
+static char* rey_read_marker_size(const char* path, int64_t path_len, size_t marker_len) {
+    char* file_path = rey_copy_path_slice(path, (int64_t)marker_len, path_len - (int64_t)marker_len);
+    if (!file_path) rey_runtime_error("readFile: invalid file-size marker path");
+    FILE* file = fopen(file_path, "rb");
+    free(file_path);
+    if (!file) rey_runtime_error("readFile: cannot open");
+    if (fseeko(file, 0, SEEK_END) != 0) { fclose(file); rey_runtime_error("readFile: failed to seek"); }
+    off_t size = ftello(file);
+    if (size < 0 || (uint64_t)size > (uint64_t)INT64_MAX) { fclose(file); rey_runtime_error("readFile: invalid file size"); }
+    fclose(file);
+    char decimal[32];
+    int count = snprintf(decimal, sizeof(decimal), "%lld", (long long)size);
+    if (count <= 0 || (size_t)count >= sizeof(decimal)) rey_runtime_error("readFile: failed to format file size");
+    return rey_str_new(decimal, count);
+}
+
+static char* rey_read_marker_prefix(const char* path, int64_t path_len, size_t marker_len) {
+    int64_t index = (int64_t)marker_len;
+    int64_t limit = 0;
+    int digits = 0;
+    while (index < path_len && path[index] != 0) {
+        int digit = (unsigned char)path[index] - '0';
+        if (digit < 0 || digit > 9 || limit > (65536 - digit) / 10) rey_runtime_error("readFile: invalid file-prefix marker limit");
+        limit = limit * 10 + digit;
+        digits++;
+        index++;
+    }
+    if (digits == 0 || index >= path_len || path[index] != 0 || limit <= 0 || index + 1 >= path_len)
+        rey_runtime_error("readFile: invalid file-prefix marker");
+    char* file_path = rey_copy_path_slice(path, index + 1, path_len - index - 1);
+    if (!file_path) rey_runtime_error("readFile: invalid file-prefix path");
+    FILE* file = fopen(file_path, "rb");
+    free(file_path);
+    if (!file) rey_runtime_error("readFile: cannot open");
+    if (fseeko(file, 0, SEEK_END) != 0) { fclose(file); rey_runtime_error("readFile: failed to seek"); }
+    off_t size = ftello(file);
+    if (size < 0 || fseeko(file, 0, SEEK_SET) != 0) { fclose(file); rey_runtime_error("readFile: failed to seek"); }
+    size_t count = (uint64_t)size < (uint64_t)limit ? (size_t)size : (size_t)limit;
+    char* buffer = (char*)malloc(count ? count : 1);
+    if (!buffer) { fclose(file); rey_runtime_error("out of memory"); }
+    size_t got = 0;
+    while (got < count) {
+        size_t chunk = fread(buffer + got, 1, count - got, file);
+        if (chunk == 0) { free(buffer); fclose(file); rey_runtime_error("readFile: failed to read prefix"); }
+        got += chunk;
+    }
+    if (fclose(file) != 0) { free(buffer); rey_runtime_error("readFile: failed to close"); }
+    char* result = rey_str_new(buffer, (int64_t)count);
+    free(buffer);
+    return result;
+}
+
+static void rey_write_cache_atomically(const char* marker_path, const char* content, int64_t marker_path_len, size_t marker_len) {
+    char* path = rey_copy_path_slice(marker_path, (int64_t)marker_len, marker_path_len - (int64_t)marker_len);
+    if (!path) rey_panic_cstr("writeFile: invalid cache publication path");
+    size_t path_len = strlen(path);
+    static const char suffix[] = ".rey-cache-XXXXXX";
+    if (path_len > SIZE_MAX - sizeof(suffix)) { free(path); rey_panic_cstr("writeFile: cache publication path is too long"); }
+    char* temporary = (char*)malloc(path_len + sizeof(suffix));
+    if (!temporary) { free(path); rey_panic_cstr("out of memory"); }
+    memcpy(temporary, path, path_len);
+    memcpy(temporary + path_len, suffix, sizeof(suffix));
+    int fd = mkstemp(temporary);
+    if (fd < 0) { free(temporary); free(path); rey_panic_cstr("writeFile: cannot create cache staging file"); }
+    FILE* file = fdopen(fd, "wb");
+    if (!file) { close(fd); unlink(temporary); free(temporary); free(path); rey_panic_cstr("writeFile: cannot open cache staging file"); }
+    int64_t length = rey_str_len(content);
+    int64_t offset = 0;
+    while (offset < length) {
+        size_t count = fwrite(content + offset, 1, (size_t)(length - offset), file);
+        if (count == 0) {
+            fclose(file); unlink(temporary); free(temporary); free(path);
+            rey_panic_cstr("writeFile: failed to stage cache record");
+        }
+        offset += (int64_t)count;
+    }
+    int failed = fflush(file) != 0 || fsync(fileno(file)) != 0;
+    if (fclose(file) != 0) failed = 1;
+    if (failed || rename(temporary, path) != 0) {
+        unlink(temporary); free(temporary); free(path);
+        rey_panic_cstr("writeFile: failed to publish cache record");
+    }
+    free(temporary);
+    free(path);
+}
+
 char* rey_read_file(const char* path) {
     if (!path) rey_runtime_error("readFile: cannot open");
+    static const char size_marker[] = "\0rey-file-size-v1\0";
+    static const char prefix_marker[] = "\0rey-file-prefix-v1\0";
+    int64_t marker_path_len = 0;
+    if (rey_path_marker(path, size_marker, sizeof(size_marker) - 1, &marker_path_len))
+        return rey_read_marker_size(path, marker_path_len, sizeof(size_marker) - 1);
+    if (rey_path_marker(path, prefix_marker, sizeof(prefix_marker) - 1, &marker_path_len))
+        return rey_read_marker_prefix(path, marker_path_len, sizeof(prefix_marker) - 1);
     FILE* f = fopen(path, "rb");
     if (!f) rey_runtime_error("readFile: cannot open");
     struct stat st;
@@ -72,6 +186,12 @@ static int rey_image_magic(const char* data, int64_t len) {
 
 void rey_write_file(const char* path, const char* content) {
     if (!path || !content) rey_panic_cstr("writeFile: cannot open for writing");
+    static const char publish_marker[] = "\0rey-cache-publish-v1\0";
+    int64_t marker_path_len = 0;
+    if (rey_path_marker(path, publish_marker, sizeof(publish_marker) - 1, &marker_path_len)) {
+        rey_write_cache_atomically(path, content, marker_path_len, sizeof(publish_marker) - 1);
+        return;
+    }
     FILE* f = fopen(path, "wb");
     if (!f) rey_panic_cstr("writeFile: cannot open for writing");
     int64_t len = rey_str_len(content);

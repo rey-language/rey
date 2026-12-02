@@ -18,8 +18,136 @@ void rey_eprintln(const char* s) {
     fflush(stderr);
 }
 
+static int rey_windows_path_marker(const char* path, const char* marker, size_t marker_length, int64_t* path_length) {
+    if (!path) return 0;
+    int64_t length = rey_str_len(path);
+    if (length < 0 || (uint64_t)length < marker_length || memcmp(path, marker, marker_length) != 0) return 0;
+    if (path_length) *path_length = length;
+    return 1;
+}
+
+static char* rey_windows_copy_path_slice(const char* path, int64_t start, int64_t length) {
+    if (!path || start < 0 || length <= 0 || start > rey_str_len(path) - length || memchr(path + start, 0, (size_t)length)) return NULL;
+    char* copy = (char*)malloc((size_t)length + 1);
+    if (!copy) return NULL;
+    memcpy(copy, path + start, (size_t)length);
+    copy[length] = '\0';
+    return copy;
+}
+
+static HANDLE rey_windows_open_marker_file(const char* path, int64_t start, int64_t length) {
+    char* file_path = rey_windows_copy_path_slice(path, start, length);
+    if (!file_path) rey_runtime_error("readFile: invalid marker path");
+    HANDLE file = CreateFileA(file_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(file_path);
+    if (file == INVALID_HANDLE_VALUE) rey_runtime_error("readFile: cannot open");
+    return file;
+}
+
+static char* rey_windows_read_marker_size(const char* path, int64_t path_length, size_t marker_length) {
+    HANDLE file = rey_windows_open_marker_file(path, (int64_t)marker_length, path_length - (int64_t)marker_length);
+    LARGE_INTEGER size;
+    LARGE_INTEGER zero = {0};
+    if (!SetFilePointerEx(file, zero, &size, FILE_END) || size.QuadPart < 0) { CloseHandle(file); rey_runtime_error("readFile: failed to seek for file size"); }
+    CloseHandle(file);
+    char decimal[32];
+    int count = snprintf(decimal, sizeof(decimal), "%lld", (long long)size.QuadPart);
+    if (count <= 0 || (size_t)count >= sizeof(decimal)) rey_runtime_error("readFile: failed to format file size");
+    return rey_str_new(decimal, count);
+}
+
+static char* rey_windows_read_marker_prefix(const char* path, int64_t path_length, size_t marker_length) {
+    int64_t index = (int64_t)marker_length;
+    int64_t limit = 0;
+    int digits = 0;
+    while (index < path_length && path[index] != 0) {
+        int digit = (unsigned char)path[index] - '0';
+        if (digit < 0 || digit > 9 || limit > (65536 - digit) / 10) rey_runtime_error("readFile: invalid file-prefix marker limit");
+        limit = limit * 10 + digit;
+        digits++;
+        index++;
+    }
+    if (digits == 0 || index >= path_length || path[index] != 0 || limit <= 0 || index + 1 >= path_length)
+        rey_runtime_error("readFile: invalid file-prefix marker");
+    HANDLE file = rey_windows_open_marker_file(path, index + 1, path_length - index - 1);
+    LARGE_INTEGER size;
+    LARGE_INTEGER zero = {0};
+    if (!SetFilePointerEx(file, zero, &size, FILE_END) || size.QuadPart < 0
+        || !SetFilePointerEx(file, zero, NULL, FILE_BEGIN)) { CloseHandle(file); rey_runtime_error("readFile: failed to seek for prefix"); }
+    LONGLONG count64 = size.QuadPart < limit ? size.QuadPart : limit;
+    size_t count = (size_t)count64;
+    char* buffer = (char*)malloc(count ? count : 1);
+    if (!buffer) { CloseHandle(file); rey_runtime_error("out of memory"); }
+    size_t offset = 0;
+    while (offset < count) {
+        DWORD chunk = (DWORD)((count - offset) > 65536 ? 65536 : count - offset);
+        DWORD received = 0;
+        if (!ReadFile(file, buffer + offset, chunk, &received, NULL) || received == 0) {
+            free(buffer); CloseHandle(file); rey_runtime_error("readFile: failed to read prefix");
+        }
+        offset += received;
+    }
+    CloseHandle(file);
+    char* result = rey_str_new(buffer, (int64_t)count);
+    free(buffer);
+    return result;
+}
+
+static void rey_windows_write_cache_atomically(const char* marker_path, const char* content,
+                                                int64_t marker_path_length, size_t marker_length) {
+    char* path = rey_windows_copy_path_slice(marker_path, (int64_t)marker_length,
+                                             marker_path_length - (int64_t)marker_length);
+    if (!path) rey_panic_cstr("writeFile: invalid cache publication path");
+    size_t path_length = strlen(path);
+    if (path_length > SIZE_MAX - 96) { free(path); rey_panic_cstr("writeFile: cache publication path is too long"); }
+    char* temporary = (char*)malloc(path_length + 96);
+    if (!temporary) { free(path); rey_panic_cstr("out of memory"); }
+    static volatile LONG serial = 0;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    int attempts = 0;
+    while (attempts < 32 && file == INVALID_HANDLE_VALUE) {
+        LONG value = InterlockedIncrement(&serial);
+        int name_length = snprintf(temporary, path_length + 96, "%s.rey-cache-%lu-%lu-%ld.tmp", path,
+                                    (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(), (long)value);
+        if (name_length <= 0 || (size_t)name_length >= path_length + 96) break;
+        file = CreateFileA(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_WRITE_THROUGH, NULL);
+        if (file == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) break;
+        attempts++;
+    }
+    if (file == INVALID_HANDLE_VALUE) { free(temporary); free(path); rey_panic_cstr("writeFile: cannot create cache staging file"); }
+    size_t length = (size_t)rey_str_len(content), offset = 0;
+    while (offset < length) {
+        DWORD chunk = (DWORD)((length - offset) > 1048576 ? 1048576 : length - offset);
+        DWORD written = 0;
+        if (!WriteFile(file, content + offset, chunk, &written, NULL) || written == 0) {
+            CloseHandle(file); DeleteFileA(temporary); free(temporary); free(path);
+            rey_panic_cstr("writeFile: failed to stage cache record");
+        }
+        offset += written;
+    }
+    BOOL flushed = FlushFileBuffers(file);
+    BOOL closed = CloseHandle(file);
+    if (!flushed || !closed) {
+        DeleteFileA(temporary); free(temporary); free(path); rey_panic_cstr("writeFile: failed to flush cache record");
+    }
+    if (!MoveFileExA(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(temporary); free(temporary); free(path); rey_panic_cstr("writeFile: failed to publish cache record");
+    }
+    free(temporary);
+    free(path);
+}
+
 char* rey_read_file(const char* path) {
     if (!path) rey_runtime_error("readFile: cannot open");
+    static const char size_marker[] = "\0rey-file-size-v1\0";
+    static const char prefix_marker[] = "\0rey-file-prefix-v1\0";
+    int64_t marker_path_length = 0;
+    if (rey_windows_path_marker(path, size_marker, sizeof(size_marker) - 1, &marker_path_length))
+        return rey_windows_read_marker_size(path, marker_path_length, sizeof(size_marker) - 1);
+    if (rey_windows_path_marker(path, prefix_marker, sizeof(prefix_marker) - 1, &marker_path_length))
+        return rey_windows_read_marker_prefix(path, marker_path_length, sizeof(prefix_marker) - 1);
     DWORD attributes = GetFileAttributesA(path);
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
         rey_runtime_error("readFile: cannot open");
@@ -56,6 +184,12 @@ char* rey_read_file(const char* path) {
 
 void rey_write_file(const char* path, const char* content) {
     if (!path || !content) rey_panic_cstr("writeFile: cannot open for writing");
+    static const char publish_marker[] = "\0rey-cache-publish-v1\0";
+    int64_t marker_path_length = 0;
+    if (rey_windows_path_marker(path, publish_marker, sizeof(publish_marker) - 1, &marker_path_length)) {
+        rey_windows_write_cache_atomically(path, content, marker_path_length, sizeof(publish_marker) - 1);
+        return;
+    }
     HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) rey_panic_cstr("writeFile: cannot open for writing");
