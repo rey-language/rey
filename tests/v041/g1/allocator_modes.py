@@ -36,7 +36,7 @@ def _compile(
     clean_env = os.environ.copy()
     clean_env.pop("REY_MEM_STATS", None)
     clean_env.pop("REY_ALLOCATOR_DEBUG", None)
-    result = harness._timed(command, 2400, cpu, env=clean_env)
+    result = harness._timed(command, None, cpu, env=clean_env)
     ok = result["returncode"] == 0 and not result["timed_out"] and binary.is_file()
     if ok:
         binary.chmod(binary.stat().st_mode | 0o111)

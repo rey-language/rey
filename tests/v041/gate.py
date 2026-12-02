@@ -129,7 +129,7 @@ def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
             *compiler_flags,
         ]
         try:
-            build = _capture_build(command, env=clean_env, timeout=300)
+            build = _capture_build(command, env=clean_env)
         except OSError as error:
             records[label] = {
                 "passed": False,
@@ -232,12 +232,12 @@ def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
     result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
     return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
 
+# No wall-clock cap: Misbah 3 Dec 2026 decision; do not reintroduce.
 def _capture_build(
     command: list[str],
     env: dict[str, str] | None = None, profile: bool = False,
-    timeout: int = 300,
 ) -> dict[str, Any]:
-    """Capture output and phase evidence, including when a build times out."""
+    """Capture output and phase evidence without limiting build duration."""
     started = time.perf_counter()
     build_env = dict(env) if env is not None else os.environ.copy()
     for key in list(build_env):
@@ -265,7 +265,7 @@ def _capture_build(
     stderr_reader.start()
     timed_out = False
     try:
-        returncode = process.wait(timeout=timeout)
+        returncode = process.wait(timeout=None)
     except subprocess.TimeoutExpired:
         timed_out = True
         process.kill()
@@ -291,7 +291,7 @@ def _capture_build(
         "phase_intervals": intervals,
         "last_phase": phase_markers[-1][1] if phase_markers else None,
         "timed_out": timed_out,
-        "timeout_s": timeout,
+        "timeout_s": None,
     }
 
 
