@@ -17,6 +17,44 @@ typedef struct {
     char     data[];
 } ReyStr;
 
+typedef struct {
+    uint8_t  tag;
+    uint8_t  _pad[7];
+    int64_t  len;
+    char     data[2];
+} ReyAsciiSingleton;
+
+#define REY_ASCII_SINGLETON(value) { REY_TAG_STR, {0}, 1, {(char)(value), '\0'} }
+static ReyAsciiSingleton asciiSingletons[128] = {
+    [10] = REY_ASCII_SINGLETON('\n'),
+    [32] = REY_ASCII_SINGLETON(' '),
+    [45] = REY_ASCII_SINGLETON('-'),
+    [48] = REY_ASCII_SINGLETON('0'), [49] = REY_ASCII_SINGLETON('1'),
+    [50] = REY_ASCII_SINGLETON('2'), [51] = REY_ASCII_SINGLETON('3'),
+    [52] = REY_ASCII_SINGLETON('4'), [53] = REY_ASCII_SINGLETON('5'),
+    [54] = REY_ASCII_SINGLETON('6'), [55] = REY_ASCII_SINGLETON('7'),
+    [56] = REY_ASCII_SINGLETON('8'), [57] = REY_ASCII_SINGLETON('9'),
+    [97] = REY_ASCII_SINGLETON('a'), [98] = REY_ASCII_SINGLETON('b'),
+    [99] = REY_ASCII_SINGLETON('c'), [100] = REY_ASCII_SINGLETON('d'),
+    [101] = REY_ASCII_SINGLETON('e'), [102] = REY_ASCII_SINGLETON('f'),
+    [103] = REY_ASCII_SINGLETON('g'), [104] = REY_ASCII_SINGLETON('h'),
+    [105] = REY_ASCII_SINGLETON('i'), [106] = REY_ASCII_SINGLETON('j'),
+    [107] = REY_ASCII_SINGLETON('k'), [108] = REY_ASCII_SINGLETON('l'),
+    [109] = REY_ASCII_SINGLETON('m'), [110] = REY_ASCII_SINGLETON('n'),
+    [111] = REY_ASCII_SINGLETON('o'), [112] = REY_ASCII_SINGLETON('p'),
+    [113] = REY_ASCII_SINGLETON('q'), [114] = REY_ASCII_SINGLETON('r'),
+    [115] = REY_ASCII_SINGLETON('s'), [116] = REY_ASCII_SINGLETON('t'),
+    [117] = REY_ASCII_SINGLETON('u'), [118] = REY_ASCII_SINGLETON('v'),
+    [119] = REY_ASCII_SINGLETON('w'), [120] = REY_ASCII_SINGLETON('x'),
+    [121] = REY_ASCII_SINGLETON('y'), [122] = REY_ASCII_SINGLETON('z'),
+};
+#undef REY_ASCII_SINGLETON
+
+static char* asciiSingleton(unsigned char value) {
+    if (value >= 128 || asciiSingletons[value].tag != REY_TAG_STR) return NULL;
+    return asciiSingletons[value].data;
+}
+
 // Exact data-pointer membership avoids dereferencing arbitrary i64 values.
 static uintptr_t* stringPointers;
 static size_t stringPointerCount;
@@ -65,6 +103,13 @@ static void registerStringPointer(const char* data) {
 }
 
 static int isRegisteredStringPointer(uintptr_t ptr) {
+    uintptr_t singletonBase = (uintptr_t)asciiSingletons;
+    if (ptr >= singletonBase && ptr - singletonBase < sizeof(asciiSingletons)) {
+        size_t offset = (size_t)(ptr - singletonBase);
+        size_t index = offset / sizeof(ReyAsciiSingleton);
+        if (offset % sizeof(ReyAsciiSingleton) == REY_STR_HDR && asciiSingletons[index].tag == REY_TAG_STR)
+            return 1;
+    }
     if (!ptr || !stringPointerCapacity) return 0;
     size_t i = stringPointerHash(ptr) & (stringPointerCapacity - 1);
     while (stringPointers[i]) {
@@ -155,6 +200,8 @@ char* rey_str_char_at(const char* s, int64_t i) {
     if (!s) return rey_str_empty();
     int64_t len = stringLen(s);
     if (i < 0 || i >= len) return rey_str_empty();
+    char* cached = asciiSingleton((unsigned char)s[i]);
+    if (cached) return cached;
     return rey_str_new(s + i, 1);
 }
 

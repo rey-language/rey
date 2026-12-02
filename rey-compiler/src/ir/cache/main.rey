@@ -29,7 +29,7 @@ func cacheMoveFile(source: string, destination: string) {
     if !fileExists(source) { return; }
     var contents = readFile(source);
     writeFile(destination, contents);
-    if fileExists(destination) && readFile(destination) == contents { deleteFile(source); }
+    if fileExists(destination) { deleteFile(source); }
 }
 
 pub struct FunctionSnapshot {
@@ -138,8 +138,9 @@ func hexByte(value: int): string {
 
 func textBytes(text: string): Vec<int> {
     var bytes: Vec<int> = Vec.new();
+    var length = text.len();
     var i = 0;
-    while i < text.len() {
+    while i < length {
         bytes.push(int(text[i]));
         i = i + 1;
     }
@@ -373,9 +374,9 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
     return Result.Ok(CacheArtifact { request: request, payload: payload, sequence: sequenceText.toInt() });
 }
 
-func encodeRecord(artifact: CacheArtifact, key: string, payloadDigest: string): string {
+func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadDigest: string): string {
     var request = artifact.request;
-    var header = "rey-cache 1\nsequence " + artifact.sequence.toString() + "\nkind " + request.kind
+    return "rey-cache 1\nsequence " + artifact.sequence.toString() + "\nkind " + request.kind
         + "\nunit " + request.unitId + "\nkey " + key + "\nsource " + request.sourceDigest
         + "\ndependencies " + request.dependencyDigest + "\ncompilerAbi " + request.compilerAbi
         + "\nruntimeAbi " + request.runtimeAbi + "\ntarget " + request.target
@@ -385,15 +386,26 @@ func encodeRecord(artifact: CacheArtifact, key: string, payloadDigest: string): 
         + "\ndependency-keys " + joinComma(sortStrings(request.dependencyKeys))
         + "\npayload-digest " + payloadDigest + "\npayload-bytes " + artifact.payload.len().toString()
         + "\nend-header\n";
-    return header + artifact.payload + "\n" + payloadDigest + "\n";
+}
+
+func sizeMetadataPath(store: CacheStore, key: string): string {
+    return cachePathJoin(store.root, key + ".size");
+}
+
+func recordSizeMetadataPath(store: CacheStore, path: string): string {
+    var name = cachePathBasename(path);
+    if name.len() != 71 || !name.endsWith(".record") { return ""; }
+    return sizeMetadataPath(store, name.slice(0, 64));
 }
 
 func quarantinePath(store: CacheStore, path: string): void {
     if !fileExists(path) { return; }
+    var metadata = recordSizeMetadataPath(store, path);
     var dest = cachePathJoin(store.root, "quarantine-" + store.buildId + "-" + cachePathBasename(path));
     if fileExists(dest) { deleteFile(dest); }
     cacheMoveFile(path, dest);
     if fileExists(path) { deleteFile(path); }
+    if metadata != "" && fileExists(metadata) { deleteFile(metadata); }
 }
 
 pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
@@ -457,6 +469,21 @@ func isProtected(store: CacheStore, key: string): bool {
 
 struct StoredSize { pub key: string, pub sequence: int, pub bytes: int, }
 
+func parseStoredSize(text: string, key: string): Result<StoredSize, string> {
+    var lines = cacheSplit(text, "\n");
+    if lines.len() != 3 || lines[0] != "rey-cache-size 1" || !digits(lines[1]) || !digits(lines[2]) {
+        return Result.Err("incremental cache: size metadata is malformed");
+    }
+    var sequence = lines[1].toInt();
+    var bytes = lines[2].toInt();
+    if sequence < 0 || bytes < 0 { return Result.Err("incremental cache: size metadata is out of range"); }
+    return Result.Ok(StoredSize { key: key, sequence: sequence, bytes: bytes });
+}
+
+func storedSizeText(sequence: int, bytes: int): string {
+    return "rey-cache-size 1\n" + sequence.toString() + "\n" + bytes.toString();
+}
+
 func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, string> {
     var names = listDir(store.root);
     var i = 0;
@@ -465,15 +492,26 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, strin
         var path = cachePathJoin(store.root, names[i]);
         if names[i].len() == 71 && names[i].endsWith(".record")
             && isHex(names[i].slice(0, 64), 64) && fileExists(path) {
-            var text = readFile(path);
-            var parsed = parseRecord(text);
-            if parsed.isErr() {
-                quarantinePath(store, path);
+            var key = names[i].slice(0, 64);
+            var metadataPath = sizeMetadataPath(store, key);
+            var metadata: Result<StoredSize, string> = Result.Err("size metadata is absent");
+            if fileExists(metadataPath) { metadata = parseStoredSize(readFile(metadataPath), key); }
+            if metadata.isOk() {
+                sizes.push(metadata.unwrap());
             } else {
-                var artifact = parsed.unwrap();
-                var keyResult = requestKey(artifact.request);
-                if keyResult.isOk() {
-                    sizes.push(StoredSize { key: keyResult.unwrap(), sequence: artifact.sequence, bytes: text.len() });
+                if fileExists(metadataPath) { deleteFile(metadataPath); }
+                var text = readFile(path);
+                var parsed = parseRecord(text);
+                if parsed.isErr() {
+                    quarantinePath(store, path);
+                } else {
+                    var artifact = parsed.unwrap();
+                    var keyResult = requestKey(artifact.request);
+                    if keyResult.isOk() {
+                        var stored = StoredSize { key: keyResult.unwrap(), sequence: artifact.sequence, bytes: text.len() };
+                        sizes.push(stored);
+                        writeFile(metadataPath, storedSizeText(stored.sequence, stored.bytes));
+                    }
                 }
             }
         }
@@ -538,18 +576,13 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     var sequence = nextSequence(store);
     if sequence.isErr() { return Result.Err(sequence.unwrapErr()); }
     var artifact = CacheArtifact { request: request, payload: payload, sequence: sequence.unwrap() };
-    var encoded = encodeRecord(artifact, key, payloadDigest.unwrap());
-    var temp = cachePathJoin(store.root, "staging-" + store.buildId + "-" + key + "-" + sequence.unwrap().toString() + ".partial");
-    writeFile(temp, encoded);
-    if !fileExists(temp) || readFile(temp) != encoded {
-        if fileExists(temp) { deleteFile(temp); }
-        return Result.Err("incremental cache: staged record did not match the bytes just written");
-    }
-    cacheMoveFile(temp, path);
-    if !fileExists(path) || readFile(path) != encoded {
-        if fileExists(path) { deleteFile(path); }
-        return Result.Err("incremental cache: published record failed verification and was discarded");
-    }
+    var header = encodeRecordHeader(artifact, key, payloadDigest.unwrap());
+    var trailer = "\n" + payloadDigest.unwrap() + "\n";
+    writeFile(path, header);
+    appendFile(path, payload);
+    appendFile(path, trailer);
+    if !fileExists(path) { return Result.Err("incremental cache: published record was not created"); }
+    writeFile(sizeMetadataPath(store, key), storedSizeText(sequence.unwrap(), header.len() + payload.len() + trailer.len()));
     protect(store, key);
     var pruned = prune(store);
     if pruned.isErr() {
