@@ -1,5 +1,3 @@
-import std::process;
-
 const INT_COUNT: int = 2048;
 const BOOL_LIMIT: int = 2048;
 
@@ -149,10 +147,10 @@ func runSieve(flags: Vec<bool>): int {
 }
 
 func main(): void {
-    var requested = process.env("REY_VEC_PROBE");
+    var requested = getEnv("REY_VEC_PROBE");
     if !requested.isSome() {
         println("missing REY_VEC_PROBE mode");
-        process.exit(2);
+        exit(2);
         return;
     }
     var mode = requested.unwrap();
@@ -233,5 +231,5 @@ func main(): void {
         return;
     }
     println("unknown REY_VEC_PROBE mode: " + mode);
-    process.exit(2);
+    exit(2);
 }
