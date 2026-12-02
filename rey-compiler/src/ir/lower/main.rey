@@ -6795,7 +6795,7 @@ func managedHookParameters(name: string): Vec<IRType> {
     if name == litManagedWritePackedSegments { return [raw, raw, raw, irI64(), irI64()]; }
     if name == litManagedArgsCreate { return [irI64(), irI64(), irI64()]; }
     if name == litManagedExit { return [irI64()]; }
-    if name == litManagedFileExists || name == litManagedDeleteFile { return [raw]; }
+    if name == litManagedFileExists || name == "managedMkdir" || name == litManagedDeleteFile { return [raw]; }
     if name == litManagedWriteFile || name == litManagedAppendFile { return [raw, raw]; }
     if name == litManagedReadFile { return [raw, irI64()]; }
     if name == litManagedListDir { return [raw, irI64(), irI64(), irI64()]; }
