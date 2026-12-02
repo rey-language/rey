@@ -12,6 +12,8 @@ func trapped(): int {
 }
 
 func main(): void {
+    var witness = LayoutWitness { first: 19, second: 23 };
+    println("layout=" + (witness.first + witness.second).toString());
     println("before-trap");
     var value = trapped();
     println(value.toString());

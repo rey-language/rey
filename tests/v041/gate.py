@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,16 @@ import allocator_modes
 
 
 Case = Callable[[argparse.Namespace], dict[str, Any]]
+
+
+def _speed_env() -> dict[str, str]:
+    """Environment for acceptance timings and ordinary fixture execution."""
+    clean = os.environ.copy()
+    for key in list(clean):
+        if (key == "REY_MEM_STATS" or key == "REY_COMPILER_RETENTION_PROFILE"
+                or key.startswith("REY_ALLOCATOR_")):
+            clean.pop(key, None)
+    return clean
 
 
 def case_harness(args: argparse.Namespace) -> dict[str, Any]:
@@ -77,51 +88,49 @@ def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
     if not args.wave0:
         raise ValueError("lexer-parity requires --wave0 or REY_WAVE0_COMPILER")
 
-    lexer_path = "rey-compiler/src/lexer/main.rey"
-    baseline_source = subprocess.run(
-        ["git", "show", f"ee6650b:{lexer_path}"],
-        cwd=ROOT, capture_output=True, text=True, check=True,
-    ).stdout
-    candidate_source = (ROOT / lexer_path).read_text(encoding="utf-8")
+    lexer_path = ROOT / "rey-compiler/src/lexer/main.rey"
+    lexer_source = lexer_path.read_text(encoding="utf-8")
     probe_source = (ROOT / "tests/v041/g1/lexer-parity.rey").read_text(encoding="utf-8")
     expected = (ROOT / "tests/v041/g1/lexer-parity.expected").read_text(encoding="utf-8")
     case_output = args.output / "lexer-parity"
     case_output.mkdir(parents=True, exist_ok=True)
     evidence_path = case_output / "lexer-parity.json"
 
+    # Both compiler executables consume this exact source tree and the same
+    # arguments. The scanner executable is timed separately from compilation.
+    shared_source_dir = case_output / "shared-source"
+    lexer_dir = shared_source_dir / "lexer"
+    lexer_dir.mkdir(parents=True, exist_ok=True)
+    probe_path = shared_source_dir / "main.rey"
+    probe_path.write_text(probe_source, encoding="utf-8")
+    (lexer_dir / "main.rey").write_text(lexer_source, encoding="utf-8")
+    source_sha256 = hashlib.sha256(
+        probe_source.encode("utf-8") + b"\0" + lexer_source.encode("utf-8")
+    ).hexdigest()
+    compiler_flags = ["--target", "linux-x64", "--regions", "--managed"]
+
     def save_evidence() -> None:
         temporary = evidence_path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         temporary.replace(evidence_path)
 
-    compilers = (("wave0", args.wave0, baseline_source), ("candidate", args.candidate, candidate_source))
+    compilers = (("wave0", args.wave0), ("candidate", args.candidate))
     records: dict[str, Any] = {}
-    clean_env = os.environ.copy()
-    clean_env.pop("REY_MEM_STATS", None)
+    clean_env = _speed_env()
 
-    for label, compiler_value, lexer_source in compilers:
+    for label, compiler_value in compilers:
         compiler_path = Path(str(compiler_value)).expanduser().resolve()
         compiler_sha256 = harness.sha256_file(compiler_path) if compiler_path.is_file() else None
         work = case_output / label
-        source_dir = work / "src"
-        lexer_dir = source_dir / "lexer"
-        lexer_dir.mkdir(parents=True, exist_ok=True)
-        probe_path = source_dir / "main.rey"
-        probe_path.write_text(probe_source, encoding="utf-8")
-        (lexer_dir / "main.rey").write_text(lexer_source, encoding="utf-8")
+        work.mkdir(parents=True, exist_ok=True)
         binary = work / "lexer-parity"
         command = [
             str(compiler_path), "build", str(probe_path), "-o", str(binary),
-            "--target", "linux-x64", "--regions", "--managed",
+            *compiler_flags,
         ]
-        started = time.perf_counter()
         try:
-            build = subprocess.run(
-                command, cwd=ROOT, capture_output=True, text=True,
-                timeout=180, check=False, env=clean_env,
-            )
-            build_elapsed = time.perf_counter() - started
-        except (OSError, subprocess.TimeoutExpired) as error:
+            build = _capture_build(command, timeout=180, env=clean_env)
+        except OSError as error:
             records[label] = {
                 "passed": False,
                 "command": command,
@@ -130,15 +139,53 @@ def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
             save_evidence()
             return {"passed": False, "evidence": str(evidence_path), "compilers": records}
 
-        build_ok = build.returncode == 0 and binary.is_file()
+        build_ok = build["returncode"] == 0 and not build["timed_out"] and binary.is_file()
+        phase_names = [
+            event["event"].split("phase=", 1)[1]
+            for event in build["phase_events"]
+            if event["event"].startswith("REY_PHASE phase=")
+        ]
+        backend_start = next(
+            (event["elapsed_s"] for event in build["phase_events"]
+             if event["event"] == "REY_PHASE phase=backend-start"),
+            None,
+        )
+        backend_done = next(
+            (event["elapsed_s"] for event in reversed(build["phase_events"])
+             if event["event"] == "REY_PHASE phase=backend-done"),
+            None,
+        )
+        backend_started = False
+        backend_phase_events: list[dict[str, Any]] = []
+        for event in build["phase_events"]:
+            is_phase = event["event"].startswith("REY_PHASE phase=")
+            if is_phase and event["event"] == "REY_PHASE phase=backend-start":
+                backend_started = True
+            if backend_started:
+                backend_phase_events.append(event)
+            if is_phase and event["event"] == "REY_PHASE phase=backend-done":
+                break
         build_record: dict[str, Any] = {
             "compiler_path": str(compiler_path),
             "compiler_sha256": compiler_sha256,
             "command": command,
-            "build_elapsed_s": build_elapsed,
-            "build_returncode": build.returncode,
-            "build_stdout": build.stdout[-2000:],
-            "build_stderr": build.stderr[-4000:],
+            "shared_source_sha256": source_sha256,
+            "compiler_flags": compiler_flags,
+            "fixture_compile_time_s": build["elapsed_s"],
+            "build_elapsed_s": build["elapsed_s"],
+            "build_returncode": build["returncode"],
+            "build_timed_out": build["timed_out"],
+            "build_stdout": build["stdout"][-2000:],
+            "build_stderr": build["stderr"][-4000:],
+            "last_phase": build["last_phase"],
+            "phase_events": build["phase_events"],
+            "phase_intervals": build["phase_intervals"],
+            "phase_names": phase_names,
+            "backend_phase_events": backend_phase_events,
+            "backend_elapsed_s": (
+                round(backend_done - backend_start, 6)
+                if backend_start is not None and backend_done is not None else None
+            ),
             "build_ok": build_ok,
         }
         if not build_ok:
@@ -167,6 +214,7 @@ def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
         records[label] = {
             "passed": run_ok,
             **build_record,
+            "scanner_execution_s": run_elapsed,
             "run_elapsed_s": run_elapsed,
             "run_returncode": run.returncode,
             "stdout": run.stdout,
@@ -184,14 +232,22 @@ def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
     result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
     return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
 
-def _capture_build(command: list[str], timeout: int = 300) -> dict[str, Any]:
+def _capture_build(
+    command: list[str], timeout: int = 300,
+    env: dict[str, str] | None = None, profile: bool = False,
+) -> dict[str, Any]:
+    """Capture output and phase evidence, including when a build times out."""
     started = time.perf_counter()
+    build_env = dict(env) if env is not None else os.environ.copy()
+    for key in list(build_env):
+        if (key == "REY_MEM_STATS" or key == "REY_COMPILER_RETENTION_PROFILE"
+                or key.startswith("REY_ALLOCATOR_")):
+            build_env.pop(key, None)
+    if profile:
+        build_env["REY_COMPILER_RETENTION_PROFILE"] = "1"
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, bufsize=1, env={
-            **{key: value for key, value in os.environ.items() if key != "REY_MEM_STATS"},
-            "REY_COMPILER_RETENTION_PROFILE": "1",
-        },
+        text=True, bufsize=1, env=build_env,
     )
     stderr_lines: list[str] = []
     phase_events: list[dict[str, Any]] = []
@@ -206,15 +262,13 @@ def _capture_build(command: list[str], timeout: int = 300) -> dict[str, Any]:
 
     stderr_reader = threading.Thread(target=drain_stderr, daemon=True)
     stderr_reader.start()
+    timed_out = False
     try:
         returncode = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        timed_out = True
         process.kill()
         process.wait()
-        stderr_reader.join()
-        if process.stdout is not None:
-            process.stdout.read()
-        raise
     stderr_reader.join()
     stdout = process.stdout.read() if process.stdout is not None else ""
     stderr = "".join(stderr_lines)
@@ -234,27 +288,38 @@ def _capture_build(command: list[str], timeout: int = 300) -> dict[str, Any]:
         "elapsed_s": time.perf_counter() - started,
         "phase_events": phase_events,
         "phase_intervals": intervals,
+        "last_phase": phase_markers[-1][1] if phase_markers else None,
+        "timed_out": timed_out,
     }
+
 
 def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
                  target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
     command = [candidate, "build", str(source), "-o", str(output), "--target", target,
                "--cache-dir", str(cache_dir), *extra]
     result = _capture_build(command)
-    if result["returncode"] != 0:
+    if result["timed_out"] or result["returncode"] != 0:
+        failure_label = "timed out" if result["timed_out"] else f"failed ({result['returncode']})"
         raise RuntimeError(
-            f"compiler failed ({result['returncode']}): {' '.join(command)}\n"
+            f"compiler {failure_label}: "
+            f"{' '.join(command)}; last phase reached: {result['last_phase']!r}\n"
+            f"phase events: {json.dumps(result['phase_events'], sort_keys=True)}\n"
             f"stdout:\n{result['stdout']}\nstderr:\n{result['stderr']}"
         )
     cache_lines = [line for line in result["stderr"].splitlines() if line.startswith("REY_CACHE status=")]
     if not cache_lines:
-        raise RuntimeError(f"compiler omitted REY_CACHE status: {result['stderr']}")
+        raise RuntimeError(
+            f"compiler omitted REY_CACHE status; last phase reached: {result['last_phase']!r}\n"
+            f"phase events: {json.dumps(result['phase_events'], sort_keys=True)}\n"
+            f"{result['stderr']}"
+        )
     fields = dict(item.split("=", 1) for item in cache_lines[0].split()[1:] if "=" in item)
     return {"elapsed_s": result["elapsed_s"], "command": command, "stdout": result["stdout"],
             "stderr": result["stderr"], "status": fields.get("status"),
             "reason": fields.get("reason"), "key": fields.get("key"),
             "phase_events": result["phase_events"], "phase_intervals": result["phase_intervals"],
-            "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
+            "last_phase": result["last_phase"], "timed_out": result["timed_out"],
+            "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest() if output.is_file() else None}
 
 
 def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
@@ -276,6 +341,7 @@ def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
                 "cache_states": [cold["status"], warm["status"], edited["status"]],
                 "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"], "edit": edited["phase_events"]},
                 "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"], "edit": edited["phase_intervals"]},
+                "last_phase": {"cold": cold["last_phase"], "warm": warm["last_phase"], "edit": edited["last_phase"]},
             }
 
         scalar = measure(
@@ -287,21 +353,46 @@ def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
             "cold program", "edited program",
         )
         samples = [
-            scalar["cold_s"], scalar["warm_s"], scalar["edit_s"],
-            managed["cold_s"], managed["warm_s"], managed["edit_s"],
+            {"fixture": "scalar", "state": "cold", "elapsed_s": scalar["cold_s"]},
+            {"fixture": "scalar", "state": "warm", "elapsed_s": scalar["warm_s"]},
+            {"fixture": "scalar", "state": "edit", "elapsed_s": scalar["edit_s"]},
+            {"fixture": "managed", "state": "cold", "elapsed_s": managed["cold_s"]},
+            {"fixture": "managed", "state": "warm", "elapsed_s": managed["warm_s"]},
+            {"fixture": "managed", "state": "edit", "elapsed_s": managed["edit_s"]},
         ]
         states_ok = scalar["cache_states"] == ["miss", "hit", "miss"] and managed["cache_states"] == ["miss", "hit", "miss"]
-        median = statistics.median(samples)
+        mixed_median = statistics.median(sample["elapsed_s"] for sample in samples)
+        managed_median = managed["median_s"]
+        threshold_s = 13.0  # Misbah's 2 Dec 2026 decision: 10 s is not a hard gate; ~11–13 s is acceptable.
         return {
-            "passed": states_ok and median < 10.0,
-            "median_s": median, "under_10_s_median": median < 10.0,
+            "passed": states_ok and mixed_median < threshold_s,
+            "pass_threshold_s": threshold_s,
+            "six_compile_time_samples": samples,
+            "mixed_median_s": mixed_median,
+            "managed_median_s": managed_median,
+            "under_13_s_mixed_median": mixed_median < threshold_s,
             "cache_states_ok": states_ok, "scalar": scalar, "managed": managed,
         }
 
 
 def _run_native_image(path: Path) -> dict[str, Any]:
-    result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30, env=_speed_env())
     return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+
+
+def _assert_trap_result(result: dict[str, Any], expected_stdout: str, label: str) -> None:
+    if result["returncode"] in (None, 0):
+        raise AssertionError(f"{label} should exit nonzero after the intentional division trap: {result}")
+    if result["stdout"] != expected_stdout:
+        raise AssertionError(f"{label} produced unexpected output before the intentional trap: {result}")
+
+
+def _phase_names(build: dict[str, Any]) -> list[str]:
+    return [
+        event["event"].split("phase=", 1)[1]
+        for event in build["phase_events"]
+        if event["event"].startswith("REY_PHASE phase=")
+    ]
 
 
 def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
@@ -336,6 +427,13 @@ def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
         edited = _cache_build(args.candidate, source, edited_path, cache_dir)
         if edited["status"] != "miss":
             raise AssertionError("one-function edit reused a stale linked image")
+        runtime_reuse_phase = "runtime-artifact-hit"
+        edited_phases = _phase_names(edited)
+        if runtime_reuse_phase not in edited_phases:
+            raise AssertionError(
+                "edited managed build did not prove runtime artifact reuse; expected "
+                f"REY_PHASE phase={runtime_reuse_phase}, got phases {edited_phases}"
+            )
         edited_run = _run_native_image(edited_path)
         if edited_run["returncode"] != 0 or edited_run["stdout"] != "value=42\n":
             raise AssertionError(f"edited executable has the wrong output: {edited_run}")
@@ -351,10 +449,48 @@ def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
                 "cold_image_sha256": cold["image_sha256"], "warm_image_sha256": warm["image_sha256"],
                 "edited_image_sha256": edited["image_sha256"], "edited_warm_image_sha256": edited_warm["image_sha256"],
                 "cache_states": [cold["status"], warm["status"], edited["status"], edited_warm["status"]],
+                "runtime_artifact_reuse_proven": True,
+                "runtime_artifact_reuse_marker": f"REY_PHASE phase={runtime_reuse_phase}",
                 "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"],
                                  "edit": edited["phase_events"], "edited_warm": edited_warm["phase_events"]},
                 "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"],
                                     "edit": edited["phase_intervals"], "edited_warm": edited_warm["phase_intervals"]}}
+
+
+def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
+    header_marker = b"end-header\n"
+    header_marker_at = record.find(header_marker)
+    if header_marker_at < 0:
+        raise AssertionError("cache record has no end-header marker")
+    header_end = header_marker_at + len(header_marker)
+    header = record[:header_end]
+    payload_count_lines = [line for line in header.splitlines() if line.startswith(b"payload-bytes ")]
+    digest_lines = [line for line in header.splitlines() if line.startswith(b"payload-digest ")]
+    if len(payload_count_lines) != 1 or len(digest_lines) != 1:
+        raise AssertionError("cache record has malformed payload metadata")
+    payload_count = int(payload_count_lines[0].split(b" ", 1)[1])
+    payload_end = header_end + payload_count
+    payload = bytearray(record[header_end:payload_end])
+    old_digest = digest_lines[0].split(b" ", 1)[1]
+    if len(payload) != payload_count or record[payload_end:] != b"\n" + old_digest + b"\n":
+        raise AssertionError("cache record payload bounds or trailer are invalid")
+    image_header = b"rey-image-cache 1\n"
+    if not payload.startswith(image_header):
+        raise AssertionError("record payload is not an encoded native image")
+    byte_count_end = payload.find(b"\n", len(image_header))
+    if byte_count_end < 0:
+        raise AssertionError("encoded image has no byte count")
+    first_hex_digit = byte_count_end + 1
+    if first_hex_digit >= len(payload):
+        raise AssertionError("encoded image has no image bytes")
+    payload[first_hex_digit] = ord("0") if payload[first_hex_digit] != ord("0") else ord("1")
+    new_digest = hashlib.sha256(payload).hexdigest().encode("ascii")
+    old_header_digest = b"payload-digest " + old_digest
+    new_header_digest = b"payload-digest " + new_digest
+    if header.count(old_header_digest) != 1:
+        raise AssertionError("cache record checksum header is ambiguous")
+    header = header.replace(old_header_digest, new_header_digest, 1)
+    return header + bytes(payload) + b"\n" + new_digest + b"\n"
 
 
 def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
@@ -372,10 +508,13 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         if builds["cold"]["status"] != "miss":
             raise AssertionError("first cache-invalidation build should miss")
         first_run = _run_native_image(first_path)
+        _assert_trap_result(first_run, "layout=42\nbefore-trap\n", "cold trap executable")
 
         warm_path = temp / "warm-image"
         builds["warm"] = _cache_build(args.candidate, source, warm_path, cache_dir)
-        if builds["warm"]["status"] != "hit" or _run_native_image(warm_path) != first_run:
+        warm_run = _run_native_image(warm_path)
+        _assert_trap_result(warm_run, "layout=42\nbefore-trap\n", "warm trap executable")
+        if builds["warm"]["status"] != "hit" or warm_run != first_run:
             raise AssertionError("cached trap executable differs from fresh trap executable")
         if first_path.read_bytes() != warm_path.read_bytes():
             raise AssertionError("cached trap image differs from fresh trap image")
@@ -388,8 +527,29 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         builds["corrupt"] = _cache_build(args.candidate, source, repaired_path, cache_dir)
         if builds["corrupt"]["status"] != "miss" or builds["corrupt"]["reason"] != "corrupt":
             raise AssertionError(f"corrupt cache record was not rejected: {builds['corrupt']}")
-        if repaired_path.read_bytes() != first_path.read_bytes() or _run_native_image(repaired_path) != first_run:
+        repaired_run = _run_native_image(repaired_path)
+        _assert_trap_result(repaired_run, "layout=42\nbefore-trap\n", "outer-checksum recovery executable")
+        if repaired_path.read_bytes() != first_path.read_bytes() or repaired_run != first_run:
             raise AssertionError("corrupt-record recovery changed the rebuilt image or trap")
+
+        # Damage the inner native image while keeping its cache-record checksum
+        # valid. The driver must reject, rebuild and replace this record cleanly.
+        record.write_bytes(_rewrite_image_payload_with_valid_record_checksum(record.read_bytes()))
+        malformed_path = temp / "malformed-image-repaired"
+        builds["malformed-image"] = _cache_build(args.candidate, source, malformed_path, cache_dir)
+        if builds["malformed-image"]["status"] != "miss":
+            raise AssertionError(f"malformed image payload was not a clean miss: {builds['malformed-image']}")
+        malformed_run = _run_native_image(malformed_path)
+        _assert_trap_result(malformed_run, "layout=42\nbefore-trap\n", "malformed-image recovery executable")
+        if malformed_run != first_run or malformed_path.read_bytes() != first_path.read_bytes():
+            raise AssertionError("malformed-image recovery changed the rebuilt image or trap")
+        repaired_warm_path = temp / "malformed-image-repair-warm"
+        builds["malformed-image-repair-warm"] = _cache_build(
+            args.candidate, source, repaired_warm_path, cache_dir
+        )
+        if (builds["malformed-image-repair-warm"]["status"] != "hit"
+                or repaired_warm_path.read_bytes() != first_path.read_bytes()):
+            raise AssertionError("malformed image record was not replaced by a valid reusable record")
 
         def build_variant(name: str, target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
             result = _cache_build(args.candidate, source, temp / f"{name}-image", cache_dir, target, extra)
@@ -400,12 +560,32 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
 
         build_variant("abi", extra=("--cache-abi", "g1-abi-change"))
         build_variant("flags", extra=("--fold-constants",))
-        build_variant("target", target="darwin-x64")
+
+        target_fixture = ROOT / "tests/v041/g1/target-separation.rey"
+        linux_target_path = temp / "target-linux-x64-image"
+        builds["target-linux-x64"] = _cache_build(
+            args.candidate, target_fixture, linux_target_path, cache_dir, "linux-x64"
+        )
+        darwin_target_path = temp / "target-darwin-x64-image"
+        builds["target-darwin-x64"] = _cache_build(
+            args.candidate, target_fixture, darwin_target_path, cache_dir, "darwin-x64"
+        )
+        if builds["target-linux-x64"]["status"] != "miss" or builds["target-darwin-x64"]["status"] != "miss":
+            raise AssertionError("scalar target-separation builds should both miss")
+        if builds["target-linux-x64"]["key"] == builds["target-darwin-x64"]["key"]:
+            raise AssertionError("Linux x64 and Darwin x64 cache keys were not separated")
+        darwin_bytes = darwin_target_path.read_bytes()
+        if len(darwin_bytes) < 32 or darwin_bytes[:4] != bytes.fromhex("cffaedfe"):
+            raise AssertionError("Darwin x64 scalar output is not a 64-bit Mach-O image")
+        darwin_cpu_type = struct.unpack_from("<I", darwin_bytes, 4)[0]
+        if darwin_cpu_type != 0x01000007:
+            raise AssertionError(f"Darwin x64 Mach-O CPU type is {darwin_cpu_type:#x}, expected 0x01000007")
+        builds["target-darwin-x64"]["macho_cpu_type"] = f"0x{darwin_cpu_type:08x}"
 
         project = temp / "dependency-project"
-        (project / "dep").mkdir(parents=True)
         main_source = project / "main.rey"
-        dependency = project / "dep" / "main.rey"
+        dependency = project / "src" / "dep" / "main.rey"
+        dependency.parent.mkdir(parents=True)
         main_source.write_text(
             'import dep;\nfunc main(): void { println("dependency=" + dep.value().toString()); }\n',
             encoding="utf-8",
@@ -422,9 +602,37 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         if dependency_run["returncode"] != 0 or dependency_run["stdout"] != "dependency=8\n":
             raise AssertionError(f"dependency edit rebuilt the wrong executable: {dependency_run}")
 
-        source.write_text(source.read_text(encoding="utf-8").replace(
-            "    second: int,", "    second: int,\n    third: int,"), encoding="utf-8")
-        build_variant("layout")
+        higher_priority_dependency = project / "dep" / "main.rey"
+        higher_priority_dependency.parent.mkdir(parents=True)
+        higher_priority_dependency.write_text("pub func value(): int { return 9; }\n", encoding="utf-8")
+        builds["import-rebinding"] = _cache_build(
+            args.candidate, main_source, temp / "import-rebinding-image", cache_dir
+        )
+        if builds["import-rebinding"]["status"] != "miss":
+            raise AssertionError("adding a higher-priority import candidate did not invalidate the cache")
+        import_rebinding_run = _run_native_image(temp / "import-rebinding-image")
+        if import_rebinding_run["returncode"] != 0 or import_rebinding_run["stdout"] != "dependency=9\n":
+            raise AssertionError(f"import rebinding used the wrong dependency: {import_rebinding_run}")
+
+        layout_text = source.read_text(encoding="utf-8")
+        layout_replacements = (
+            ("    second: int,", "    second: int,\n    third: int,"),
+            ("var witness = LayoutWitness { first: 19, second: 23 };",
+             "var witness = LayoutWitness { first: 19, second: 23, third: 29 };"),
+            ("witness.first + witness.second).toString()",
+             "witness.first + witness.second + witness.third).toString()"),
+        )
+        for before, after in layout_replacements:
+            if layout_text.count(before) != 1:
+                raise AssertionError(f"layout fixture source witness is not unique: {before!r}")
+            layout_text = layout_text.replace(before, after, 1)
+        source.write_text(layout_text, encoding="utf-8")
+        layout_path = temp / "layout-image"
+        builds["layout"] = _cache_build(args.candidate, source, layout_path, cache_dir)
+        if builds["layout"]["status"] != "miss":
+            raise AssertionError("constructed and read struct layout change did not invalidate the cache")
+        layout_run = _run_native_image(layout_path)
+        _assert_trap_result(layout_run, "layout=71\nbefore-trap\n", "changed-layout trap executable")
 
         runtime_copy = temp / "runtime-override"
         shutil.copytree(ROOT / "runtime-rey", runtime_copy)
@@ -435,8 +643,13 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         build_variant("source-override-edit", extra=runtime_option)
 
         return {"passed": True, "builds": builds, "trap_result": first_run,
+                "trap_status_nonzero": first_run["returncode"],
                 "dependency_edit_result": dependency_run,
-                "invalidations": ["abi", "target", "flags", "dependency", "layout", "source-override", "corrupt-record"]}
+                "import_rebinding_result": import_rebinding_run,
+                "layout_result": layout_run,
+                "malformed_image_repair_result": malformed_run,
+                "invalidations": ["abi", "target", "flags", "dependency", "import-rebinding",
+                                  "layout", "source-override", "corrupt-record", "malformed-image"]}
 
 
 # Later waves add their named cases under g1 through g5; each gate remains an
