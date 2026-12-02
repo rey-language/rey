@@ -19,14 +19,14 @@ same `taskset -c N` pinning is applied to compiler and workload processes, and
 changed for a shorter diagnostic run; record those values when comparing
 evidence.
 
-The harness compiles the unchanged official quicksort, sieve, binary-trees,
-and string-building Rey fixtures. It reads their input/checksum records from
-`benchmarks/results/v0.4.0/classic/`. A positive or negative checksum is
+The runner supports all 14 unchanged official Rey fixtures; G0 selects the
+quicksort, sieve, binary-trees, and string-building anchors. It reads their
+input/checksum records from `benchmarks/results/v0.4.0/classic/`. A positive or negative checksum is
 compared modulo 2^64, and the processed count must match exactly. A separate
 self-check proves that a known checksum is accepted and changed checksums and
 processed counts are rejected. The runner writes `baseline.json`,
-`raw-samples.jsonl`, `phase-timings.json`, and `attribution.md` into the output
-directory.
+`raw-samples.jsonl`, `phase-timings.json` (compiler-build and workload process
+wall times), and `attribution.md` into the output directory.
 
 ## Memory counter assumptions
 

@@ -17,12 +17,27 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 CLASSIC = ROOT / "benchmarks/classic"
 CLASSIC_RESULTS = ROOT / "benchmarks/results/v0.4.0/classic"
-ANCHORS = ("quicksort-10m", "sieve", "binary-trees", "string-building")
-ANCHOR_INPUTS = {
-    "quicksort-10m": "10,000,000 deterministic integers",
-    "sieve": "2,000,000",
+CLASSIC_BENCHES = (
+    "fib-recursive", "n-body", "spectral-norm", "mandelbrot", "binary-trees",
+    "fannkuch-redux", "fasta", "k-nucleotide", "float-matmul", "sieve",
+    "quicksort-10m", "mergesort-10m", "string-building", "json-ish-parse",
+)
+G0_ANCHORS = ("quicksort-10m", "sieve", "binary-trees", "string-building")
+CLASSIC_INPUTS = {
+    "fib-recursive": "n = 35",
+    "n-body": "3 bodies, 1,000 steps",
+    "spectral-norm": "100 x 100, 10 iterations",
+    "mandelbrot": "250 x 250, 50 iterations",
     "binary-trees": "depth 15",
+    "fannkuch-redux": "n = 8",
+    "fasta": "200,000 generated bases",
+    "k-nucleotide": "200,000 generated bases, 5-mers",
+    "float-matmul": "96 x 96",
+    "sieve": "2,000,000",
+    "quicksort-10m": "10,000,000 deterministic integers",
+    "mergesort-10m": "10,000,000 deterministic integers",
     "string-building": "500,000 bytes",
+    "json-ish-parse": "100,000 JSON records",
 }
 CHECKSUM_LINE = re.compile(r"^checksum=(-?\d+)\s+processed=(\d+)\s*$")
 RSS_LINE = re.compile(r"Maximum resident set size \(kbytes\):\s*(\d+)")
@@ -37,12 +52,24 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def repo_revision() -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT,
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision = result.stdout.strip()
+    return revision if result.returncode == 0 and revision else None
+
+
 def checksum_from_output(output: str) -> tuple[int, int] | None:
-    for line in reversed(output.splitlines()):
-        match = CHECKSUM_LINE.fullmatch(line.strip())
-        if match:
-            return int(match.group(1)), int(match.group(2))
-    return None
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    match = CHECKSUM_LINE.fullmatch(lines[0])
+    return (int(match.group(1)), int(match.group(2))) if match else None
 
 
 def checksum_matches(output: str, expected: str) -> bool:
@@ -83,12 +110,17 @@ def _pinned(command: list[str], cpu: int) -> list[str]:
     return [taskset, "-c", str(cpu), *command]
 
 
-def _timed(command: list[str], timeout_s: int, cpu: int) -> dict[str, Any]:
+def _timed(
+    command: list[str],
+    timeout_s: int,
+    cpu: int,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     started = time.perf_counter()
     try:
         result = subprocess.run(
             _pinned(command, cpu), capture_output=True, text=True,
-            timeout=timeout_s, check=False,
+            timeout=timeout_s, check=False, env=env,
         )
         timed_out = False
         returncode = result.returncode
@@ -149,10 +181,16 @@ def run_anchors(
     cpu: int = 0,
     runs: int = 5,
     warmups: int = 1,
+    benches: tuple[str, ...] = CLASSIC_BENCHES,
 ) -> dict[str, Any]:
-    """Build and run the four official anchors with both compiler binaries."""
+    """Build and run selected official Rey classics with both compiler binaries."""
     if runs < 1 or warmups < 0:
         raise ValueError("runs must be >= 1 and warmups must be >= 0")
+    if not benches:
+        raise ValueError("at least one classic benchmark must be selected")
+    unknown = [bench for bench in benches if bench not in CLASSIC_BENCHES]
+    if unknown:
+        raise ValueError(f"unknown classic benchmark(s): {', '.join(unknown)}")
     output = Path(output_dir).resolve()
     builds_dir = output / "builds"
     builds_dir.mkdir(parents=True, exist_ok=True)
@@ -165,10 +203,12 @@ def run_anchors(
         for label, path in compilers.items()
     }
     records: dict[str, Any] = {}
+    clean_env = os.environ.copy()
+    clean_env.pop("REY_MEM_STATS", None)
     raw_path = output / "raw-samples.jsonl"
     phases: list[dict[str, Any]] = []
     with raw_path.open("w", encoding="utf-8") as raw_file:
-        for bench in ANCHORS:
+        for bench in benches:
             source = CLASSIC / "fixtures/rey" / f"{bench}.rey"
             if not source.is_file():
                 raise FileNotFoundError(f"official Rey fixture is missing: {source}")
@@ -176,7 +216,7 @@ def run_anchors(
             records[bench] = {
                 "source": str(source.relative_to(ROOT)),
                 "source_sha256": sha256_file(source),
-                "input": ANCHOR_INPUTS[bench],
+                "input": CLASSIC_INPUTS[bench],
                 "expected": expected,
                 "compilers": {},
             }
@@ -188,7 +228,7 @@ def run_anchors(
                     "--target", "linux-x64", "--regions", "--managed",
                 ]
                 binary.unlink(missing_ok=True)
-                build = _timed(command, 2400, cpu)
+                build = _timed(command, 2400, cpu, env=clean_env)
                 build_ok = build["returncode"] == 0 and not build["timed_out"] and binary.is_file()
                 if build_ok:
                     binary.chmod(binary.stat().st_mode | 0o111)
@@ -209,7 +249,7 @@ def run_anchors(
                     for index in range(warmups + runs):
                         kind = "warmup" if index < warmups else "measured"
                         command_run = ["/usr/bin/time", "-v", "--", str(binary)]
-                        sample = _timed(command_run, 3600, cpu)
+                        sample = _timed(command_run, 3600, cpu, env=clean_env)
                         matched = checksum_matches(sample["stdout"], expected)
                         ok = sample["returncode"] == 0 and not sample["timed_out"] and matched
                         sample_record = {
@@ -255,6 +295,7 @@ def run_anchors(
 
     baseline = {
         "schema": "rey-v041-g0-baseline-v1",
+        "source_revision": repo_revision(),
         "method": {
             "source": "benchmarks/classic/fixtures/rey",
             "official_reference": "benchmarks/results/v0.4.0/classic/*--rey--rey-v0.4-chain-release.json",
@@ -263,6 +304,7 @@ def run_anchors(
             "rss": "/usr/bin/time -v maximum resident set size",
             "warmups": warmups,
             "runs": runs,
+            "benchmarks": list(benches),
             "checksum": "signed integer outputs compare modulo 2^64 and require an exact processed count",
         },
         "compilers": compiler_info,
@@ -274,7 +316,10 @@ def run_anchors(
         ),
     }
     _atomic_json(output / "baseline.json", baseline)
-    _atomic_json(output / "phase-timings.json", {"phases": phases})
+    _atomic_json(output / "phase-timings.json", {
+        "granularity": "wall time for each compiler build and generated workload process",
+        "phases": phases,
+    })
     _write_attribution(output / "attribution.md", baseline)
     return baseline
 

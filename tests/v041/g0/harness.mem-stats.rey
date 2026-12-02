@@ -1,0 +1,17 @@
+func main(): void {
+    var integers: Vec<int> = Vec.new();
+    var flags: Vec<bool> = Vec.new();
+    var i = 0;
+    while i < 512 {
+        integers.push(i * 17 + 3);
+        flags.push(i % 3 == 0);
+        i += 1;
+    }
+    var checksum = 0;
+    i = 0;
+    while i < integers.len() {
+        if flags[i] { checksum += integers[i]; }
+        i += 1;
+    }
+    println("checksum=" + checksum.toString() + " processed=512");
+}
