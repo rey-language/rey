@@ -14,6 +14,7 @@ import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSourceHa
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
 import ir::cache;
 import ir::cache::{CacheDecision, CacheRequest, CacheStore};
+import ir::codec::{encodeCheckedIRArtifact, decodeCheckedIRArtifact};
 import typecheck::{CheckedProgram, ResolvedSymbol};
 
 pub struct LinkedManagedProgram {
@@ -169,10 +170,9 @@ func runtimeArtifactFrame(name: string, value: string): string {
     return name.len().toString() + ":" + name + value.len().toString() + ":" + value;
 }
 
-// Shared request constructor for compiled runtime machine-code artifacts.
-// The driver supplies a source-derived compiler identity and CacheStore; this
-// module keeps target, runtime ABI, compiler identity, and selected runtime
-// sources in the cache key. The artifact payload is owned by the backend codec.
+// Shared request constructor for verified, lowered runtime IR artifacts.
+// Machine-code reuse needs function-section and relocation rebasing support;
+// this first codec skips runtime graph checking and lowering on a validated hit.
 pub func managedRuntimeArtifactRequest(runtimeRoot: string, target: string, compilerIdentity: string): Result<CacheRequest, string> {
     if compilerIdentity == "" { return Result.Err("managed linker: compiler identity is required for runtime artifacts"); }
     var compilerAbi = cache.compilerCacheIdentity(compilerIdentity);
@@ -195,7 +195,7 @@ pub func managedRuntimeArtifactRequest(runtimeRoot: string, target: string, comp
         return Result.Err("managed linker: runtime artifact contract digest failed");
     }
     return Result.Ok(CacheRequest {
-        kind: "managed-runtime-machine-code-v1",
+        kind: "managed-runtime-checked-ir-v1",
         unitId: "region-runtime",
         sourceDigest: sourceDigest.unwrap(),
         dependencyDigest: dependencyDigest.unwrap(),
@@ -203,7 +203,7 @@ pub func managedRuntimeArtifactRequest(runtimeRoot: string, target: string, comp
         runtimeAbi: abi,
         target: target,
         semanticFlags: "managed-runtime-v1",
-        optimization: "native-machine-code-v1",
+        optimization: "checked-ir-codec-v1",
         effectDigest: effect.unwrap(),
         layoutDigest: layout.unwrap(),
         inlineDigest: inline.unwrap(),
@@ -223,6 +223,53 @@ pub func storeManagedRuntimeArtifact(store: CacheStore, runtimeRoot: string, tar
     var request = managedRuntimeArtifactRequest(runtimeRoot, target, compilerIdentity);
     if request.isErr() { return Result.Err(request.unwrapErr()); }
     return cache.storeArtifact(store, request.unwrap(), payload);
+}
+
+func loadRegionRuntimeWithArtifact(runtimeRoot: string, stdRoot: string, enabled: bool,
+    store: CacheStore, compilerIdentity: string, target: string): Result<IRProgram, string> {
+    var root = effectiveRuntimeRoot(runtimeRoot);
+    if enabled {
+        var lookupResult = lookupManagedRuntimeArtifact(store, runtimeRoot, target, compilerIdentity);
+        if lookupResult.isOk() {
+            var decision = lookupResult.unwrap();
+            if decision.accepted {
+                var decoded = decodeCheckedIRArtifact(decision.payload);
+                if decoded.isOk() {
+                    var program = decoded.unwrap();
+                    var verification = verifyProgram(program);
+                    var forbidden = forbiddenRuntimeProgram(program);
+                    var required = requiredRuntimeModulesPresent(program, root);
+                    if verification.ok && forbidden == "" && required == "" {
+                        eprintln("REY_PHASE phase=runtime-artifact-hit");
+                        return Result.Ok(program);
+                    }
+                }
+                // A stale or malformed artifact must not block republishing a
+                // verified source fallback under the same request key.
+                var request = managedRuntimeArtifactRequest(runtimeRoot, target, compilerIdentity);
+                if request.isOk() {
+                    var invalidated = cache.invalidateArtifact(store, request.unwrap());
+                    if invalidated.isErr() {
+                        eprintln("REY_CACHE_RUNTIME status=disabled reason=" + invalidated.unwrapErr());
+                    }
+                }
+            }
+        }
+    }
+
+    var runtime = loadRegionRuntime(runtimeRoot, stdRoot);
+    if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
+    if enabled {
+        var program = runtime.unwrap();
+        var verification = verifyProgram(program);
+        if verification.ok && forbiddenRuntimeProgram(program) == ""
+            && requiredRuntimeModulesPresent(program, root) == "" {
+            var payload = encodeCheckedIRArtifact(program);
+            var stored = storeManagedRuntimeArtifact(store, runtimeRoot, target, compilerIdentity, payload);
+            if stored.isErr() { eprintln("REY_CACHE_RUNTIME status=disabled reason=" + stored.unwrapErr()); }
+        }
+    }
+    return runtime;
 }
 
 func embeddedRuntimeHasPath(sources: Vec<EmbeddedSource>, path: string): bool {
@@ -1146,7 +1193,9 @@ pub func buildRegionProgram(checked: CheckedProgram, runtimeRoot: string, stdRoo
     return lowered;
 }
 
-pub func buildCompletedRegionProgram(checked: CheckedProgram, runtimeRoot: string, stdRoot: string, promotionStress: bool): Result<IRProgram, string> {
+func buildCompletedRegionProgramInternal(checked: CheckedProgram, runtimeRoot: string, stdRoot: string,
+    promotionStress: bool, useRuntimeArtifact: bool, store: CacheStore,
+    compilerIdentity: string, target: string): Result<IRProgram, string> {
     if experimentalEscapeSummaryEnabled() && runtimeRoot != "" { return Result.Err("experimental escape summary requires the embedded runtime"); }
     retentionProfileActive = retentionProfileEnabled();
     retentionCopiedPayloadBytes = 0;
@@ -1156,7 +1205,12 @@ pub func buildCompletedRegionProgram(checked: CheckedProgram, runtimeRoot: strin
     if input.isErr() { return Result.Err(input.unwrapErr()); }
     retentionProfileIR("user_lowered", input.unwrap().program);
     var root = effectiveRuntimeRoot(runtimeRoot);
-    var runtime = loadRegionRuntime(runtimeRoot, stdRoot);
+    var runtime: Result<IRProgram, string> = Result.Err("managed runtime was not loaded");
+    if useRuntimeArtifact {
+        runtime = loadRegionRuntimeWithArtifact(runtimeRoot, stdRoot, true, store, compilerIdentity, target);
+    } else {
+        runtime = loadRegionRuntime(runtimeRoot, stdRoot);
+    }
     if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
     var linked = linkRegionRuntimeInternal(input.unwrap(), runtime.unwrap(), root, false);
     if linked.isErr() { return Result.Err(linked.unwrapErr()); }
@@ -1173,4 +1227,17 @@ pub func buildCompletedRegionProgram(checked: CheckedProgram, runtimeRoot: strin
     retentionProfileIR("region_lowered", lowered.unwrap());
     retentionProfileActive = false;
     return lowered;
+}
+
+pub func buildCompletedRegionProgram(checked: CheckedProgram, runtimeRoot: string, stdRoot: string, promotionStress: bool): Result<IRProgram, string> {
+    var emptyStore = CacheStore { root: "", buildId: "", maxBytes: 0, error: "", protectedKeys: [] };
+    return buildCompletedRegionProgramInternal(checked, runtimeRoot, stdRoot, promotionStress,
+        false, emptyStore, "", "");
+}
+
+pub func buildCompletedRegionProgramWithRuntimeArtifact(checked: CheckedProgram, runtimeRoot: string,
+    stdRoot: string, promotionStress: bool, store: CacheStore, compilerIdentity: string,
+    target: string): Result<IRProgram, string> {
+    return buildCompletedRegionProgramInternal(checked, runtimeRoot, stdRoot, promotionStress,
+        true, store, compilerIdentity, target);
 }

@@ -1,0 +1,545 @@
+// Bounded, canonical codec for verified IR artifacts persisted by the
+// managed runtime cache. Every scalar is a character-counted length frame;
+// string contents may therefore include separators, newlines, and UTF-8.
+import ir::{
+    IRProgram, IRFunction, BasicBlock, Instruction, Terminator, IRValue,
+    IRType, IRTypeKind, FunctionKey, FunctionSignature, EffectSummary,
+    SourceRef, CompareI64Predicate, InstructionKind, TerminatorKind, Fact, Escape
+};
+
+struct CodecReader {
+    pub data: string,
+    pub position: Vec<int>,
+    pub errors: Vec<string>,
+}
+
+func codecFail(reader: CodecReader, message: string): void {
+    if reader.errors.len() == 0 { reader.errors.push(message); }
+}
+
+func codecFrame(fields: Vec<string>, value: string): void {
+    fields.push(value.len().toString() + ":" + value);
+}
+
+func codecInt(fields: Vec<string>, value: int): void { codecFrame(fields, value.toString()); }
+
+func codecField(reader: CodecReader): string {
+    if reader.errors.len() > 0 { return ""; }
+    var position = reader.position[0];
+    var length = reader.data.len();
+    var digits = 0;
+    var count = 0;
+    while position < length {
+        var char = reader.data[position];
+        if char == ':' { break; }
+        var digit = int(char) - 48;
+        if digit < 0 || digit > 9 || count > (1073741824 - digit) / 10 {
+            codecFail(reader, "invalid IR artifact frame length");
+            return "";
+        }
+        count = count * 10 + digit;
+        digits += 1;
+        position += 1;
+    }
+    if digits == 0 || position >= length || reader.data[position] != ':' {
+        codecFail(reader, "truncated IR artifact frame length");
+        return "";
+    }
+    var start = position + 1;
+    if count > length - start {
+        codecFail(reader, "truncated IR artifact frame value");
+        return "";
+    }
+    reader.position.set(0, start + count);
+    return reader.data.slice(start, start + count);
+}
+
+func codecParseInt(text: string): Result<int, string> {
+    if text == "" { return Result.Err("empty integer frame"); }
+    var negative = text[0] == '-';
+    var start = 0;
+    if negative { start = 1; }
+    if start >= text.len() { return Result.Err("invalid integer frame"); }
+    var limit = -9223372036854775807;
+    if negative { limit = -9223372036854775807 - 1; }
+    var multiplyLimit = limit / 10;
+    var value = 0;
+    var index = start;
+    while index < text.len() {
+        var digit = int(text[index]) - 48;
+        if digit < 0 || digit > 9 || value < multiplyLimit { return Result.Err("invalid integer frame"); }
+        value *= 10;
+        if value < limit + digit { return Result.Err("integer frame overflow"); }
+        value -= digit;
+        index += 1;
+    }
+    if negative { return Result.Ok(value); }
+    return Result.Ok(-value);
+}
+
+func codecReadInt(reader: CodecReader): int {
+    var parsed = codecParseInt(codecField(reader));
+    if parsed.isErr() { codecFail(reader, parsed.unwrapErr()); return 0; }
+    return parsed.unwrap();
+}
+
+func codecReadCount(reader: CodecReader, maximum: int): int {
+    var value = codecReadInt(reader);
+    if value < 0 || value > maximum { codecFail(reader, "IR artifact collection length is out of range"); return 0; }
+    return value;
+}
+
+func codecReadIntList(reader: CodecReader): Vec<int> {
+    var count = codecReadCount(reader, 1000000);
+    var values: Vec<int> = [];
+    var index = 0;
+    while index < count && reader.errors.len() == 0 {
+        values.push(codecReadInt(reader));
+        index += 1;
+    }
+    return values;
+}
+
+func codecType(fields: Vec<string>, value: IRType): void { codecInt(fields, codecTypeCode(value.kind)); }
+func codecReadType(reader: CodecReader): IRType {
+    var code = codecReadInt(reader);
+    if code < 0 || code >= 5 { codecFail(reader, "invalid IR type tag"); code = 3; }
+    return IRType { kind: codecTypeFromCode(code) };
+}
+
+func codecSource(fields: Vec<string>, source: SourceRef): void {
+    codecFrame(fields, source.unitId);
+    codecInt(fields, source.start);
+    codecInt(fields, source.end);
+}
+func codecReadSource(reader: CodecReader): SourceRef {
+    var unitId = codecField(reader);
+    var start = codecReadInt(reader);
+    var end = codecReadInt(reader);
+    return SourceRef { unitId: unitId, start: start, end: end };
+}
+
+func codecValue(fields: Vec<string>, value: IRValue): void {
+    codecInt(fields, value.id);
+    codecType(fields, value.ty);
+}
+func codecReadValues(reader: CodecReader): Vec<IRValue> {
+    var count = codecReadCount(reader, 1000000);
+    var values: Vec<IRValue> = [];
+    var index = 0;
+    while index < count && reader.errors.len() == 0 {
+        var id = codecReadInt(reader);
+        var ty = codecReadType(reader);
+        values.push(IRValue { id: id, ty: ty });
+        index += 1;
+    }
+    return values;
+}
+func codecValues(fields: Vec<string>, values: Vec<IRValue>): void {
+    codecInt(fields, values.len());
+    var index = 0;
+    while index < values.len() { codecValue(fields, values[index]); index += 1; }
+}
+
+func codecSignature(fields: Vec<string>, signature: FunctionSignature): void {
+    codecInt(fields, signature.parameterTypes.len());
+    var index = 0;
+    while index < signature.parameterTypes.len() { codecType(fields, signature.parameterTypes[index]); index += 1; }
+    codecType(fields, signature.returnType);
+}
+func codecReadSignature(reader: CodecReader): FunctionSignature {
+    var count = codecReadCount(reader, 1000000);
+    var params: Vec<IRType> = [];
+    var index = 0;
+    while index < count && reader.errors.len() == 0 { params.push(codecReadType(reader)); index += 1; }
+    var returnType = codecReadType(reader);
+    return FunctionSignature { parameterTypes: params, returnType: returnType };
+}
+
+func codecEffect(fields: Vec<string>, effect: EffectSummary): void {
+    codecInt(fields, codecFactCode(effect.readsMemory));
+    codecInt(fields, codecFactCode(effect.writesMemory));
+    codecInt(fields, codecFactCode(effect.allocates));
+    codecInt(fields, codecFactCode(effect.mayBlock));
+    codecInt(fields, codecFactCode(effect.synchronizes));
+    codecInt(fields, codecFactCode(effect.unresolvedCallees));
+    codecInt(fields, effect.argumentEscapes.len());
+    var index = 0;
+    while index < effect.argumentEscapes.len() {
+        codecInt(fields, codecEscapeCode(effect.argumentEscapes[index]));
+        index += 1;
+    }
+    codecInt(fields, codecEscapeCode(effect.resultEscape));
+}
+func codecReadFact(reader: CodecReader): Fact {
+    var code = codecReadInt(reader);
+    if code < 0 || code >= 3 { codecFail(reader, "invalid IR effect fact"); code = 2; }
+    return codecFactFromCode(code);
+}
+func codecReadEscape(reader: CodecReader): Escape {
+    var code = codecReadInt(reader);
+    if code < 0 || code >= 3 { codecFail(reader, "invalid IR escape fact"); code = 2; }
+    return codecEscapeFromCode(code);
+}
+func codecReadEffect(reader: CodecReader): EffectSummary {
+    var reads = codecReadFact(reader);
+    var writes = codecReadFact(reader);
+    var allocates = codecReadFact(reader);
+    var blocks = codecReadFact(reader);
+    var synchronizes = codecReadFact(reader);
+    var unresolved = codecReadFact(reader);
+    var count = codecReadCount(reader, 1000000);
+    var escapes: Vec<Escape> = [];
+    var index = 0;
+    while index < count && reader.errors.len() == 0 { escapes.push(codecReadEscape(reader)); index += 1; }
+    var resultEscape = codecReadEscape(reader);
+    return EffectSummary {
+        readsMemory: reads, writesMemory: writes, allocates: allocates, mayBlock: blocks,
+        synchronizes: synchronizes, unresolvedCallees: unresolved,
+        argumentEscapes: escapes, resultEscape: resultEscape,
+    };
+}
+
+func codecReadInstruction(reader: CodecReader): Instruction {
+    var kindCode = codecReadInt(reader);
+    if kindCode < 0 || kindCode >= 44 { codecFail(reader, "invalid IR instruction tag"); kindCode = 0; }
+    var resultId = codecReadInt(reader);
+    var ty = codecReadType(reader);
+    var operands = codecReadIntList(reader);
+    var immediate = codecReadInt(reader);
+    var comparisonCode = codecReadInt(reader);
+    if comparisonCode < 0 || comparisonCode >= 6 { codecFail(reader, "invalid IR comparison tag"); comparisonCode = 0; }
+    var functionId = codecReadInt(reader);
+    var signature = codecReadSignature(reader);
+    var source = codecReadSource(reader);
+    return Instruction {
+        kind: codecInstructionFromCode(kindCode), resultId: resultId, ty: ty, operands: operands,
+        immediate: immediate, comparison: codecCompareFromCode(comparisonCode), functionId: functionId,
+        indirectSignature: signature, source: source,
+    };
+}
+func codecInstruction(fields: Vec<string>, instruction: Instruction): void {
+    codecInt(fields, codecInstructionCode(instruction.kind));
+    codecInt(fields, instruction.resultId);
+    codecType(fields, instruction.ty);
+    codecInt(fields, instruction.operands.len());
+    var index = 0;
+    while index < instruction.operands.len() { codecInt(fields, instruction.operands[index]); index += 1; }
+    codecInt(fields, instruction.immediate);
+    codecInt(fields, codecCompareCode(instruction.comparison));
+    codecInt(fields, instruction.functionId);
+    codecSignature(fields, instruction.indirectSignature);
+    codecSource(fields, instruction.source);
+}
+
+func codecReadTerminator(reader: CodecReader): Terminator {
+    var kindCode = codecReadInt(reader);
+    if kindCode < 0 || kindCode >= 4 { codecFail(reader, "invalid IR terminator tag"); kindCode = 0; }
+    var targetBlockId = codecReadInt(reader);
+    var targetArgs = codecReadIntList(reader);
+    var conditionValueId = codecReadInt(reader);
+    var trueTargetBlockId = codecReadInt(reader);
+    var trueArgs = codecReadIntList(reader);
+    var falseTargetBlockId = codecReadInt(reader);
+    var falseArgs = codecReadIntList(reader);
+    var valueId = codecReadInt(reader);
+    var source = codecReadSource(reader);
+    return Terminator {
+        kind: codecTerminatorFromCode(kindCode),
+        targetBlockId: targetBlockId, targetArgs: targetArgs,
+        conditionValueId: conditionValueId, trueTargetBlockId: trueTargetBlockId,
+        trueArgs: trueArgs, falseTargetBlockId: falseTargetBlockId,
+        falseArgs: falseArgs, valueId: valueId, source: source,
+    };
+}
+func codecTerminator(fields: Vec<string>, terminator: Terminator): void {
+    codecInt(fields, codecTerminatorCode(terminator.kind));
+    codecInt(fields, terminator.targetBlockId);
+    codecInt(fields, terminator.targetArgs.len());
+    var index = 0;
+    while index < terminator.targetArgs.len() { codecInt(fields, terminator.targetArgs[index]); index += 1; }
+    codecInt(fields, terminator.conditionValueId);
+    codecInt(fields, terminator.trueTargetBlockId);
+    codecInt(fields, terminator.trueArgs.len());
+    index = 0;
+    while index < terminator.trueArgs.len() { codecInt(fields, terminator.trueArgs[index]); index += 1; }
+    codecInt(fields, terminator.falseTargetBlockId);
+    codecInt(fields, terminator.falseArgs.len());
+    index = 0;
+    while index < terminator.falseArgs.len() { codecInt(fields, terminator.falseArgs[index]); index += 1; }
+    codecInt(fields, terminator.valueId);
+    codecSource(fields, terminator.source);
+}
+
+func codecReadBlock(reader: CodecReader): BasicBlock {
+    var id = codecReadInt(reader);
+    var params = codecReadValues(reader);
+    var instructionCount = codecReadCount(reader, 1000000);
+    var instructions: Vec<Instruction> = [];
+    var index = 0;
+    while index < instructionCount && reader.errors.len() == 0 {
+        instructions.push(codecReadInstruction(reader));
+        index += 1;
+    }
+    return BasicBlock { id: id, params: params, instructions: instructions, terminator: codecReadTerminator(reader) };
+}
+func codecBlock(fields: Vec<string>, block: BasicBlock): void {
+    codecInt(fields, block.id);
+    codecValues(fields, block.params);
+    codecInt(fields, block.instructions.len());
+    var index = 0;
+    while index < block.instructions.len() { codecInstruction(fields, block.instructions[index]); index += 1; }
+    codecTerminator(fields, block.terminator);
+}
+
+func codecReadFunction(reader: CodecReader): IRFunction {
+    var id = codecReadInt(reader);
+    var moduleName = codecField(reader);
+    var owner = codecField(reader);
+    var functionName = codecField(reader);
+    var key = FunctionKey { module: moduleName, owner: owner, name: functionName };
+    var signature = codecReadSignature(reader);
+    var params = codecReadValues(reader);
+    var effects = codecReadEffect(reader);
+    var blockCount = codecReadCount(reader, 1000000);
+    var blocks: Vec<BasicBlock> = [];
+    var index = 0;
+    while index < blockCount && reader.errors.len() == 0 {
+        blocks.push(codecReadBlock(reader));
+        index += 1;
+    }
+    return IRFunction { id: id, key: key, signature: signature, parameters: params, blocks: blocks, effects: effects };
+}
+func codecFunction(fields: Vec<string>, function: IRFunction): void {
+    codecInt(fields, function.id);
+    codecFrame(fields, function.key.module);
+    codecFrame(fields, function.key.owner);
+    codecFrame(fields, function.key.name);
+    codecSignature(fields, function.signature);
+    codecValues(fields, function.parameters);
+    codecEffect(fields, function.effects);
+    codecInt(fields, function.blocks.len());
+    var index = 0;
+    while index < function.blocks.len() { codecBlock(fields, function.blocks[index]); index += 1; }
+}
+
+func codecJoin(fields: Vec<string>): string {
+    while fields.len() > 1 {
+        var next: Vec<string> = [];
+        var index = 0;
+        while index < fields.len() {
+            if index + 1 < fields.len() { next.push(fields[index] + fields[index + 1]); }
+            else { next.push(fields[index]); }
+            index += 2;
+        }
+        fields = next;
+    }
+    if fields.len() == 0 { return ""; }
+    return fields[0];
+}
+
+pub func encodeCheckedIRArtifact(program: IRProgram): string {
+    var fields: Vec<string> = [];
+    codecInt(fields, program.entryFunctionId);
+    codecInt(fields, program.functions.len());
+    var index = 0;
+    while index < program.functions.len() { codecFunction(fields, program.functions[index]); index += 1; }
+    return "rey-checked-ir-artifact-v1\n" + codecJoin(fields);
+}
+
+pub func decodeCheckedIRArtifact(payload: string): Result<IRProgram, string> {
+    var marker = "rey-checked-ir-artifact-v1\n";
+    if !payload.startsWith(marker) || payload.len() > 1073741824 {
+        return Result.Err("managed linker: runtime IR artifact envelope is invalid");
+    }
+    var errors: Vec<string> = [];
+    var reader = CodecReader { data: payload.slice(marker.len(), payload.len()), position: [0], errors: errors };
+    var entry = codecReadInt(reader);
+    var functionCount = codecReadCount(reader, 1000000);
+    var functions: Vec<IRFunction> = [];
+    var index = 0;
+    while index < functionCount && reader.errors.len() == 0 {
+        functions.push(codecReadFunction(reader));
+        index += 1;
+    }
+    if reader.errors.len() > 0 { return Result.Err("managed linker: " + reader.errors[0]); }
+    if reader.position[0] != reader.data.len() { return Result.Err("managed linker: trailing bytes in runtime IR artifact"); }
+    var program = IRProgram { entryFunctionId: entry, functions: functions };
+    if encodeCheckedIRArtifact(program) != payload { return Result.Err("managed linker: non-canonical runtime IR artifact"); }
+    return Result.Ok(program);
+}
+
+// Enum mappings are generated from ir/main.rey's declaration order and are
+// checked against the active declarations during decode.
+func codecTypeCode(value: IRTypeKind): int {
+    if value == IRTypeKind::I64 { return 0; }
+    if value == IRTypeKind::Bool { return 1; }
+    if value == IRTypeKind::F64 { return 2; }
+    if value == IRTypeKind::Void { return 3; }
+    if value == IRTypeKind::RawAddress { return 4; }
+    return -1;
+}
+func codecTypeFromCode(value: int): IRTypeKind {
+    if value == 0 { return IRTypeKind::I64; }
+    if value == 1 { return IRTypeKind::Bool; }
+    if value == 2 { return IRTypeKind::F64; }
+    if value == 3 { return IRTypeKind::Void; }
+    if value == 4 { return IRTypeKind::RawAddress; }
+    return IRTypeKind::I64;
+}
+
+func codecInstructionCode(value: InstructionKind): int {
+    if value == InstructionKind::ConstI64 { return 0; }
+    if value == InstructionKind::ConstBool { return 1; }
+    if value == InstructionKind::ConstF64 { return 2; }
+    if value == InstructionKind::NegF64 { return 3; }
+    if value == InstructionKind::AddF64 { return 4; }
+    if value == InstructionKind::SubF64 { return 5; }
+    if value == InstructionKind::MulF64 { return 6; }
+    if value == InstructionKind::DivF64 { return 7; }
+    if value == InstructionKind::RemF64 { return 8; }
+    if value == InstructionKind::CompareF64 { return 9; }
+    if value == InstructionKind::I64ToF64 { return 10; }
+    if value == InstructionKind::F64ToI64Checked { return 11; }
+    if value == InstructionKind::SignBitF64 { return 12; }
+    if value == InstructionKind::AddCheckedI64 { return 13; }
+    if value == InstructionKind::CompareI64 { return 14; }
+    if value == InstructionKind::Call { return 15; }
+    if value == InstructionKind::FunctionRef { return 16; }
+    if value == InstructionKind::CallIndirect { return 17; }
+    if value == InstructionKind::SubCheckedI64 { return 18; }
+    if value == InstructionKind::MulCheckedI64 { return 19; }
+    if value == InstructionKind::DivCheckedI64 { return 20; }
+    if value == InstructionKind::RemCheckedI64 { return 21; }
+    if value == InstructionKind::CompareBool { return 22; }
+    if value == InstructionKind::RawNull { return 23; }
+    if value == InstructionKind::RawMap { return 24; }
+    if value == InstructionKind::RawUnmap { return 25; }
+    if value == InstructionKind::RawOffset { return 26; }
+    if value == InstructionKind::RawLoadI64 { return 27; }
+    if value == InstructionKind::RawStoreI64 { return 28; }
+    if value == InstructionKind::RawLoadF64 { return 29; }
+    if value == InstructionKind::RawStoreF64 { return 30; }
+    if value == InstructionKind::RawLoadByte { return 31; }
+    if value == InstructionKind::RawStoreByte { return 32; }
+    if value == InstructionKind::RawEqual { return 33; }
+    if value == InstructionKind::RawLoadAddress { return 34; }
+    if value == InstructionKind::RawStoreAddress { return 35; }
+    if value == InstructionKind::RawFail { return 36; }
+    if value == InstructionKind::RawFromInt { return 37; }
+    if value == InstructionKind::RawToInt { return 38; }
+    if value == InstructionKind::RawSyscall { return 39; }
+    if value == InstructionKind::RawHostSyscall { return 40; }
+    if value == InstructionKind::RawArgCount { return 41; }
+    if value == InstructionKind::RawArg { return 42; }
+    if value == InstructionKind::SqrtF64 { return 43; }
+    return -1;
+}
+func codecInstructionFromCode(value: int): InstructionKind {
+    if value == 0 { return InstructionKind::ConstI64; }
+    if value == 1 { return InstructionKind::ConstBool; }
+    if value == 2 { return InstructionKind::ConstF64; }
+    if value == 3 { return InstructionKind::NegF64; }
+    if value == 4 { return InstructionKind::AddF64; }
+    if value == 5 { return InstructionKind::SubF64; }
+    if value == 6 { return InstructionKind::MulF64; }
+    if value == 7 { return InstructionKind::DivF64; }
+    if value == 8 { return InstructionKind::RemF64; }
+    if value == 9 { return InstructionKind::CompareF64; }
+    if value == 10 { return InstructionKind::I64ToF64; }
+    if value == 11 { return InstructionKind::F64ToI64Checked; }
+    if value == 12 { return InstructionKind::SignBitF64; }
+    if value == 13 { return InstructionKind::AddCheckedI64; }
+    if value == 14 { return InstructionKind::CompareI64; }
+    if value == 15 { return InstructionKind::Call; }
+    if value == 16 { return InstructionKind::FunctionRef; }
+    if value == 17 { return InstructionKind::CallIndirect; }
+    if value == 18 { return InstructionKind::SubCheckedI64; }
+    if value == 19 { return InstructionKind::MulCheckedI64; }
+    if value == 20 { return InstructionKind::DivCheckedI64; }
+    if value == 21 { return InstructionKind::RemCheckedI64; }
+    if value == 22 { return InstructionKind::CompareBool; }
+    if value == 23 { return InstructionKind::RawNull; }
+    if value == 24 { return InstructionKind::RawMap; }
+    if value == 25 { return InstructionKind::RawUnmap; }
+    if value == 26 { return InstructionKind::RawOffset; }
+    if value == 27 { return InstructionKind::RawLoadI64; }
+    if value == 28 { return InstructionKind::RawStoreI64; }
+    if value == 29 { return InstructionKind::RawLoadF64; }
+    if value == 30 { return InstructionKind::RawStoreF64; }
+    if value == 31 { return InstructionKind::RawLoadByte; }
+    if value == 32 { return InstructionKind::RawStoreByte; }
+    if value == 33 { return InstructionKind::RawEqual; }
+    if value == 34 { return InstructionKind::RawLoadAddress; }
+    if value == 35 { return InstructionKind::RawStoreAddress; }
+    if value == 36 { return InstructionKind::RawFail; }
+    if value == 37 { return InstructionKind::RawFromInt; }
+    if value == 38 { return InstructionKind::RawToInt; }
+    if value == 39 { return InstructionKind::RawSyscall; }
+    if value == 40 { return InstructionKind::RawHostSyscall; }
+    if value == 41 { return InstructionKind::RawArgCount; }
+    if value == 42 { return InstructionKind::RawArg; }
+    if value == 43 { return InstructionKind::SqrtF64; }
+    return InstructionKind::ConstI64;
+}
+
+func codecTerminatorCode(value: TerminatorKind): int {
+    if value == TerminatorKind::Invalid { return 0; }
+    if value == TerminatorKind::Jump { return 1; }
+    if value == TerminatorKind::Branch { return 2; }
+    if value == TerminatorKind::Return { return 3; }
+    return -1;
+}
+func codecTerminatorFromCode(value: int): TerminatorKind {
+    if value == 0 { return TerminatorKind::Invalid; }
+    if value == 1 { return TerminatorKind::Jump; }
+    if value == 2 { return TerminatorKind::Branch; }
+    if value == 3 { return TerminatorKind::Return; }
+    return TerminatorKind::Invalid;
+}
+
+func codecCompareCode(value: CompareI64Predicate): int {
+    if value == CompareI64Predicate::Eq { return 0; }
+    if value == CompareI64Predicate::Ne { return 1; }
+    if value == CompareI64Predicate::Slt { return 2; }
+    if value == CompareI64Predicate::Sle { return 3; }
+    if value == CompareI64Predicate::Sgt { return 4; }
+    if value == CompareI64Predicate::Sge { return 5; }
+    return -1;
+}
+func codecCompareFromCode(value: int): CompareI64Predicate {
+    if value == 0 { return CompareI64Predicate::Eq; }
+    if value == 1 { return CompareI64Predicate::Ne; }
+    if value == 2 { return CompareI64Predicate::Slt; }
+    if value == 3 { return CompareI64Predicate::Sle; }
+    if value == 4 { return CompareI64Predicate::Sgt; }
+    if value == 5 { return CompareI64Predicate::Sge; }
+    return CompareI64Predicate::Eq;
+}
+
+func codecFactCode(value: Fact): int {
+    if value == Fact::No { return 0; }
+    if value == Fact::Yes { return 1; }
+    if value == Fact::Unknown { return 2; }
+    return -1;
+}
+func codecFactFromCode(value: int): Fact {
+    if value == 0 { return Fact::No; }
+    if value == 1 { return Fact::Yes; }
+    if value == 2 { return Fact::Unknown; }
+    return Fact::No;
+}
+
+func codecEscapeCode(value: Escape): int {
+    if value == Escape::NoEscape { return 0; }
+    if value == Escape::MayEscape { return 1; }
+    if value == Escape::Unknown { return 2; }
+    return -1;
+}
+func codecEscapeFromCode(value: int): Escape {
+    if value == 0 { return Escape::NoEscape; }
+    if value == 1 { return Escape::MayEscape; }
+    if value == 2 { return Escape::Unknown; }
+    return Escape::NoEscape;
+}
+
