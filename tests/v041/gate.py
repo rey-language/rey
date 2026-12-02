@@ -216,6 +216,7 @@ def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
         source = temp / "cache-reuse.rey"
         source.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
         cache_dir = temp / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
         cold_path = temp / "cold-image"
         cold = _cache_build(args.candidate, source, cold_path, cache_dir)
         if cold["status"] != "miss":
@@ -264,6 +265,7 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         source = temp / "cache-invalidation.rey"
         source.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
         cache_dir = temp / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
         builds: dict[str, dict[str, Any]] = {}
 
         first_path = temp / "cold-image"
@@ -280,7 +282,7 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
             raise AssertionError("cached trap image differs from fresh trap image")
 
         key = builds["warm"]["key"]
-        record = cache_dir / "objects" / key[:2] / f"{key}.record"
+        record = cache_dir / f"{key}.record"
         damaged = record.read_bytes()
         record.write_bytes(b"corrupt" + damaged[7:])
         repaired_path = temp / "repaired-image"

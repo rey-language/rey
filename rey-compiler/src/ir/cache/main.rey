@@ -11,20 +11,6 @@ func cachePathJoin(parent: string, child: string): string {
     return parent + "/" + child;
 }
 
-func cachePathDirname(path: string): string {
-    var clean = path;
-    while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
-    var index = clean.len() - 1;
-    while index >= 0 {
-        if clean.slice(index, index + 1) == "/" {
-            if index == 0 { return "/"; }
-            return clean.slice(0, index);
-        }
-        index -= 1;
-    }
-    return ".";
-}
-
 func cachePathBasename(path: string): string {
     var clean = path;
     while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
@@ -34,15 +20,6 @@ func cachePathBasename(path: string): string {
         index -= 1;
     }
     return clean;
-}
-
-func cacheMakeDirectories(path: string) {
-    var clean = path;
-    while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
-    if clean == "" || clean == "." || clean == "/" { return; }
-    var parent = cachePathDirname(clean);
-    if parent != clean { cacheMakeDirectories(parent); }
-    mkdir(clean);
 }
 
 // Cache records carry their own identity and payload digests. Copying a
@@ -278,12 +255,7 @@ pub func openStore(root: string, buildId: string, maxBytes: int): Result<CacheSt
     if root == "" || root.contains("\n") { return Result.Err("incremental cache: root is empty"); }
     if !safeBuildId(buildId) { return Result.Err("incremental cache: build id must be a single path segment"); }
     if maxBytes < 1 { return Result.Err("incremental cache: byte budget must be positive"); }
-    cacheMakeDirectories(root);
-    cacheMakeDirectories(cachePathJoin(root, "objects"));
-    cacheMakeDirectories(cachePathJoin(root, "staging"));
-    cacheMakeDirectories(cachePathJoin(root, "quarantine"));
-    cacheMakeDirectories(cachePathJoin(cachePathJoin(root, "builds"), buildId));
-    var marker = cachePathJoin(cachePathJoin(cachePathJoin(root, "builds"), buildId), "open");
+    var marker = cachePathJoin(root, "builds-" + buildId + "-open");
     writeFile(marker, buildId + "\n");
     if readFile(marker) != buildId + "\n" { return Result.Err("incremental cache: could not record the build marker"); }
     var none: Vec<string> = Vec.new();
@@ -291,7 +263,7 @@ pub func openStore(root: string, buildId: string, maxBytes: int): Result<CacheSt
 }
 
 func objectPath(store: CacheStore, key: string): string {
-    return cachePathJoin(cachePathJoin(cachePathJoin(store.root, "objects"), key.slice(0, 2)), key + ".record");
+    return cachePathJoin(store.root, key + ".record");
 }
 
 pub func artifactPath(store: CacheStore, key: string): string { return objectPath(store, key); }
@@ -418,9 +390,7 @@ func encodeRecord(artifact: CacheArtifact, key: string, payloadDigest: string): 
 
 func quarantinePath(store: CacheStore, path: string): void {
     if !fileExists(path) { return; }
-    var dir = cachePathJoin(cachePathJoin(store.root, "quarantine"), store.buildId);
-    cacheMakeDirectories(dir);
-    var dest = cachePathJoin(dir, cachePathBasename(path));
+    var dest = cachePathJoin(store.root, "quarantine-" + store.buildId + "-" + cachePathBasename(path));
     if fileExists(dest) { deleteFile(dest); }
     cacheMoveFile(path, dest);
     if fileExists(path) { deleteFile(path); }
@@ -457,8 +427,7 @@ func nextSequence(store: CacheStore): Result<int, string> {
     }
     if current == 9223372036854775807 { return Result.Err("incremental cache: sequence space is exhausted"); }
     var next = current + 1;
-    var temp = cachePathJoin(cachePathJoin(cachePathJoin(store.root, "staging"), store.buildId), "sequence-" + next.toString() + ".partial");
-    cacheMakeDirectories(cachePathDirname(temp));
+    var temp = cachePathJoin(store.root, "staging-" + store.buildId + "-sequence-" + next.toString() + ".partial");
     writeFile(temp, next.toString() + "\n");
     if readFile(temp) != next.toString() + "\n" { return Result.Err("incremental cache: sequence write was not durable"); }
     cacheMoveFile(temp, path);
@@ -488,17 +457,14 @@ func isProtected(store: CacheStore, key: string): bool {
 
 struct StoredSize { pub key: string, pub sequence: int, pub bytes: int, }
 
-func collectSizes(store: CacheStore, sizes: Vec<StoredSize>, dir: string, depth: int): Result<bool, string> {
-    if depth > 4 { return Result.Ok(true); }
-    var names = listDir(dir);
+func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, string> {
+    var names = listDir(store.root);
     var i = 0;
     while i < names.len() {
         if sizes.len() > 100000 { return Result.Err("incremental cache: object directory exceeds the scan bound"); }
-        var path = cachePathJoin(dir, names[i]);
-        if depth == 0 && isHex(names[i], 2) {
-            var nested = collectSizes(store, sizes, path, depth + 1);
-            if nested.isErr() { return nested; }
-        } else if depth == 1 && names[i].endsWith(".record") && fileExists(path) {
+        var path = cachePathJoin(store.root, names[i]);
+        if names[i].len() == 71 && names[i].endsWith(".record")
+            && isHex(names[i].slice(0, 64), 64) && fileExists(path) {
             var text = readFile(path);
             var parsed = parseRecord(text);
             if parsed.isErr() {
@@ -518,7 +484,7 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>, dir: string, depth:
 
 pub func prune(store: CacheStore): Result<int, string> {
     var sizes: Vec<StoredSize> = Vec.new();
-    var collected = collectSizes(store, sizes, cachePathJoin(store.root, "objects"), 0);
+    var collected = collectSizes(store, sizes);
     if collected.isErr() { return Result.Err(collected.unwrapErr()); }
     var total = 0;
     var i = 0;
@@ -573,15 +539,12 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     if sequence.isErr() { return Result.Err(sequence.unwrapErr()); }
     var artifact = CacheArtifact { request: request, payload: payload, sequence: sequence.unwrap() };
     var encoded = encodeRecord(artifact, key, payloadDigest.unwrap());
-    var stageDir = cachePathJoin(cachePathJoin(store.root, "staging"), store.buildId);
-    cacheMakeDirectories(stageDir);
-    var temp = cachePathJoin(stageDir, key + "-" + sequence.unwrap().toString() + ".partial");
+    var temp = cachePathJoin(store.root, "staging-" + store.buildId + "-" + key + "-" + sequence.unwrap().toString() + ".partial");
     writeFile(temp, encoded);
     if !fileExists(temp) || readFile(temp) != encoded {
         if fileExists(temp) { deleteFile(temp); }
         return Result.Err("incremental cache: staged record did not match the bytes just written");
     }
-    cacheMakeDirectories(cachePathDirname(path));
     cacheMoveFile(temp, path);
     if !fileExists(path) || readFile(path) != encoded {
         if fileExists(path) { deleteFile(path); }
@@ -1096,7 +1059,6 @@ func publishText(finalPath: string, text: string): Result<bool, string> {
     var digest = digestText(text);
     if digest.isErr() { return Result.Err("incremental cache: " + digest.unwrapErr()); }
     var temp = finalPath + ".partial-" + digest.unwrap();
-    cacheMakeDirectories(cachePathDirname(finalPath));
     writeFile(temp, text);
     if !fileExists(temp) || readFile(temp) != text {
         if fileExists(temp) { deleteFile(temp); }
