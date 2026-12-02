@@ -9,9 +9,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Callable
 
@@ -182,26 +184,101 @@ def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
     result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
     return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
 
+def _capture_build(command: list[str], timeout: int = 180) -> dict[str, Any]:
+    started = time.perf_counter()
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, bufsize=1, env={
+            **{key: value for key, value in os.environ.items() if key != "REY_MEM_STATS"},
+            "REY_COMPILER_RETENTION_PROFILE": "1",
+        },
+    )
+    stderr_lines: list[str] = []
+    phase_events: list[dict[str, Any]] = []
+
+    def drain_stderr() -> None:
+        assert process.stderr is not None
+        for line in process.stderr:
+            elapsed = time.perf_counter() - started
+            stderr_lines.append(line)
+            if line.startswith(("REY_PHASE ", "REY_RETENTION ", "REY_CACHE ", "REY_CACHE_INDEX ")):
+                phase_events.append({"elapsed_s": elapsed, "event": line.strip()})
+
+    stderr_reader = threading.Thread(target=drain_stderr, daemon=True)
+    stderr_reader.start()
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        stderr_reader.join()
+        if process.stdout is not None:
+            process.stdout.read()
+        raise
+    stderr_reader.join()
+    stdout = process.stdout.read() if process.stdout is not None else ""
+    stderr = "".join(stderr_lines)
+    phase_markers = [
+        (event["elapsed_s"], event["event"].split("phase=", 1)[1])
+        for event in phase_events if event["event"].startswith("REY_PHASE phase=")
+    ]
+    intervals = [
+        {"from": before_name, "to": after_name, "elapsed_s": round(after_time - before_time, 6)}
+        for (before_time, before_name), (after_time, after_name)
+        in zip(phase_markers, phase_markers[1:])
+    ]
+    return {
+        "returncode": returncode,
+        "stdout": stdout,
+        "stderr": stderr,
+        "elapsed_s": time.perf_counter() - started,
+        "phase_events": phase_events,
+        "phase_intervals": intervals,
+    }
+
 def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
                  target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
     command = [candidate, "build", str(source), "-o", str(output), "--target", target,
                "--cache-dir", str(cache_dir), *extra]
-    started = time.perf_counter()
-    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
-    elapsed = time.perf_counter() - started
-    if result.returncode != 0:
+    result = _capture_build(command)
+    if result["returncode"] != 0:
         raise RuntimeError(
-            f"compiler failed ({result.returncode}): {' '.join(command)}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            f"compiler failed ({result['returncode']}): {' '.join(command)}\n"
+            f"stdout:\n{result['stdout']}\nstderr:\n{result['stderr']}"
         )
-    cache_lines = [line for line in result.stderr.splitlines() if line.startswith("REY_CACHE status=")]
+    cache_lines = [line for line in result["stderr"].splitlines() if line.startswith("REY_CACHE status=")]
     if not cache_lines:
-        raise RuntimeError(f"compiler omitted REY_CACHE status: {result.stderr}")
+        raise RuntimeError(f"compiler omitted REY_CACHE status: {result['stderr']}")
     fields = dict(item.split("=", 1) for item in cache_lines[0].split()[1:] if "=" in item)
-    return {"elapsed_s": elapsed, "command": command, "stdout": result.stdout,
-            "stderr": result.stderr, "status": fields.get("status"),
+    return {"elapsed_s": result["elapsed_s"], "command": command, "stdout": result["stdout"],
+            "stderr": result["stderr"], "status": fields.get("status"),
             "reason": fields.get("reason"), "key": fields.get("key"),
+            "phase_events": result["phase_events"], "phase_intervals": result["phase_intervals"],
             "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
+
+
+def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="rey-compile-time-") as temp_name:
+        temp = Path(temp_name)
+        source = temp / "scalar.rey"
+        source.write_text("func value(): int { return 41; }\nfunc main(): void { var result = value(); }\n", encoding="utf-8")
+        cache_dir = temp / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cold = _cache_build(args.candidate, source, temp / "cold-image", cache_dir)
+        warm = _cache_build(args.candidate, source, temp / "warm-image", cache_dir)
+        source.write_text(source.read_text(encoding="utf-8").replace("return 41;", "return 42;"), encoding="utf-8")
+        edited = _cache_build(args.candidate, source, temp / "edited-image", cache_dir)
+        times = [cold["elapsed_s"], warm["elapsed_s"], edited["elapsed_s"]]
+        median = statistics.median(times)
+        states = [cold["status"], warm["status"], edited["status"]]
+        return {
+            "passed": states == ["miss", "hit", "miss"] and median < 10.0,
+            "cold_s": cold["elapsed_s"], "warm_s": warm["elapsed_s"],
+            "edit_s": edited["elapsed_s"], "median_s": median,
+            "under_10_s_median": median < 10.0, "cache_states": states,
+            "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"], "edit": edited["phase_events"]},
+            "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"], "edit": edited["phase_intervals"]},
+        }
 
 
 def _run_native_image(path: Path) -> dict[str, Any]:
@@ -255,7 +332,11 @@ def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
                 "edit_s": edited["elapsed_s"], "edited_warm_s": edited_warm["elapsed_s"],
                 "cold_image_sha256": cold["image_sha256"], "warm_image_sha256": warm["image_sha256"],
                 "edited_image_sha256": edited["image_sha256"], "edited_warm_image_sha256": edited_warm["image_sha256"],
-                "cache_states": [cold["status"], warm["status"], edited["status"], edited_warm["status"]]}
+                "cache_states": [cold["status"], warm["status"], edited["status"], edited_warm["status"]],
+                "phase_events": {"cold": cold["phase_events"], "warm": warm["phase_events"],
+                                 "edit": edited["phase_events"], "edited_warm": edited_warm["phase_events"]},
+                "phase_intervals": {"cold": cold["phase_intervals"], "warm": warm["phase_intervals"],
+                                    "edit": edited["phase_intervals"], "edited_warm": edited_warm["phase_intervals"]}}
 
 
 def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
@@ -351,6 +432,7 @@ GATES: dict[str, list[tuple[str, Case]]] = {
     "g1": [
         ("lexer-parity", case_lexer_parity),
         ("allocator-modes", case_allocator_modes),
+        ("compile-time", case_compile_time),
         ("cache-reuse", case_cache_reuse),
         ("cache-invalidation", case_cache_invalidation),
     ],
