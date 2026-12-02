@@ -1,6 +1,6 @@
 // Pure Mach-O and ELF images for the first scalar AArch64 target.
 import native::arm64::{Arm64Code};
-import native::bytes::{appendU32Be, appendU32Le, appendU64Le, sha256};
+import native::bytes::{appendU32Be, appendU32Le, appendU64Le, sha256, sha256Range};
 
 func imageError(message: string): string { return "native image: " + message; }
 
@@ -228,9 +228,7 @@ func appendCodeDirectory(text: Vec<int>, textSize: int, executableLimit: int, pa
     var page = 0;
     loop {
         if page >= pageCount { break; }
-        var pageBytes: Vec<int> = Vec.new();
-        appendRange(pageBytes, text, page * 4096, 4096);
-        var digestResult: Result<Vec<int>, string> = sha256(pageBytes);
+        var digestResult: Result<Vec<int>, string> = sha256Range(text, page * 4096, 4096);
         if digestResult.isErr() { return Result.Err("cannot hash Mach-O code page: " + digestResult.unwrapErr()); }
         var digest = digestResult.unwrap();
         if digest.len() != 32 { return Result.Err("SHA-256 returned an invalid digest length"); }

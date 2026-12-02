@@ -17,6 +17,7 @@ import native::x64::{X64Code, X64Image, X64FunctionOffset, PackedX64Code, X64Reg
 import native::image::x64::{buildElfX64Owned, buildElfX64HeaderForLength, buildMachOX64};
 import native::image::pe::{buildPeX64};
 import native::output::{writeCheckedCompilerOutputBytes, writeVerifiedCompilerOutputBytes, writeVerifiedCompilerOutputPackedSegments, writeVerifiedCompilerOutputs};
+import native::bytes::{byteString};
 import native::packed::{PackedBuffer, packedBufferTryLength};
 import native::target::{TargetDesc, describeTarget, targetAbiIdentity};
 import ir::optimize::pipeline::{activePassOrderText, optimizeProgramPrefix};
@@ -387,96 +388,19 @@ func validateSourceIndex(index: CacheSourceIndex, entryPath: string): bool {
     return hasEntry;
 }
 
-func imageHexByte(value: int): string {
-    var digits = "0123456789abcdef";
-    return string(digits[value / 16]) + string(digits[value % 16]);
-}
-
-func imageJoinPieces(pieces: Vec<string>): string {
-    while pieces.len() > 1 {
-        var next: Vec<string> = [];
-        var index = 0;
-        while index < pieces.len() {
-            if index + 1 < pieces.len() { next.push(pieces[index] + pieces[index + 1]); }
-            else { next.push(pieces[index]); }
-            index += 2;
-        }
-        pieces = next;
-    }
-    if pieces.len() == 0 { return ""; }
-    return pieces[0];
-}
-
-func imageHexChunk(bytes: Vec<int>, pairs: Vec<string>, start: int, count: int): string {
-    var pieces: Vec<string> = [];
-    var offset = 0;
-    while offset < count {
-        var group: Vec<string> = [];
-        var groupCount = 0;
-        while groupCount < 64 && offset < count {
-            group.push(pairs[bytes[start + offset]]);
-            groupCount += 1;
-            offset += 1;
-        }
-        pieces.push(imageJoinPieces(group));
-    }
-    return imageJoinPieces(pieces);
-}
-
-func encodeCachedImage(bytes: Vec<int>): string {
-    var pairs: Vec<string> = [];
-    var value = 0;
-    while value < 256 {
-        pairs.push(imageHexByte(value));
-        value += 1;
-    }
-    var chunks: Vec<string> = [];
-    var i = 0;
-    while i < bytes.len() {
-        var count = 4096;
-        if i + count > bytes.len() { count = bytes.len() - i; }
-        chunks.push(imageHexChunk(bytes, pairs, i, count));
-        i += count;
-    }
-    return "rey-image-cache 1\n" + bytes.len().toString() + "\n" + imageJoinPieces(chunks);
-}
-
-func decimalDigits(text: string): bool {
-    if text == "" { return false; }
-    var i = 0;
-    while i < text.len() {
-        var value = int(text[i]);
-        if value < 48 || value > 57 { return false; }
-        i += 1;
-    }
-    return true;
-}
-
-func imageHexNibbleAt(value: string, index: int): int {
-    var byte = int(value[index]);
-    if byte >= 48 && byte <= 57 { return byte - 48; }
-    if byte >= 97 && byte <= 102 { return byte - 87; }
-    return -1;
+func encodeCachedImage(bytes: Vec<int>): Result<string, string> {
+    return byteString(bytes);
 }
 
 func decodeCachedImage(payload: string): Result<Vec<int>, string> {
-    if !payload.startsWith("rey-image-cache 1\n") { return Result.Err("image cache format"); }
-    var countStart = "rey-image-cache 1\n".len();
-    var countEnd = countStart;
-    while countEnd < payload.len() && int(payload[countEnd]) != 10 { countEnd += 1; }
-    if countEnd >= payload.len() { return Result.Err("image cache length"); }
-    var countText = payload.slice(countStart, countEnd);
-    if !decimalDigits(countText) { return Result.Err("image cache length"); }
-    var count = countText.toInt();
-    var hexStart = countEnd + 1;
-    if count < 1 || count > 536870912 || payload.len() - hexStart != count * 2 { return Result.Err("image cache size"); }
+    var count = payload.len();
+    if count < 64 || count > 536870912 { return Result.Err("image cache size"); }
     var bytes: Vec<int> = [];
     var i = 0;
     while i < count {
-        var high = imageHexNibbleAt(payload, hexStart + i * 2);
-        var low = imageHexNibbleAt(payload, hexStart + i * 2 + 1);
-        if high < 0 || low < 0 { return Result.Err("image cache byte encoding"); }
-        bytes.push(high * 16 + low);
+        var value = int(payload[i]);
+        if value < 0 || value > 255 { return Result.Err("image cache byte encoding"); }
+        bytes.push(value);
         i += 1;
     }
     return Result.Ok(bytes);
@@ -492,12 +416,17 @@ func validCachedImage(bytes: Vec<int>, target: string): bool {
     if target == "windows-x64" {
         if bytes.len() < 64 || bytes[0] != 77 || bytes[1] != 90 { return false; }
         var peOffset = bytes[60] + bytes[61] * 256 + bytes[62] * 65536 + bytes[63] * 16777216;
-        return peOffset >= 64 && peOffset <= bytes.len() - 4
+        return peOffset >= 64 && peOffset <= bytes.len() - 24
             && bytes[peOffset] == 80 && bytes[peOffset + 1] == 69
-            && bytes[peOffset + 2] == 0 && bytes[peOffset + 3] == 0;
+            && bytes[peOffset + 2] == 0 && bytes[peOffset + 3] == 0
+            && bytes[peOffset + 4] == 100 && bytes[peOffset + 5] == 134;
     }
     if target == "darwin-x64" || target == "darwin-arm64" {
-        return bytes.len() >= 32 && bytes[0] == 207 && bytes[1] == 250 && bytes[2] == 237 && bytes[3] == 254;
+        if bytes.len() < 32 || bytes[0] != 207 || bytes[1] != 250 || bytes[2] != 237 || bytes[3] != 254 { return false; }
+        if target == "darwin-x64" {
+            return bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 1;
+        }
+        return bytes[4] == 12 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 1;
     }
     return false;
 }
@@ -846,6 +775,12 @@ func main(): void {
             eprintln("register plan stats report failed exact readback"); exit(1); return;
         }
     }
+    var cacheBytes: Vec<int> = [];
+    if cacheActive {
+        if packedX64 { cacheBytes = packedImageBytes(packedHeader.unwrap(), emittedPackedCode.unwrap().bytes); }
+        else { cacheBytes = image.unwrap(); }
+        if !validCachedImage(cacheBytes, target) { eprintln("incremental cache: emitted image failed target validation"); exit(1); return; }
+    }
     var written: Result<bool, string> = Result.Err("output not written");
     phaseEvent("image-publish-start");
     if hasSymbolMap {
@@ -863,23 +798,37 @@ func main(): void {
     if !fileExists(output) { eprintln(output + ": error: failed to create native image"); exit(1); return; }
     phaseEvent("image-published");
     if cacheActive {
-        var cacheBytes: Vec<int> = [];
-        if packedX64 { cacheBytes = packedImageBytes(packedHeader.unwrap(), emittedPackedCode.unwrap().bytes); }
-        else { cacheBytes = image.unwrap(); }
-        if !validCachedImage(cacheBytes, target) { eprintln("incremental cache: emitted image failed target validation"); exit(1); return; }
         phaseEvent("cache-image-encode-start");
-        var encodedImage = encodeCachedImage(cacheBytes);
+        var encodedImageResult = encodeCachedImage(cacheBytes);
         phaseEvent("cache-image-encode-done");
-        var stored = storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodedImage);
-        if stored.isErr() { eprintln(stored.unwrapErr()); exit(1); return; }
-        phaseEvent("cache-image-record-published");
-        var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
-            requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
-        if indexPayload.isErr() { eprintln(indexPayload.unwrapErr()); exit(1); return; }
-        var storedIndex = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
-        if storedIndex.isErr() { eprintln(storedIndex.unwrapErr()); exit(1); return; }
-        phaseEvent("cache-index-record-published");
-        eprintln("REY_CACHE status=stored key=" + stored.unwrap());
+        var cacheError = "";
+        var stored: Result<string, string> = Result.Err("image encoding failed");
+        if encodedImageResult.isErr() { cacheError = encodedImageResult.unwrapErr(); }
+        else {
+            stored = storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodedImageResult.unwrap());
+            if stored.isErr() { cacheError = stored.unwrapErr(); }
+            else { phaseEvent("cache-image-record-published"); }
+        }
+        if cacheError == "" {
+            var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
+                requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+            if indexPayload.isErr() { cacheError = indexPayload.unwrapErr(); }
+            else {
+                var storedIndex = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
+                if storedIndex.isErr() { cacheError = storedIndex.unwrapErr(); }
+                else { phaseEvent("cache-index-record-published"); }
+            }
+        }
+        if cacheError == "" {
+            var maintained = cache.maintain(cacheStoreResult.unwrap());
+            if maintained.isErr() { cacheError = maintained.unwrapErr(); }
+        }
+        if cacheError != "" {
+            cacheStoreResult = Result.Ok(cache.disableStore(cacheStoreResult.unwrap(), cacheError));
+            eprintln("REY_CACHE status=disabled reason=" + cacheError);
+        } else {
+            eprintln("REY_CACHE status=stored key=" + stored.unwrap());
+        }
     }
     println(output);
 }

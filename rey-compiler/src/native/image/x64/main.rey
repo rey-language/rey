@@ -1,5 +1,5 @@
 import native::x64::{X64Code, X64FunctionOffset};
-import native::bytes::{appendU32Be, appendU32Le, appendU64Le, sha256};
+import native::bytes::{appendU32Be, appendU32Le, appendU64Le, sha256, sha256Range};
 
 func zeros(bytes: Vec<int>, count: int) {
     var i = 0;
@@ -204,11 +204,8 @@ func machoDirectory(text: Vec<int>, textSize: int, executableLimit: int, pageCou
     directory.push(0);
     var page = 0;
     while page < pageCount {
-        var pageBytes: Vec<int> = Vec.new();
         var offset = page * 4096;
-        var count = 0;
-        while count < 4096 { pageBytes.push(text[offset + count]); count += 1; }
-        var digest = sha256(pageBytes);
+        var digest = sha256Range(text, offset, 4096);
         if digest.isErr() || digest.unwrap().len() != 32 { return Result.Err("page hash"); }
         var hashed = digest.unwrap();
         var b = 0;
