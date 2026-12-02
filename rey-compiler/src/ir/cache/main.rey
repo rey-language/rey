@@ -22,9 +22,9 @@ func cachePathBasename(path: string): string {
     return clean;
 }
 
-// Cache records carry their own identity and payload digests. Copying a
-// staged record is safe across an interrupted write because readers reject
-// incomplete records and rebuild them on a miss.
+// Used for small sequence/report files and quarantined records. Callers that
+// publish reusable metadata verify the destination; quarantined files are
+// never read back as cache objects.
 func cacheMoveFile(source: string, destination: string) {
     if !fileExists(source) { return; }
     var contents = readFile(source);
@@ -166,41 +166,73 @@ pub func digestProgram(program: IRProgram): Result<string, string> {
 }
 
 func sortStrings(values: Vec<string>): Vec<string> {
-    var pending: Vec<string> = Vec.new();
+    var sorted: Vec<string> = Vec.new();
     var i = 0;
     while i < values.len() {
-        pending.push(values[i]);
+        sorted.push(values[i]);
         i = i + 1;
     }
-    var sorted: Vec<string> = Vec.new();
-    while pending.len() > 0 {
-        var best = 0;
-        var j = 1;
-        while j < pending.len() {
-            if pending[j] < pending[best] { best = j; }
-            j = j + 1;
+    var start = sorted.len() / 2 - 1;
+    while start >= 0 {
+        var root = start;
+        loop {
+            var child = root * 2 + 1;
+            if child >= sorted.len() { break; }
+            if child + 1 < sorted.len() && sorted[child] < sorted[child + 1] { child += 1; }
+            if !(sorted[root] < sorted[child]) { break; }
+            var value = sorted[root];
+            sorted.set(root, sorted[child]);
+            sorted.set(child, value);
+            root = child;
         }
-        sorted.push(pending[best]);
-        var next: Vec<string> = Vec.new();
-        var k = 0;
-        while k < pending.len() {
-            if k != best { next.push(pending[k]); }
-            k = k + 1;
+        start -= 1;
+    }
+    var end = sorted.len() - 1;
+    while end > 0 {
+        var value = sorted[0];
+        sorted.set(0, sorted[end]);
+        sorted.set(end, value);
+        end -= 1;
+        var root = 0;
+        loop {
+            var child = root * 2 + 1;
+            if child > end { break; }
+            if child + 1 <= end && sorted[child] < sorted[child + 1] { child += 1; }
+            if !(sorted[root] < sorted[child]) { break; }
+            var parentValue = sorted[root];
+            sorted.set(root, sorted[child]);
+            sorted.set(child, parentValue);
+            root = child;
         }
-        pending = next;
     }
     return sorted;
 }
 
+func joinTextPieces(pieces: Vec<string>): string {
+    while pieces.len() > 1 {
+        var next: Vec<string> = Vec.new();
+        var index = 0;
+        while index < pieces.len() {
+            if index + 1 < pieces.len() { next.push(pieces[index] + pieces[index + 1]); }
+            else { next.push(pieces[index]); }
+            index += 2;
+        }
+        pieces = next;
+    }
+    if pieces.len() == 0 { return ""; }
+    return pieces[0];
+}
+
 func joinComma(values: Vec<string>): string {
     if values.len() == 0 { return "-"; }
-    var text = values[0];
-    var i = 1;
+    var pieces: Vec<string> = Vec.new();
+    var i = 0;
     while i < values.len() {
-        text = text + "," + values[i];
+        if i > 0 { pieces.push(","); }
+        pieces.push(values[i]);
         i = i + 1;
     }
-    return text;
+    return joinTextPieces(pieces);
 }
 
 pub func transitiveDigest(unitDigests: Vec<string>): Result<string, string> {
@@ -290,6 +322,21 @@ func isHex(text: string, count: int): bool {
 func cacheSplit(text: string, delimiter: string): Vec<string> {
     var parts: Vec<string> = [];
     if delimiter == "" { parts.push(text); return parts; }
+    if delimiter.len() == 1 {
+        var delimiterByte = int(delimiter[0]);
+        var length = text.len();
+        var start = 0;
+        var index = 0;
+        while index < length {
+            if int(text[index]) == delimiterByte {
+                parts.push(text.slice(start, index));
+                start = index + 1;
+            }
+            index += 1;
+        }
+        parts.push(text.slice(start, length));
+        return parts;
+    }
     var start = 0;
     loop {
         var rest = text.slice(start, text.len());
@@ -330,7 +377,6 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
     var at = text.indexOf(marker);
     if at < 0 { return Result.Err("missing header"); }
     var header = text.slice(0, at);
-    var rest = text.slice(at + marker.len(), text.len());
     var lines = cacheSplit(header, "\n");
     if lines.len() != 19 { return Result.Err("header line count"); }
     if lines[0] != "rey-cache 1" { return Result.Err("version"); }
@@ -355,9 +401,12 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
     if !digits(sequenceText) || !digits(payloadCountText) { return Result.Err("numeric field"); }
     if !isHex(key, 64) || !isHex(payloadDigest, 64) { return Result.Err("digest field"); }
     var payloadCount = payloadCountText.toInt();
-    if payloadCount < 0 || rest.len() < payloadCount + 1 { return Result.Err("truncated payload"); }
-    var payload = rest.slice(0, payloadCount);
-    var trailer = rest.slice(payloadCount, rest.len());
+    var payloadStart = at + marker.len();
+    var available = text.len() - payloadStart;
+    if payloadCount < 0 || payloadCount > available { return Result.Err("truncated payload"); }
+    var trailerStart = payloadStart + payloadCount;
+    var payload = text.slice(payloadStart, trailerStart);
+    var trailer = text.slice(trailerStart, text.len());
     if trailer != "\n" + payloadDigest + "\n" { return Result.Err("trailer"); }
     var actual = digestText(payload);
     if actual.isErr() { return Result.Err(actual.unwrapErr()); }
@@ -578,11 +627,13 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     var artifact = CacheArtifact { request: request, payload: payload, sequence: sequence.unwrap() };
     var header = encodeRecordHeader(artifact, key, payloadDigest.unwrap());
     var trailer = "\n" + payloadDigest.unwrap() + "\n";
+    // Publish expected size first. A crash during record writes leaves a
+    // conservative budget entry rather than stale metadata for an older file.
+    writeFile(sizeMetadataPath(store, key), storedSizeText(sequence.unwrap(), header.len() + payload.len() + trailer.len()));
     writeFile(path, header);
     appendFile(path, payload);
     appendFile(path, trailer);
     if !fileExists(path) { return Result.Err("incremental cache: published record was not created"); }
-    writeFile(sizeMetadataPath(store, key), storedSizeText(sequence.unwrap(), header.len() + payload.len() + trailer.len()));
     protect(store, key);
     var pruned = prune(store);
     if pruned.isErr() {

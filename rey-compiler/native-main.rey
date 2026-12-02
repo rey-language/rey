@@ -99,6 +99,7 @@ struct CacheSourceIdentity {
     pub entrySource: string,
     pub dependencyGraph: string,
     pub unitKeys: Vec<string>,
+    pub unitDigests: Vec<string>,
 }
 
 struct CacheBuildIdentity {
@@ -140,16 +141,18 @@ func boolFlag(value: bool): string {
 func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, string> {
     var entryDigest = "";
     var unitKeys: Vec<string> = [];
+    var unitDigests: Vec<string> = [];
     var i = 0;
     while i < checked.units.len() {
         var unit = checked.units[i];
         var source = cache.digestText(unit.source);
         if source.isErr() { return Result.Err(source.unwrapErr()); }
         var framed = unit.sourcePath.len().toString() + ":" + unit.sourcePath
-            + unit.source.len().toString() + ":" + unit.source;
+            + unit.source.len().toString() + ":" + source.unwrap();
         var key = cache.digestText(framed);
         if key.isErr() { return Result.Err(key.unwrapErr()); }
         unitKeys.push(key.unwrap());
+        unitDigests.push(source.unwrap());
         if unit.sourcePath == checked.entryPath { entryDigest = source.unwrap(); }
         i += 1;
     }
@@ -179,6 +182,7 @@ func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, s
         entrySource: entryDigest,
         dependencyGraph: graph.unwrap() + dependencies.unwrap(),
         unitKeys: unitKeys,
+        unitDigests: unitDigests,
     });
 }
 
@@ -282,32 +286,50 @@ func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<
 
 func sourceIndexPayload(checked: CheckedProgram, source: CacheSourceIdentity,
     managedLowering: bool): Result<string, string> {
-    if checked.units.len() != source.unitKeys.len() { return Result.Err("incremental cache: source index unit count changed"); }
-    var text = "rey-source-index 1\n" + boolFlag(managedLowering) + "\n"
-        + source.entrySource + "\n" + source.dependencyGraph + "\n" + checked.units.len().toString();
+    if checked.units.len() != source.unitKeys.len() || checked.units.len() != source.unitDigests.len() {
+        return Result.Err("incremental cache: source index unit count changed");
+    }
+    var pieces: Vec<string> = Vec.new();
+    pieces.push("rey-source-index 1\n" + boolFlag(managedLowering) + "\n"
+        + source.entrySource + "\n" + source.dependencyGraph + "\n" + checked.units.len().toString());
     var i = 0;
     while i < checked.units.len() {
         var path = checked.units[i].sourcePath;
         if path.contains("\n") || path.contains("\r") { return Result.Err("incremental cache: source path cannot be indexed"); }
-        var digest = cache.digestText(checked.units[i].source);
-        if digest.isErr() { return Result.Err(digest.unwrapErr()); }
-        text = text + "\n" + path + "\n" + digest.unwrap() + "\n" + source.unitKeys[i];
+        pieces.push("\n" + path + "\n" + source.unitDigests[i] + "\n" + source.unitKeys[i]);
         i += 1;
     }
-    return Result.Ok(text);
+    return Result.Ok(joinDriverPieces(pieces));
+}
+
+func joinDriverPieces(pieces: Vec<string>): string {
+    while pieces.len() > 1 {
+        var next: Vec<string> = Vec.new();
+        var index = 0;
+        while index < pieces.len() {
+            if index + 1 < pieces.len() { next.push(pieces[index] + pieces[index + 1]); }
+            else { next.push(pieces[index]); }
+            index += 2;
+        }
+        pieces = next;
+    }
+    if pieces.len() == 0 { return ""; }
+    return pieces[0];
 }
 
 func driverSplitLines(text: string): Vec<string> {
     var lines: Vec<string> = [];
+    var length = text.len();
     var start = 0;
-    loop {
-        var rest = text.slice(start, text.len());
-        var newline = rest.indexOf("\n");
-        if newline < 0 { lines.push(rest); break; }
-        lines.push(text.slice(start, start + newline));
-        start = start + newline + 1;
-        if start == text.len() { lines.push(""); break; }
+    var index = 0;
+    while index < length {
+        if int(text[index]) == 10 {
+            lines.push(text.slice(start, index));
+            start = index + 1;
+        }
+        index += 1;
     }
+    lines.push(text.slice(start, length));
     return lines;
 }
 
@@ -335,7 +357,7 @@ func parseSourceIndex(text: string): Result<CacheSourceIndex, string> {
         i += 1;
     }
     var identity = CacheSourceIdentity {
-        entrySource: lines[2], dependencyGraph: lines[3], unitKeys: unitKeys,
+        entrySource: lines[2], dependencyGraph: lines[3], unitKeys: unitKeys, unitDigests: sourceDigests,
     };
     return Result.Ok(CacheSourceIndex {
         managedLowering: lines[1] == "1", identity: identity, unitPaths: paths, sourceDigests: sourceDigests,
@@ -441,7 +463,7 @@ func decodeCachedImage(payload: string): Result<Vec<int>, string> {
     if !payload.startsWith("rey-image-cache 1\n") { return Result.Err("image cache format"); }
     var countStart = "rey-image-cache 1\n".len();
     var countEnd = countStart;
-    while countEnd < payload.len() && payload.slice(countEnd, countEnd + 1) != "\n" { countEnd += 1; }
+    while countEnd < payload.len() && int(payload[countEnd]) != 10 { countEnd += 1; }
     if countEnd >= payload.len() { return Result.Err("image cache length"); }
     var countText = payload.slice(countStart, countEnd);
     if !decimalDigits(countText) { return Result.Err("image cache length"); }
@@ -650,9 +672,7 @@ func main(): void {
     }
     if !fileExists(path) { eprintln(path + ": error: source file not found"); exit(1); return; }
     var embeddedStd: Vec<EmbeddedSource> = [];
-    phaseEvent("embedded-sources-start");
-    if !hasStdRoot { stdRoot = embeddedStdRoot(); embeddedStd = embeddedStdSources(); }
-    phaseEvent("embedded-sources-done");
+    if !hasStdRoot { stdRoot = embeddedStdRoot(); }
     var cacheActive = hasCacheDir && !hasSymbolMap && !hasRegisterPlanStats;
     var cacheStoreResult: Result<CacheStore, string> = Result.Err("cache disabled");
     var cacheRequestResult: Result<CacheRequest, string> = Result.Err("cache disabled");
@@ -707,6 +727,12 @@ func main(): void {
     }
     phaseEvent("source-graph-check-start");
     var checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], embeddedStd);
+    if checked.isErr() && !hasStdRoot && checked.unwrapErr().contains(stdRoot + "/") {
+        phaseEvent("embedded-sources-start");
+        embeddedStd = embeddedStdSources();
+        phaseEvent("embedded-sources-done");
+        checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], embeddedStd);
+    }
     if checked.isErr() { eprintln(checked.unwrapErr()); exit(1); return; }
     phaseEvent("source-graph-check-done");
     var sourceIdentityResult: Result<CacheSourceIdentity, string> = Result.Err("cache disabled");
