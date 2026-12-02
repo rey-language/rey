@@ -12,7 +12,6 @@ import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGra
 import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSourceHash, embeddedRuntimeSources};
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
 import typecheck::{CheckedProgram, ResolvedSymbol};
-import std::fs;
 
 pub struct LinkedManagedProgram {
     pub module: ManagedProgram,
@@ -21,20 +20,27 @@ pub struct LinkedManagedProgram {
 
 func collectRuntimeReyFiles(directory: string, paths: Vec<string>, depth: int): bool {
     if depth > 16 || paths.len() > 4096 { return false; }
-    if !fs.isDir(directory) { return false; }
-    var names = fs.list(directory);
+    var names = listDir(directory);
     var i = 0;
     while i < names.len() {
-        var path = fs.join(directory, names[i]);
-        if fs.isDir(path) {
-            if !collectRuntimeReyFiles(path, paths, depth + 1) { return false; }
-        } else if fs.isFile(path) && path.endsWith(".rey") {
-            paths.push(path);
-            if paths.len() > 4096 { return false; }
+        var path = runtimePathJoin(directory, names[i]);
+        if names[i].endsWith(".rey") {
+            if fileExists(path) {
+                paths.push(path);
+                if paths.len() > 4096 { return false; }
+            }
+        } else if !collectRuntimeReyFiles(path, paths, depth + 1) {
+            return false;
         }
         i += 1;
     }
     return true;
+}
+
+func runtimePathJoin(parent: string, child: string): string {
+    if parent == "" { return child; }
+    if parent.endsWith("/") { return parent + child; }
+    return parent + "/" + child;
 }
 
 func sortRuntimePaths(paths: Vec<string>): Vec<string> {

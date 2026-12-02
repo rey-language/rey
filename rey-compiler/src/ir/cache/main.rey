@@ -2,9 +2,58 @@
 // the lookup key includes transitive dependency identity, compiler and runtime
 // ABI, target, semantic flags, optimization settings, and the effect, layout,
 // inline, and specialization fingerprints supplied by the caller.
-import std::fs;
 import ir::{IRProgram, printIR};
 import native::bytes::{sha256};
+
+func cachePathJoin(parent: string, child: string): string {
+    if parent == "" { return child; }
+    if parent.endsWith("/") { return parent + child; }
+    return parent + "/" + child;
+}
+
+func cachePathDirname(path: string): string {
+    var clean = path;
+    while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
+    var index = clean.len() - 1;
+    while index >= 0 {
+        if clean.slice(index, index + 1) == "/" {
+            if index == 0 { return "/"; }
+            return clean.slice(0, index);
+        }
+        index -= 1;
+    }
+    return ".";
+}
+
+func cachePathBasename(path: string): string {
+    var clean = path;
+    while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
+    var index = clean.len() - 1;
+    while index >= 0 {
+        if clean.slice(index, index + 1) == "/" { return clean.slice(index + 1, clean.len()); }
+        index -= 1;
+    }
+    return clean;
+}
+
+func cacheMakeDirectories(path: string) {
+    var clean = path;
+    while clean.len() > 1 && clean.endsWith("/") { clean = clean.slice(0, clean.len() - 1); }
+    if clean == "" || clean == "." || clean == "/" { return; }
+    var parent = cachePathDirname(clean);
+    if parent != clean { cacheMakeDirectories(parent); }
+    mkdir(clean);
+}
+
+// Cache records carry their own identity and payload digests. Copying a
+// staged record is safe across an interrupted write because readers reject
+// incomplete records and rebuild them on a miss.
+func cacheMoveFile(source: string, destination: string) {
+    if !fileExists(source) { return; }
+    var contents = readFile(source);
+    writeFile(destination, contents);
+    if fileExists(destination) && readFile(destination) == contents { deleteFile(source); }
+}
 
 pub struct FunctionSnapshot {
     pub name: string,
@@ -229,20 +278,20 @@ pub func openStore(root: string, buildId: string, maxBytes: int): Result<CacheSt
     if root == "" || root.contains("\n") { return Result.Err("incremental cache: root is empty"); }
     if !safeBuildId(buildId) { return Result.Err("incremental cache: build id must be a single path segment"); }
     if maxBytes < 1 { return Result.Err("incremental cache: byte budget must be positive"); }
-    fs.mkdirAll(root);
-    fs.mkdirAll(fs.join(root, "objects"));
-    fs.mkdirAll(fs.join(root, "staging"));
-    fs.mkdirAll(fs.join(root, "quarantine"));
-    fs.mkdirAll(fs.join(fs.join(root, "builds"), buildId));
-    var marker = fs.join(fs.join(fs.join(root, "builds"), buildId), "open");
-    fs.write(marker, buildId + "\n");
-    if fs.read(marker) != buildId + "\n" { return Result.Err("incremental cache: could not record the build marker"); }
+    cacheMakeDirectories(root);
+    cacheMakeDirectories(cachePathJoin(root, "objects"));
+    cacheMakeDirectories(cachePathJoin(root, "staging"));
+    cacheMakeDirectories(cachePathJoin(root, "quarantine"));
+    cacheMakeDirectories(cachePathJoin(cachePathJoin(root, "builds"), buildId));
+    var marker = cachePathJoin(cachePathJoin(cachePathJoin(root, "builds"), buildId), "open");
+    writeFile(marker, buildId + "\n");
+    if readFile(marker) != buildId + "\n" { return Result.Err("incremental cache: could not record the build marker"); }
     var none: Vec<string> = Vec.new();
     return Result.Ok(CacheStore { root: root, buildId: buildId, maxBytes: maxBytes, error: "", protectedKeys: none });
 }
 
 func objectPath(store: CacheStore, key: string): string {
-    return fs.join(fs.join(fs.join(store.root, "objects"), key.slice(0, 2)), key + ".record");
+    return cachePathJoin(cachePathJoin(cachePathJoin(store.root, "objects"), key.slice(0, 2)), key + ".record");
 }
 
 pub func artifactPath(store: CacheStore, key: string): string { return objectPath(store, key); }
@@ -353,13 +402,13 @@ func encodeRecord(artifact: CacheArtifact, key: string, payloadDigest: string): 
 }
 
 func quarantinePath(store: CacheStore, path: string): void {
-    if !fs.isFile(path) { return; }
-    var dir = fs.join(fs.join(store.root, "quarantine"), store.buildId);
-    fs.mkdirAll(dir);
-    var dest = fs.join(dir, fs.basename(path));
-    if fs.exists(dest) { fs.remove(dest); }
-    fs.move(path, dest);
-    if fs.isFile(path) { fs.remove(path); }
+    if !fileExists(path) { return; }
+    var dir = cachePathJoin(cachePathJoin(store.root, "quarantine"), store.buildId);
+    cacheMakeDirectories(dir);
+    var dest = cachePathJoin(dir, cachePathBasename(path));
+    if fileExists(dest) { deleteFile(dest); }
+    cacheMoveFile(path, dest);
+    if fileExists(path) { deleteFile(path); }
 }
 
 pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
@@ -368,8 +417,8 @@ pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
     if keyResult.isErr() { return miss("digest-failed"); }
     var key = keyResult.unwrap();
     var path = objectPath(store, key);
-    if !fs.isFile(path) { return miss("absent"); }
-    var text = fs.read(path);
+    if !fileExists(path) { return miss("absent"); }
+    var text = readFile(path);
     var parsed = parseRecord(text);
     if parsed.isErr() {
         quarantinePath(store, objectPath(store, key));
@@ -384,21 +433,21 @@ pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
 }
 
 func nextSequence(store: CacheStore): Result<int, string> {
-    var path = fs.join(store.root, "sequence.txt");
+    var path = cachePathJoin(store.root, "sequence.txt");
     var current = 0;
-    if fs.isFile(path) {
-        var text = fs.read(path).trim();
+    if fileExists(path) {
+        var text = readFile(path).trim();
         if !digits(text) { return Result.Err("incremental cache: sequence file is corrupt"); }
         current = text.toInt();
     }
     if current == 9223372036854775807 { return Result.Err("incremental cache: sequence space is exhausted"); }
     var next = current + 1;
-    var temp = fs.join(fs.join(fs.join(store.root, "staging"), store.buildId), "sequence-" + next.toString() + ".partial");
-    fs.mkdirAll(fs.dirname(temp));
-    fs.write(temp, next.toString() + "\n");
-    if fs.read(temp) != next.toString() + "\n" { return Result.Err("incremental cache: sequence write was not durable"); }
-    fs.move(temp, path);
-    if !fs.isFile(path) || fs.read(path) != next.toString() + "\n" {
+    var temp = cachePathJoin(cachePathJoin(cachePathJoin(store.root, "staging"), store.buildId), "sequence-" + next.toString() + ".partial");
+    cacheMakeDirectories(cachePathDirname(temp));
+    writeFile(temp, next.toString() + "\n");
+    if readFile(temp) != next.toString() + "\n" { return Result.Err("incremental cache: sequence write was not durable"); }
+    cacheMoveFile(temp, path);
+    if !fileExists(path) || readFile(path) != next.toString() + "\n" {
         return Result.Err("incremental cache: sequence publish failed");
     }
     return Result.Ok(next);
@@ -426,17 +475,16 @@ struct StoredSize { pub key: string, pub sequence: int, pub bytes: int, }
 
 func collectSizes(store: CacheStore, sizes: Vec<StoredSize>, dir: string, depth: int): Result<bool, string> {
     if depth > 4 { return Result.Ok(true); }
-    if !fs.isDir(dir) { return Result.Ok(true); }
-    var names = fs.list(dir);
+    var names = listDir(dir);
     var i = 0;
     while i < names.len() {
         if sizes.len() > 100000 { return Result.Err("incremental cache: object directory exceeds the scan bound"); }
-        var path = fs.join(dir, names[i]);
-        if fs.isDir(path) {
+        var path = cachePathJoin(dir, names[i]);
+        if depth == 0 && isHex(names[i], 2) {
             var nested = collectSizes(store, sizes, path, depth + 1);
             if nested.isErr() { return nested; }
-        } else if fs.isFile(path) && path.endsWith(".record") {
-            var text = fs.read(path);
+        } else if depth == 1 && names[i].endsWith(".record") && fileExists(path) {
+            var text = readFile(path);
             var parsed = parseRecord(text);
             if parsed.isErr() {
                 quarantinePath(store, path);
@@ -455,7 +503,7 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>, dir: string, depth:
 
 pub func prune(store: CacheStore): Result<int, string> {
     var sizes: Vec<StoredSize> = Vec.new();
-    var collected = collectSizes(store, sizes, fs.join(store.root, "objects"), 0);
+    var collected = collectSizes(store, sizes, cachePathJoin(store.root, "objects"), 0);
     if collected.isErr() { return Result.Err(collected.unwrapErr()); }
     var total = 0;
     var i = 0;
@@ -492,8 +540,8 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     if payloadDigest.isErr() { return Result.Err("incremental cache: " + payloadDigest.unwrapErr()); }
     var key = keyResult.unwrap();
     var path = objectPath(store, key);
-    if fs.isFile(path) {
-        var existing = parseRecord(fs.read(path));
+    if fileExists(path) {
+        var existing = parseRecord(readFile(path));
         if existing.isErr() {
             quarantinePath(store, objectPath(store, key));
             return Result.Err("incremental cache: existing record is corrupt and was not reused");
@@ -510,18 +558,18 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     if sequence.isErr() { return Result.Err(sequence.unwrapErr()); }
     var artifact = CacheArtifact { request: request, payload: payload, sequence: sequence.unwrap() };
     var encoded = encodeRecord(artifact, key, payloadDigest.unwrap());
-    var stageDir = fs.join(fs.join(store.root, "staging"), store.buildId);
-    fs.mkdirAll(stageDir);
-    var temp = fs.join(stageDir, key + "-" + sequence.unwrap().toString() + ".partial");
-    fs.write(temp, encoded);
-    if !fs.isFile(temp) || fs.read(temp) != encoded {
-        if fs.exists(temp) { fs.remove(temp); }
+    var stageDir = cachePathJoin(cachePathJoin(store.root, "staging"), store.buildId);
+    cacheMakeDirectories(stageDir);
+    var temp = cachePathJoin(stageDir, key + "-" + sequence.unwrap().toString() + ".partial");
+    writeFile(temp, encoded);
+    if !fileExists(temp) || readFile(temp) != encoded {
+        if fileExists(temp) { deleteFile(temp); }
         return Result.Err("incremental cache: staged record did not match the bytes just written");
     }
-    fs.mkdirAll(fs.dirname(path));
-    fs.move(temp, path);
-    if !fs.isFile(path) || fs.read(path) != encoded {
-        if fs.exists(path) { fs.remove(path); }
+    cacheMakeDirectories(cachePathDirname(path));
+    cacheMoveFile(temp, path);
+    if !fileExists(path) || readFile(path) != encoded {
+        if fileExists(path) { deleteFile(path); }
         return Result.Err("incremental cache: published record failed verification and was discarded");
     }
     protect(store, key);
@@ -530,7 +578,7 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
         quarantinePath(store, objectPath(store, key));
         return Result.Err(pruned.unwrapErr());
     }
-    if !fs.isFile(path) { return Result.Err("incremental cache: prune removed the record just written"); }
+    if !fileExists(path) { return Result.Err("incremental cache: prune removed the record just written"); }
     return Result.Ok(key);
 }
 
@@ -1033,15 +1081,15 @@ func publishText(finalPath: string, text: string): Result<bool, string> {
     var digest = digestText(text);
     if digest.isErr() { return Result.Err("incremental cache: " + digest.unwrapErr()); }
     var temp = finalPath + ".partial-" + digest.unwrap();
-    fs.mkdirAll(fs.dirname(finalPath));
-    fs.write(temp, text);
-    if !fs.isFile(temp) || fs.read(temp) != text {
-        if fs.exists(temp) { fs.remove(temp); }
+    cacheMakeDirectories(cachePathDirname(finalPath));
+    writeFile(temp, text);
+    if !fileExists(temp) || readFile(temp) != text {
+        if fileExists(temp) { deleteFile(temp); }
         return Result.Err("incremental cache: staged text did not match");
     }
-    fs.move(temp, finalPath);
-    if !fs.isFile(finalPath) || fs.read(finalPath) != text {
-        if fs.exists(finalPath) { fs.remove(finalPath); }
+    cacheMoveFile(temp, finalPath);
+    if !fileExists(finalPath) || readFile(finalPath) != text {
+        if fileExists(finalPath) { deleteFile(finalPath); }
         return Result.Err("incremental cache: published text failed verification");
     }
     return Result.Ok(true);
@@ -1161,12 +1209,12 @@ func parseManifest(text: string): Result<Vec<UnitSnapshot>, string> {
 }
 
 func readManifest(store: CacheStore): Result<Vec<UnitSnapshot>, string> {
-    var path = fs.join(store.root, "manifest.txt");
-    if !fs.isFile(path) {
+    var path = cachePathJoin(store.root, "manifest.txt");
+    if !fileExists(path) {
         var empty: Vec<UnitSnapshot> = Vec.new();
         return Result.Ok(empty);
     }
-    var parsed = parseManifest(fs.read(path));
+    var parsed = parseManifest(readFile(path));
     if parsed.isErr() { return Result.Err("incremental cache: manifest is corrupt"); }
     return parsed;
 }
@@ -1357,7 +1405,7 @@ pub func compileWithCache(root: string, buildId: string, maxBytes: int, units: V
     }
     var result = attempt.unwrap();
     var manifest = encodeManifest(snapshotsOf(units));
-    var saved = publishText(fs.join(store.root, "manifest.txt"), manifest);
+    var saved = publishText(cachePathJoin(store.root, "manifest.txt"), manifest);
     if saved.isErr() { return Result.Err(saved.unwrapErr()); }
     var written = publishText(reportPath, result.report);
     if written.isErr() { return Result.Err(written.unwrapErr()); }
