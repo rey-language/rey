@@ -215,32 +215,40 @@ func powerOfTwo(exponent: int): int {
     return shaPowersOfTwo[exponent];
 }
 
+func sha256PaddedByte(bytes: Vec<int>, start: int, length: int, bitLength: int, paddedLength: int, offset: int): int {
+    if offset < length { return bytes[start + offset]; }
+    if offset == length { return 128; }
+    var lengthStart = paddedLength - 8;
+    if offset >= lengthStart {
+        var shift = (paddedLength - 1 - offset) * 8;
+        return (bitLength / powerOfTwo(shift)) % 256;
+    }
+    return 0;
+}
+
 pub func sha256(bytes: Vec<int>): Result<Vec<int>, string> {
-    if !validateBytes(bytes) { return Result.Err(byteError()); }
-    if bytes.len() > 1152921504606846975 {
+    return sha256Range(bytes, 0, bytes.len());
+}
+
+// Hash a byte range without first copying it into a page-sized temporary.
+// The message blocks and 64-word schedule are generated into reusable scratch,
+// so callers such as the Mach-O signer do not allocate once per page.
+pub func sha256Range(bytes: Vec<int>, start: int, length: int): Result<Vec<int>, string> {
+    if start < 0 || length < 0 || start > bytes.len() || length > bytes.len() - start {
+        return Result.Err("SHA-256 range is outside the byte vector");
+    }
+    var inputIndex = start;
+    while inputIndex < start + length {
+        if bytes[inputIndex] < 0 || bytes[inputIndex] > 255 { return Result.Err(byteError()); }
+        inputIndex += 1;
+    }
+    if length > 1152921504606846975 {
         return Result.Err("message length exceeds the supported SHA-256 length field");
     }
 
-    var padded: Vec<int> = Vec.new();
-    var inputIndex = 0;
-    loop {
-        if inputIndex >= bytes.len() { break; }
-        padded.push(bytes[inputIndex]);
-        inputIndex = inputIndex + 1;
-    }
-    var bitLength = bytes.len() * 8;
-    padded.push(128);
-    loop {
-        if padded.len() % 64 == 56 { break; }
-        padded.push(0);
-    }
-    var lengthIndex = 7;
-    loop {
-        if lengthIndex < 0 { break; }
-        var shift = lengthIndex * 8;
-        padded.push((bitLength / powerOfTwo(shift)) % 256);
-        lengthIndex = lengthIndex - 1;
-    }
+    var bitLength = length * 8;
+    var blockCount = (length + 72) / 64;
+    var paddedLength = blockCount * 64;
 
     var constants: Vec<int> = [
         1116352408, 1899447441, 3049323471, 3921009573,
@@ -264,19 +272,21 @@ pub func sha256(bytes: Vec<int>): Result<Vec<int>, string> {
         1779033703, 3144134277, 1013904242, 2773480762,
         1359893119, 2600822924, 528734635, 1541459225
     ];
+    var words: Vec<int> = Vec.new();
+    var wordIndex = 0;
+    while wordIndex < 64 { words.push(0); wordIndex += 1; }
     var blockOffset = 0;
     loop {
-        if blockOffset >= padded.len() { break; }
-        var words: Vec<int> = Vec.new();
-        var wordIndex = 0;
+        if blockOffset >= paddedLength { break; }
+        wordIndex = 0;
         loop {
             if wordIndex >= 16 { break; }
             var byteOffset = blockOffset + wordIndex * 4;
-            var word = padded[byteOffset] * 16777216
-                + padded[byteOffset + 1] * 65536
-                + padded[byteOffset + 2] * 256
-                + padded[byteOffset + 3];
-            words.push(word);
+            var b0 = sha256PaddedByte(bytes, start, length, bitLength, paddedLength, byteOffset);
+            var b1 = sha256PaddedByte(bytes, start, length, bitLength, paddedLength, byteOffset + 1);
+            var b2 = sha256PaddedByte(bytes, start, length, bitLength, paddedLength, byteOffset + 2);
+            var b3 = sha256PaddedByte(bytes, start, length, bitLength, paddedLength, byteOffset + 3);
+            words.set(wordIndex, b0 * 16777216 + b1 * 65536 + b2 * 256 + b3);
             wordIndex = wordIndex + 1;
         }
         wordIndex = 16;
@@ -284,7 +294,7 @@ pub func sha256(bytes: Vec<int>): Result<Vec<int>, string> {
             if wordIndex >= 64 { break; }
             var s0 = smallSigma0(words[wordIndex - 15]);
             var s1 = smallSigma1(words[wordIndex - 2]);
-            words.push((s1 + words[wordIndex - 7] + s0 + words[wordIndex - 16]) % 4294967296);
+            words.set(wordIndex, (s1 + words[wordIndex - 7] + s0 + words[wordIndex - 16]) % 4294967296);
             wordIndex = wordIndex + 1;
         }
 
@@ -334,4 +344,39 @@ pub func sha256(bytes: Vec<int>): Result<Vec<int>, string> {
         stateIndex = stateIndex + 1;
     }
     return Result.Ok(digest);
+}
+
+func sha256DigestHex(bytes: Vec<int>): string {
+    var result = sha256(bytes);
+    if result.isErr() { return ""; }
+    var digest = result.unwrap();
+    var digits = "0123456789abcdef";
+    var text = "";
+    var i = 0;
+    while i < digest.len() {
+        text = text + string(digits[digest[i] / 16]) + string(digits[digest[i] % 16]);
+        i += 1;
+    }
+    return text;
+}
+
+// Gate-callable known-answer vectors. The expected digests come from the host
+// SHA-256 implementation and cover empty, binary, padding-boundary, and page input.
+pub func sha256KnownAnswerSelfTest(): bool {
+    var empty: Vec<int> = [];
+    if sha256DigestHex(empty) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" { return false; }
+    var binary: Vec<int> = [0, 1, 127, 128, 255];
+    if sha256DigestHex(binary) != "0150a92bb1212cd00516b65fde0704614760000963874fcbb11eaa734ee87809" { return false; }
+    var boundary: Vec<int> = Vec.new();
+    var i = 0;
+    while i < 55 { boundary.push(97); i += 1; }
+    if sha256DigestHex(boundary) != "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318" { return false; }
+    boundary.push(97);
+    if sha256DigestHex(boundary) != "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a" { return false; }
+    while boundary.len() < 64 { boundary.push(97); }
+    if sha256DigestHex(boundary) != "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb" { return false; }
+    var page: Vec<int> = Vec.new();
+    i = 0;
+    while i < 4096 { page.push(i % 256); i += 1; }
+    return sha256DigestHex(page) == "c8f5d0341d54d951a71b136e6e2afcb14d11ed8489a7ae126a8fee0df6ecf193";
 }
