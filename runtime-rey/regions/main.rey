@@ -1,5 +1,5 @@
-import layout::{layoutCount, layoutCountFast, layoutDescriptorForPayload, layoutNextRegionSerial, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
-import host::{hostClose, hostOpen, hostRead, hostWrite};
+import layout::{layoutCount, layoutCountFast, layoutDescriptorForPayload, layoutNextRegionSerial, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind, validationPolicyAllocatorDebug, validationPolicyMemStatsEnabled};
+import host::{hostWrite};
 
 func regionAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
@@ -56,6 +56,11 @@ func regionMemStatsAdd(address: __rey_raw_address, amount: int): void {
     }
 }
 
+func regionAllocatorDebugEnabled(context: __rey_raw_address): bool {
+    var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
+    return !__reyRawEqual(registry, __reyRawNull()) && validationPolicyAllocatorDebug(registry);
+}
+
 func regionMemStatsAllocate(context: __rey_raw_address, layoutId: int, payload: int, declared: bool, allowVariable: bool): void {
     var slots = __reyRawLoadI64(regionAddressAt(context, 352));
     if layoutId < 1 || layoutId > slots || payload < 0 { return; }
@@ -98,81 +103,6 @@ pub func regionMemStatsRecordBackingGrowth(context: __rey_raw_address, bufferKin
         regionMemStatsAdd(regionAddressAt(context, 408), 1);
         regionMemStatsAdd(regionAddressAt(context, 416), retainedBytes);
     }
-}
-
-func regionMemStatsEnvironmentEnabled(buffer: __rey_raw_address, length: int): bool {
-    var index = 0;
-    while index + 14 <= length {
-        var matches = __reyRawLoadByte(regionAddressAt(buffer, index)) == 82 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 1)) == 69 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 2)) == 89 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 3)) == 95 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 4)) == 77 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 5)) == 69 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 6)) == 77 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 7)) == 95 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 8)) == 83 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 9)) == 84 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 10)) == 65 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 11)) == 84 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 12)) == 83 &&
-            __reyRawLoadByte(regionAddressAt(buffer, index + 13)) == 61;
-        if matches {
-            var valueStart = index + 14;
-            var valueEnd = valueStart;
-            while valueEnd < length && __reyRawLoadByte(regionAddressAt(buffer, valueEnd)) != 0 { valueEnd += 1; }
-            var valueLength = valueEnd - valueStart;
-            if valueEnd < length && valueLength == 1 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 49 { return true; }
-            if valueEnd < length && valueLength == 3 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 121 &&
-                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 101 &&
-                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 115 { return true; }
-            if valueEnd < length && valueLength == 4 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 116 &&
-                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 114 &&
-                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 117 &&
-                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 3)) == 101 { return true; }
-        }
-        while index < length && __reyRawLoadByte(regionAddressAt(buffer, index)) != 0 { index += 1; }
-        index += 1;
-    }
-    return false;
-}
-
-func regionMemStatsRequested(): bool {
-    // Runtime modules use raw IR lowering, which has no getEnv builtin. Probe
-    // Linux's process environment once per context; unsupported hosts disable
-    // optional counters without affecting program output.
-    var path = __reyRawMap(32);
-    if __reyRawEqual(path, __reyRawNull()) { return false; }
-    __reyRawStoreByte(path, 47);
-    __reyRawStoreByte(regionAddressAt(path, 1), 112);
-    __reyRawStoreByte(regionAddressAt(path, 2), 114);
-    __reyRawStoreByte(regionAddressAt(path, 3), 111);
-    __reyRawStoreByte(regionAddressAt(path, 4), 99);
-    __reyRawStoreByte(regionAddressAt(path, 5), 47);
-    __reyRawStoreByte(regionAddressAt(path, 6), 115);
-    __reyRawStoreByte(regionAddressAt(path, 7), 101);
-    __reyRawStoreByte(regionAddressAt(path, 8), 108);
-    __reyRawStoreByte(regionAddressAt(path, 9), 102);
-    __reyRawStoreByte(regionAddressAt(path, 10), 47);
-    __reyRawStoreByte(regionAddressAt(path, 11), 101);
-    __reyRawStoreByte(regionAddressAt(path, 12), 110);
-    __reyRawStoreByte(regionAddressAt(path, 13), 118);
-    __reyRawStoreByte(regionAddressAt(path, 14), 105);
-    __reyRawStoreByte(regionAddressAt(path, 15), 114);
-    __reyRawStoreByte(regionAddressAt(path, 16), 111);
-    __reyRawStoreByte(regionAddressAt(path, 17), 110);
-    __reyRawStoreByte(regionAddressAt(path, 18), 0);
-    var fd = hostOpen(path, 0, 0);
-    __reyRawUnmap(path, 32);
-    if fd < 0 { return false; }
-    var buffer = __reyRawMap(65536);
-    if __reyRawEqual(buffer, __reyRawNull()) { hostClose(fd); return false; }
-    var length = hostRead(fd, buffer, 65536);
-    hostClose(fd);
-    var enabled = false;
-    if length >= 0 && length <= 65536 { enabled = regionMemStatsEnvironmentEnabled(buffer, length); }
-    __reyRawUnmap(buffer, 65536);
-    return enabled;
 }
 
 func regionMemStatsAppendNumber(buffer: __rey_raw_address, cursor: int, value: int): int {
@@ -1047,7 +977,7 @@ func regionDirectMetricsValid(context: __rey_raw_address): bool {
     return true;
 }
 
-func regionContextValidate(context: __rey_raw_address): void {
+func regionContextAudit(context: __rey_raw_address): void {
     if __reyRawEqual(context, __reyRawNull()) { regionFail(2202); return; }
     if __reyRawLoadI64(context) != 1380272220 { regionFail(2202); return; }
     var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
@@ -1094,6 +1024,16 @@ func regionContextValidate(context: __rey_raw_address): void {
         seen = seen + 1;
     }
     if seen != count || !__reyRawEqual(last, program) { regionFail(2202); return; }
+}
+
+func regionContextValidate(context: __rey_raw_address): void {
+    if __reyRawEqual(context, __reyRawNull()) || __reyRawLoadI64(context) != 1380272220 { regionFail(2202); return; }
+    regionContextValidateFast(context);
+    if regionAllocatorDebugEnabled(context) {
+        regionContextAudit(context);
+        var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
+        layoutCount(registry);
+    }
 }
 
 func regionContextValidateFast(context: __rey_raw_address): void {
@@ -2407,7 +2347,7 @@ pub func regionContextCreate(registry: __rey_raw_address): __rey_raw_address {
     __reyRawStoreAddress(regionAddressAt(program, 80), __reyRawNull());
     __reyRawStoreI64(regionAddressAt(program, 88), 0);
     regionStoreZero(program, 96, 32);
-    if regionMemStatsRequested() {
+    if validationPolicyMemStatsEnabled(registry) {
         var statsSlots = layoutCountFast(registry);
         if statsSlots > 0 && statsSlots <= 230584300921369394 {
             var statsTable = __reyRawMap(statsSlots * 40);
