@@ -2,9 +2,12 @@
 // --runtime-root remains an explicit source override for development.
 import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
+import frontend::embedded_stdlib::{embeddedStdSourceHash};
+import typecheck::{CheckedProgram};
 import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
-import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram};
+import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
+import ir::cache;
 import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::arm64::{Arm64Code, emitArm64, emitArm64WithReuse};
@@ -14,6 +17,7 @@ import native::image::x64::{buildElfX64Owned, buildElfX64HeaderForLength, buildM
 import native::image::pe::{buildPeX64};
 import native::output::{writeCheckedCompilerOutputBytes, writeVerifiedCompilerOutputBytes, writeVerifiedCompilerOutputPackedSegments, writeVerifiedCompilerOutputs};
 import native::packed::{PackedBuffer, packedBufferTryLength};
+import native::target::{TargetDesc, describeTarget, targetAbiIdentity};
 import ir::optimize::pipeline::{activePassOrderText, optimizeProgramPrefix};
 import ir::optimize::scalar::{foldConstants};
 
@@ -86,17 +90,326 @@ func registerPlanStatsText(stats: X64RegisterPlanStats): string {
     return lines.join("\n") + "\n";
 }
 
+struct CacheSourceIdentity {
+    pub entrySource: string,
+    pub dependencyGraph: string,
+    pub unitKeys: Vec<string>,
+}
+
+struct CacheBuildIdentity {
+    pub compilerAbi: string,
+    pub runtimeAbi: string,
+    pub target: string,
+    pub semanticFlags: string,
+    pub optimization: string,
+}
+
+struct CacheSourceIndex {
+    pub managedLowering: bool,
+    pub identity: CacheSourceIdentity,
+    pub unitPaths: Vec<string>,
+    pub sourceDigests: Vec<string>,
+}
+
+func boolFlag(value: bool): string {
+    if value { return "1"; }
+    return "0";
+}
+
+func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, string> {
+    var entryDigest = "";
+    var unitKeys: Vec<string> = [];
+    var i = 0;
+    while i < checked.units.len() {
+        var unit = checked.units[i];
+        var source = cache.digestText(unit.source);
+        if source.isErr() { return Result.Err(source.unwrapErr()); }
+        var framed = unit.sourcePath.len().toString() + ":" + unit.sourcePath
+            + unit.source.len().toString() + ":" + unit.source;
+        var key = cache.digestText(framed);
+        if key.isErr() { return Result.Err(key.unwrapErr()); }
+        unitKeys.push(key.unwrap());
+        if unit.sourcePath == checked.entryPath { entryDigest = source.unwrap(); }
+        i += 1;
+    }
+    if entryDigest == "" { return Result.Err("incremental cache: source graph is missing its entry unit"); }
+    var edgeKeys: Vec<string> = [];
+    i = 0;
+    while i < checked.edges.len() {
+        var edge = checked.edges[i];
+        var edgeText = edge.fromPath.len().toString() + ":" + edge.fromPath
+            + edge.toPath.len().toString() + ":" + edge.toPath
+            + edge.namespaceName.len().toString() + ":" + edge.namespaceName;
+        var itemIndex = 0;
+        while itemIndex < edge.items.len() {
+            edgeText = edgeText + edge.items[itemIndex].len().toString() + ":" + edge.items[itemIndex];
+            itemIndex += 1;
+        }
+        var edgeKey = cache.digestText(edgeText);
+        if edgeKey.isErr() { return Result.Err(edgeKey.unwrapErr()); }
+        edgeKeys.push(edgeKey.unwrap());
+        i += 1;
+    }
+    var graph = cache.transitiveDigest(unitKeys);
+    if graph.isErr() { return Result.Err(graph.unwrapErr()); }
+    var dependencies = cache.transitiveDigest(edgeKeys);
+    if dependencies.isErr() { return Result.Err(dependencies.unwrapErr()); }
+    return Result.Ok(CacheSourceIdentity {
+        entrySource: entryDigest,
+        dependencyGraph: graph.unwrap() + dependencies.unwrap(),
+        unitKeys: unitKeys,
+    });
+}
+
+func cacheBuildIdentity(descriptor: TargetDesc, runtimeRoot: string, hasStdRoot: bool, stdRoot: string,
+    folding: bool, hasOptLimit: bool, optLimit: int, reuseSlots: bool, forceManaged: bool,
+    checkedPackedOutput: bool, packedX64: bool, promotionStress: bool, regionFlag: int,
+    abiOverride: string): Result<CacheBuildIdentity, string> {
+    var runtimeMaterial = runtimeCacheMaterial(runtimeRoot, descriptor.canonicalId);
+    if runtimeMaterial.isErr() { return Result.Err(runtimeMaterial.unwrapErr()); }
+    var stdIdentity = "embedded:" + embeddedStdSourceHash();
+    if hasStdRoot {
+        var stdRootHash = cache.digestText(canonicalSourcePath(stdRoot));
+        if stdRootHash.isErr() { return Result.Err(stdRootHash.unwrapErr()); }
+        stdIdentity = "override:" + stdRootHash.unwrap();
+    }
+    var runtimeHash = cache.digestText("runtime-abi-v2\n" + cache.runtimeAbi() + "\n"
+        + runtimeMaterial.unwrap() + "\n" + stdIdentity);
+    if runtimeHash.isErr() { return Result.Err(runtimeHash.unwrapErr()); }
+    var compilerSeed = cache.compilerAbi() + "\nrey-native-compiler-abi:cache-driver-targetdesc-slotplan-v1";
+    if abiOverride != "" { compilerSeed = compilerSeed + "\nabi-override=" + abiOverride; }
+    var compilerHash = cache.digestText(compilerSeed);
+    if compilerHash.isErr() { return Result.Err(compilerHash.unwrapErr()); }
+    var stdRootIdentity = "embedded";
+    if hasStdRoot { stdRootIdentity = canonicalSourcePath(stdRoot); }
+    var flagsText = "reuse=" + boolFlag(reuseSlots)
+        + ";managed=" + boolFlag(forceManaged)
+        + ";checked-output=" + boolFlag(checkedPackedOutput)
+        + ";packed-x64=" + boolFlag(packedX64)
+        + ";promotion-stress=" + boolFlag(promotionStress)
+        + ";regions=" + regionFlag.toString()
+        + ";std-root=" + stdRootIdentity;
+    var flags = cache.digestText(flagsText);
+    if flags.isErr() { return Result.Err(flags.unwrapErr()); }
+    var optimizationText = "default";
+    if folding { optimizationText = "fold-constants"; }
+    if hasOptLimit { optimizationText = "opt-prefix-" + optLimit.toString(); }
+    var optimization = cache.digestText(optimizationText);
+    if optimization.isErr() { return Result.Err(optimization.unwrapErr()); }
+    return Result.Ok(CacheBuildIdentity {
+        compilerAbi: cache.compilerCacheIdentity(compilerHash.unwrap()),
+        runtimeAbi: runtimeHash.unwrap(), target: targetAbiIdentity(descriptor),
+        semanticFlags: flags.unwrap(), optimization: optimization.unwrap(),
+    });
+}
+
+func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheBuildIdentity,
+    managedLowering: bool): Result<cache::CacheRequest, string> {
+    var flagsText = identity.semanticFlags + ";managed-lowering=" + boolFlag(managedLowering);
+    var flags = cache.digestText(flagsText);
+    if flags.isErr() { return Result.Err(flags.unwrapErr()); }
+    var effect = cache.digestText("effect-v1\n" + flagsText + "\n" + source.dependencyGraph);
+    if effect.isErr() { return Result.Err(effect.unwrapErr()); }
+    var layout = cache.digestText("layout-abi-v1\n" + identity.runtimeAbi + "\n" + source.dependencyGraph);
+    if layout.isErr() { return Result.Err(layout.unwrapErr()); }
+    var inlining = cache.digestText("inline-v1\n" + source.dependencyGraph);
+    if inlining.isErr() { return Result.Err(inlining.unwrapErr()); }
+    var specialization = cache.digestText("specialization-v1\n" + flagsText);
+    if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
+    return Result.Ok(cache::CacheRequest {
+        kind: "native-image", unitId: "linked-image", sourceDigest: source.entrySource,
+        dependencyDigest: source.dependencyGraph, compilerAbi: identity.compilerAbi,
+        runtimeAbi: identity.runtimeAbi, target: identity.target, semanticFlags: flags.unwrap(),
+        optimization: identity.optimization, effectDigest: effect.unwrap(), layoutDigest: layout.unwrap(),
+        inlineDigest: inlining.unwrap(), specializationDigest: specialization.unwrap(),
+        dependencyKeys: source.unitKeys,
+    });
+}
+
+func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<cache::CacheRequest, string> {
+    var entryPathHash = cache.digestText("source-index-entry:" + canonicalSourcePath(entryPath));
+    if entryPathHash.isErr() { return Result.Err(entryPathHash.unwrapErr()); }
+    var indexKind = cache.digestText("source-index-v1");
+    if indexKind.isErr() { return Result.Err(indexKind.unwrapErr()); }
+    var effect = cache.digestText("source-index-effect-v1");
+    if effect.isErr() { return Result.Err(effect.unwrapErr()); }
+    var layout = cache.digestText("source-index-layout-v1");
+    if layout.isErr() { return Result.Err(layout.unwrapErr()); }
+    var inline = cache.digestText("source-index-inline-v1");
+    if inline.isErr() { return Result.Err(inline.unwrapErr()); }
+    var specialization = cache.digestText("source-index-specialization-v1");
+    if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
+    var noKeys: Vec<string> = [];
+    return Result.Ok(cache::CacheRequest {
+        kind: "source-index", unitId: "source-index", sourceDigest: entryPathHash.unwrap(),
+        dependencyDigest: indexKind.unwrap(), compilerAbi: identity.compilerAbi,
+        runtimeAbi: identity.runtimeAbi, target: identity.target, semanticFlags: identity.semanticFlags,
+        optimization: identity.optimization, effectDigest: effect.unwrap(), layoutDigest: layout.unwrap(),
+        inlineDigest: inline.unwrap(), specializationDigest: specialization.unwrap(), dependencyKeys: noKeys,
+    });
+}
+
+func sourceIndexPayload(checked: CheckedProgram, source: CacheSourceIdentity,
+    managedLowering: bool): Result<string, string> {
+    if checked.units.len() != source.unitKeys.len() { return Result.Err("incremental cache: source index unit count changed"); }
+    var text = "rey-source-index 1\n" + boolFlag(managedLowering) + "\n"
+        + source.entrySource + "\n" + source.dependencyGraph + "\n" + checked.units.len().toString();
+    var i = 0;
+    while i < checked.units.len() {
+        var path = checked.units[i].sourcePath;
+        if path.contains("\n") || path.contains("\r") { return Result.Err("incremental cache: source path cannot be indexed"); }
+        var digest = cache.digestText(checked.units[i].source);
+        if digest.isErr() { return Result.Err(digest.unwrapErr()); }
+        text = text + "\n" + path + "\n" + digest.unwrap() + "\n" + source.unitKeys[i];
+        i += 1;
+    }
+    return Result.Ok(text);
+}
+
+func parseSourceIndex(text: string): Result<CacheSourceIndex, string> {
+    var lines = text.split("\n");
+    if lines.len() < 5 || lines[0] != "rey-source-index 1" { return Result.Err("source index version"); }
+    if lines[1] != "0" && lines[1] != "1" { return Result.Err("source index lowering mode"); }
+    if lines[2].len() != 64 || lines[3].len() != 128 || !decimalDigits(lines[4]) {
+        return Result.Err("source index header");
+    }
+    var count = lines[4].toInt();
+    if count < 1 || count > 100000 || lines.len() != 5 + count * 3 { return Result.Err("source index unit count"); }
+    var paths: Vec<string> = [];
+    var sourceDigests: Vec<string> = [];
+    var unitKeys: Vec<string> = [];
+    var i = 0;
+    while i < count {
+        var base = 5 + i * 3;
+        if lines[base] == "" || lines[base].contains("\r") || lines[base + 1].len() != 64 || lines[base + 2].len() != 64 {
+            return Result.Err("source index unit record");
+        }
+        paths.push(lines[base]);
+        sourceDigests.push(lines[base + 1]);
+        unitKeys.push(lines[base + 2]);
+        i += 1;
+    }
+    var identity = CacheSourceIdentity {
+        entrySource: lines[2], dependencyGraph: lines[3], unitKeys: unitKeys,
+    };
+    return Result.Ok(CacheSourceIndex {
+        managedLowering: lines[1] == "1", identity: identity, unitPaths: paths, sourceDigests: sourceDigests,
+    });
+}
+
+func validateSourceIndex(index: CacheSourceIndex, entryPath: string): bool {
+    if index.unitPaths.len() == 0 || index.unitPaths.len() != index.sourceDigests.len()
+        || index.unitPaths.len() != index.identity.unitKeys.len() { return false; }
+    var i = 0;
+    var hasEntry = false;
+    while i < index.unitPaths.len() {
+        var path = index.unitPaths[i];
+        if canonicalSourcePath(path) == canonicalSourcePath(entryPath) {
+            hasEntry = true;
+            if index.sourceDigests[i] != index.identity.entrySource { return false; }
+        }
+        if path.startsWith("/__rey_embedded_stdlib/") {
+            i += 1;
+            continue;
+        }
+        if !fileExists(path) { return false; }
+        var current = cache.digestText(readFile(path));
+        if current.isErr() || current.unwrap() != index.sourceDigests[i] { return false; }
+        i += 1;
+    }
+    return hasEntry;
+}
+
+func imageHexByte(value: int): string {
+    var digits = "0123456789abcdef";
+    return string(digits[value / 16]) + string(digits[value % 16]);
+}
+
+func encodeCachedImage(bytes: Vec<int>): string {
+    var hex = "";
+    var i = 0;
+    while i < bytes.len() { hex = hex + imageHexByte(bytes[i]); i += 1; }
+    return "rey-image-cache 1\n" + bytes.len().toString() + "\n" + hex;
+}
+
+func decimalDigits(text: string): bool {
+    if text == "" { return false; }
+    var i = 0;
+    while i < text.len() {
+        var value = int(text[i]);
+        if value < 48 || value > 57 { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+func imageHexNibble(value: string): int {
+    var byte = int(value[0]);
+    if byte >= 48 && byte <= 57 { return byte - 48; }
+    if byte >= 97 && byte <= 102 { return byte - 87; }
+    return -1;
+}
+
+func decodeCachedImage(payload: string): Result<Vec<int>, string> {
+    if !payload.startsWith("rey-image-cache 1\n") { return Result.Err("image cache format"); }
+    var countStart = "rey-image-cache 1\n".len();
+    var countEnd = countStart;
+    while countEnd < payload.len() && payload.slice(countEnd, countEnd + 1) != "\n" { countEnd += 1; }
+    if countEnd >= payload.len() { return Result.Err("image cache length"); }
+    var countText = payload.slice(countStart, countEnd);
+    if !decimalDigits(countText) { return Result.Err("image cache length"); }
+    var count = countText.toInt();
+    var hex = payload.slice(countEnd + 1, payload.len());
+    if count < 1 || count > 536870912 || hex.len() != count * 2 { return Result.Err("image cache size"); }
+    var bytes: Vec<int> = [];
+    var i = 0;
+    while i < hex.len() {
+        var high = imageHexNibble(hex.slice(i, i + 1));
+        var low = imageHexNibble(hex.slice(i + 1, i + 2));
+        if high < 0 || low < 0 { return Result.Err("image cache byte encoding"); }
+        bytes.push(high * 16 + low);
+        i += 2;
+    }
+    return Result.Ok(bytes);
+}
+
+func validCachedImage(bytes: Vec<int>, target: string): bool {
+    if target == "linux-x64" || target == "linux-arm64" {
+        if bytes.len() < 64 || bytes[0] != 127 || bytes[1] != 69 || bytes[2] != 76 || bytes[3] != 70 { return false; }
+        if bytes[4] != 2 || bytes[5] != 1 || bytes[6] != 1 { return false; }
+        if target == "linux-x64" { return bytes[18] == 62 && bytes[19] == 0; }
+        return bytes[18] == 183 && bytes[19] == 0;
+    }
+    if target == "windows-x64" {
+        if bytes.len() < 64 || bytes[0] != 77 || bytes[1] != 90 { return false; }
+        var peOffset = bytes[60] + bytes[61] * 256 + bytes[62] * 65536 + bytes[63] * 16777216;
+        return peOffset >= 64 && peOffset <= bytes.len() - 4
+            && bytes[peOffset] == 80 && bytes[peOffset + 1] == 69
+            && bytes[peOffset + 2] == 0 && bytes[peOffset + 3] == 0;
+    }
+    if target == "darwin-x64" || target == "darwin-arm64" {
+        return bytes.len() >= 32 && bytes[0] == 207 && bytes[1] == 250 && bytes[2] == 237 && bytes[3] == 254;
+    }
+    return false;
+}
+
+func writeCachedImage(output: string, bytes: Vec<int>, target: string): Result<bool, string> {
+    if target == "linux-x64" { return writeCheckedCompilerOutputBytes(output, bytes); }
+    return writeVerifiedCompilerOutputBytes(output, bytes);
+}
+
 func main(): void {
     var argv = args();
     if argv.len() == 2 && (argv[1] == "--help" || argv[1] == "-h") {
-        println("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--opt-limit=0|1] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
+        println("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|macos-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--runtime-root <directory>] [--cache-dir <directory>] [--cache-abi <identity>] [--fold-constants] [--opt-limit=0|1] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
         println("Managed runtime sources are embedded; --runtime-root overrides them.");
+        println("Stack-slot reuse is enabled by default. --reuse-slots remains accepted for compatibility.");
         println("--checked-packed-output binds the compiler's private writer to bounded, readback-checked Linux x64 output hooks.");
         println("--packed-x64 stores Linux x64 instruction bytes in packed lanes and verifies the completed image.");
         return;
     }
     if argv.len() < 7 || argv[1] != "build" || argv[3] != "-o" || argv[5] != "--target" {
-        eprintln("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--fold-constants] [--opt-limit=0|1] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--runtime-root <directory>] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
+        eprintln("Usage: rey-native build <source.rey> -o <output> --target <darwin-arm64|macos-arm64|linux-arm64|linux-x64|darwin-x64|windows-x64> [--std-root <directory>] [--runtime-root <directory>] [--cache-dir <directory>] [--cache-abi <identity>] [--fold-constants] [--opt-limit=0|1] [--reuse-slots] [--register-plan-stats <path>] [--managed] [--regions] [--promotion-stress] [--symbol-map <path>] [--checked-packed-output] [--packed-x64]");
         exit(2);
         return;
     }
@@ -106,12 +419,17 @@ func main(): void {
     var folding = false;
     var hasOptLimit = false;
     var optLimit = 0;
-    var reuse = false;
+    var reuse = true;
+    var reuseOptionSeen = false;
     var forceManaged = false;
     var checkedPackedOutput = false;
     var packedX64 = false;
     var runtimeRoot = "";
     var hasRuntimeRoot = false;
+    var cacheDir = "";
+    var hasCacheDir = false;
+    var cacheAbiOverride = "";
+    var hasCacheAbiOverride = false;
     var promotionStress = false;
     var regionFlag = 0;
     var symbolMapPath = "";
@@ -136,9 +454,24 @@ func main(): void {
             else { eprintln("--opt-limit must be 0 or 1 for the active pass sequence"); exit(2); return; }
             hasOptLimit = true;
             optionIndex = optionIndex + 1;
-        } else if argv[optionIndex] == "--reuse-slots" && !reuse {
+        } else if argv[optionIndex] == "--reuse-slots" && !reuseOptionSeen {
             reuse = true;
+            reuseOptionSeen = true;
             optionIndex = optionIndex + 1;
+        } else if argv[optionIndex] == "--cache-dir" && !hasCacheDir {
+            if optionIndex + 1 >= argv.len() || argv[optionIndex + 1] == "" || argv[optionIndex + 1].startsWith("--") {
+                eprintln("expected --cache-dir <directory>"); exit(2); return;
+            }
+            cacheDir = argv[optionIndex + 1];
+            hasCacheDir = true;
+            optionIndex += 2;
+        } else if argv[optionIndex] == "--cache-abi" && !hasCacheAbiOverride {
+            if optionIndex + 1 >= argv.len() || argv[optionIndex + 1] == "" || argv[optionIndex + 1].startsWith("--") {
+                eprintln("expected --cache-abi <identity>"); exit(2); return;
+            }
+            cacheAbiOverride = argv[optionIndex + 1];
+            hasCacheAbiOverride = true;
+            optionIndex += 2;
         } else if argv[optionIndex] == "--register-plan-stats" && !hasRegisterPlanStats {
             if optionIndex + 1 >= argv.len() || argv[optionIndex + 1] == "" || argv[optionIndex + 1].startsWith("--") {
                 eprintln("expected --register-plan-stats <path>"); exit(2); return;
@@ -180,6 +513,7 @@ func main(): void {
         }
     }
     if folding && hasOptLimit { eprintln("--fold-constants and --opt-limit cannot be used together"); exit(2); return; }
+    if hasCacheAbiOverride && !hasCacheDir { eprintln("--cache-abi requires --cache-dir"); exit(2); return; }
     if hasStdRoot && stdRoot == embeddedStdRoot() { eprintln("--std-root uses a reserved embedded source path"); exit(2); return; }
     if checkedPackedOutput && (!forceManaged || target != "linux-x64") {
         eprintln("--checked-packed-output requires Linux x64 managed region lowering");
@@ -193,12 +527,15 @@ func main(): void {
         eprintln("--register-plan-stats requires --reuse-slots on linux-x64"); exit(2); return;
     }
     var os = "";
-    if target == "darwin-arm64" { os = "darwin"; }
+    if target == "darwin-arm64" || target == "macos-arm64" { target = "darwin-arm64"; os = "darwin"; }
     else if target == "linux-arm64" { os = "linux"; }
     else if target == "linux-x64" { os = "linux"; }
     else if target == "windows-x64" { os = "windows"; }
     else if target == "darwin-x64" || target == "macos-x64" { os = "darwin"; target = "darwin-x64"; }
     else { eprintln("unsupported native target: " + target); exit(2); return; }
+    var targetResult = describeTarget(target);
+    if targetResult.isErr() { eprintln(targetResult.unwrapErr()); exit(2); return; }
+    var descriptor = targetResult.unwrap();
     setLowerTargetOS(target);
     setCheckedPackedOutput(checkedPackedOutput);
     var checkedOutput = checkedPackedOutput || (forceManaged && target == "linux-x64");
@@ -226,8 +563,80 @@ func main(): void {
     if !fileExists(path) { eprintln(path + ": error: source file not found"); exit(1); return; }
     var embeddedStd: Vec<EmbeddedSource> = [];
     if !hasStdRoot { stdRoot = embeddedStdRoot(); embeddedStd = embeddedStdSources(); }
+    var cacheActive = hasCacheDir && !hasSymbolMap && !hasRegisterPlanStats;
+    var cacheStoreResult: Result<cache::CacheStore, string> = Result.Err("cache disabled");
+    var cacheRequestResult: Result<cache::CacheRequest, string> = Result.Err("cache disabled");
+    var cacheIndexRequestResult: Result<cache::CacheRequest, string> = Result.Err("cache disabled");
+    var cacheIdentityResult: Result<CacheBuildIdentity, string> = Result.Err("cache disabled");
+    var priorCacheReason = "";
+    if cacheActive {
+        cacheStoreResult = cache::openStore(cacheDir, "native-driver", 1073741824);
+        if cacheStoreResult.isErr() { eprintln(cacheStoreResult.unwrapErr()); exit(1); return; }
+        cacheIdentityResult = cacheBuildIdentity(descriptor, runtimeRoot, hasStdRoot, stdRoot,
+            folding, hasOptLimit, optLimit, reuse, forceManaged, checkedPackedOutput, packedX64,
+            promotionStress, regionFlag, cacheAbiOverride);
+        if cacheIdentityResult.isErr() { eprintln(cacheIdentityResult.unwrapErr()); exit(1); return; }
+        cacheIndexRequestResult = cacheIndexRequest(path, cacheIdentityResult.unwrap());
+        if cacheIndexRequestResult.isErr() { eprintln(cacheIndexRequestResult.unwrapErr()); exit(1); return; }
+        var indexDecision = cache::lookup(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap());
+        if indexDecision.accepted {
+            var parsedIndex = parseSourceIndex(indexDecision.payload);
+            if parsedIndex.isOk() && validateSourceIndex(parsedIndex.unwrap(), path) {
+                var index = parsedIndex.unwrap();
+                var request = cacheImageRequestFromIdentity(index.identity, cacheIdentityResult.unwrap(), index.managedLowering);
+                if request.isErr() { eprintln(request.unwrapErr()); exit(1); return; }
+                var decision = cache::lookup(cacheStoreResult.unwrap(), request.unwrap());
+                if decision.accepted {
+                    var decoded = decodeCachedImage(decision.payload);
+                    if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
+                        var cachedOutput = writeCachedImage(output, decoded.unwrap(), target);
+                        if cachedOutput.isErr() { eprintln(cachedOutput.unwrapErr()); exit(1); return; }
+                        if !fileExists(output) { eprintln(output + ": error: cached native image was not published"); exit(1); return; }
+                        eprintln("REY_CACHE status=hit key=" + decision.key);
+                        println(output);
+                        return;
+                    }
+                    priorCacheReason = "invalid-image-payload";
+                } else {
+                    priorCacheReason = decision.reason;
+                }
+            } else {
+                priorCacheReason = "source-changed";
+                eprintln("REY_CACHE_INDEX status=stale reason=source-changed");
+            }
+        }
+    }
     var checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], embeddedStd);
     if checked.isErr() { eprintln(checked.unwrapErr()); exit(1); return; }
+    var sourceIdentityResult: Result<CacheSourceIdentity, string> = Result.Err("cache disabled");
+    if cacheActive {
+        sourceIdentityResult = cacheSourceIdentity(checked.unwrap());
+        if sourceIdentityResult.isErr() { eprintln(sourceIdentityResult.unwrapErr()); exit(1); return; }
+        var imageRequest = cacheImageRequestFromIdentity(sourceIdentityResult.unwrap(), cacheIdentityResult.unwrap(),
+            requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+        if imageRequest.isErr() { eprintln(imageRequest.unwrapErr()); exit(1); return; }
+        cacheRequestResult = imageRequest;
+        var decision = cache::lookup(cacheStoreResult.unwrap(), cacheRequestResult.unwrap());
+        if decision.accepted {
+            var decoded = decodeCachedImage(decision.payload);
+            if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
+                var cachedOutput = writeCachedImage(output, decoded.unwrap(), target);
+                if cachedOutput.isErr() { eprintln(cachedOutput.unwrapErr()); exit(1); return; }
+                if !fileExists(output) { eprintln(output + ": error: cached native image was not published"); exit(1); return; }
+                var savedIndex = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
+                    requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+                if savedIndex.isErr() { eprintln(savedIndex.unwrapErr()); exit(1); return; }
+                var savedIndexRecord = cache::storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
+                if savedIndexRecord.isErr() { eprintln(savedIndexRecord.unwrapErr()); exit(1); return; }
+                eprintln("REY_CACHE status=hit key=" + decision.key);
+                println(output);
+                return;
+            }
+        }
+        var missReason = decision.reason;
+        if priorCacheReason != "" && missReason == "absent" { missReason = priorCacheReason; }
+        eprintln("REY_CACHE status=miss reason=" + missReason + " key=" + decision.key);
+    }
     var lowered: Result<IRProgram, string> = Result.Err("not lowered");
     if forceManaged || promotionStress || requiresManagedLowering(checked.unwrap()) {
         lowered = buildCompletedRegionProgram(checked.unwrap(), runtimeRoot, stdRoot, promotionStress);
@@ -317,5 +726,19 @@ func main(): void {
     else { written = writeVerifiedCompilerOutputBytes(output, image.unwrap()); }
     if written.isErr() { eprintln(written.unwrapErr()); exit(1); return; }
     if !fileExists(output) { eprintln(output + ": error: failed to create native image"); exit(1); return; }
+    if cacheActive {
+        var cacheBytes: Vec<int> = [];
+        if packedX64 { cacheBytes = packedImageBytes(packedHeader.unwrap(), emittedPackedCode.unwrap().bytes); }
+        else { cacheBytes = image.unwrap(); }
+        if !validCachedImage(cacheBytes, target) { eprintln("incremental cache: emitted image failed target validation"); exit(1); return; }
+        var stored = cache::storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodeCachedImage(cacheBytes));
+        if stored.isErr() { eprintln(stored.unwrapErr()); exit(1); return; }
+        var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
+            requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+        if indexPayload.isErr() { eprintln(indexPayload.unwrapErr()); exit(1); return; }
+        var storedIndex = cache::storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
+        if storedIndex.isErr() { eprintln(storedIndex.unwrapErr()); exit(1); return; }
+        eprintln("REY_CACHE status=stored key=" + stored.unwrap());
+    }
     println(output);
 }

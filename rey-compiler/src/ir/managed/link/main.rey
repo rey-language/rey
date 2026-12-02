@@ -9,13 +9,56 @@ import ir::managed::placement::{ManagedStorage, ManagedPlacement, ManagedAllocat
 import ir::lower::{lowerProgram, lowerManagedProgram, getLowerTargetOS};
 import ir::verify::{verifyProgram};
 import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
-import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSources};
+import frontend::embedded_runtime::{embeddedRuntimeRoot, embeddedRuntimeSourceHash, embeddedRuntimeSources};
 import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
 import typecheck::{CheckedProgram, ResolvedSymbol};
+import std::fs;
 
 pub struct LinkedManagedProgram {
     pub module: ManagedProgram,
     pub bindings: RuntimeBindings,
+}
+
+func collectRuntimeReyFiles(directory: string, paths: Vec<string>, depth: int): bool {
+    if depth > 16 || paths.len() > 4096 { return false; }
+    if !fs.isDir(directory) { return false; }
+    var names = fs.list(directory);
+    var i = 0;
+    while i < names.len() {
+        var path = fs.join(directory, names[i]);
+        if fs.isDir(path) {
+            if !collectRuntimeReyFiles(path, paths, depth + 1) { return false; }
+        } else if fs.isFile(path) && path.endsWith(".rey") {
+            paths.push(path);
+            if paths.len() > 4096 { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+func sortRuntimePaths(paths: Vec<string>): Vec<string> {
+    var pending: Vec<string> = [];
+    var i = 0;
+    while i < paths.len() { pending.push(paths[i]); i += 1; }
+    var sorted: Vec<string> = [];
+    while pending.len() > 0 {
+        var best = 0;
+        var j = 1;
+        while j < pending.len() {
+            if pending[j] < pending[best] { best = j; }
+            j += 1;
+        }
+        sorted.push(pending[best]);
+        var rest: Vec<string> = [];
+        j = 0;
+        while j < pending.len() {
+            if j != best { rest.push(pending[j]); }
+            j += 1;
+        }
+        pending = rest;
+    }
+    return sorted;
 }
 
 pub func findManagedRuntimeRoot(explicitRoot: string, executable: string): string {
@@ -43,6 +86,34 @@ pub func findManagedRuntimeRoot(explicitRoot: string, executable: string): strin
 func effectiveRuntimeRoot(runtimeRoot: string): string {
     if runtimeRoot != "" { return canonicalSourcePath(runtimeRoot); }
     return embeddedRuntimeRoot();
+}
+
+// Stable cache material for the exact runtime source set selected by a build.
+// Embedded builds use the generator's content hash. Overrides hash the source
+// bytes at the resolved runtime paths, including the target host adapter.
+pub func runtimeCacheMaterial(runtimeRoot: string, target: string): Result<string, string> {
+    if runtimeRoot == "" {
+        var selected = runtimeSourcesForTarget(effectiveRuntimeRoot(""), target, embeddedRuntimeSources());
+        if selected.isErr() { return Result.Err(selected.unwrapErr()); }
+        return Result.Ok("embedded:" + embeddedRuntimeSourceHash());
+    }
+    var root = effectiveRuntimeRoot(runtimeRoot);
+    var hostPath = targetHostSourcePath(root, target);
+    if hostPath == "" { return Result.Err("managed linker: no host runtime path for " + target); }
+    if !fileExists(hostPath) { return Result.Err("managed linker: missing host runtime source for " + target + " at " + hostPath); }
+    var discovered: Vec<string> = [];
+    if !collectRuntimeReyFiles(root, discovered, 0) { return Result.Err("managed linker: runtime override source walk failed"); }
+    var paths = sortRuntimePaths(discovered);
+    var material = "runtime-source-set-v1\n";
+    var i = 0;
+    while i < paths.len() {
+        var path = canonicalSourcePath(paths[i]);
+        if !fileExists(path) { return Result.Err("managed linker: missing runtime source for cache identity at " + path); }
+        var source = readFile(path);
+        material = material + path.len().toString() + ":" + path + source.len().toString() + ":" + source;
+        i += 1;
+    }
+    return Result.Ok(material);
 }
 
 func embeddedRuntimeHasPath(sources: Vec<EmbeddedSource>, path: string): bool {

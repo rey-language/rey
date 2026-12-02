@@ -91,7 +91,9 @@ pub struct ContractResult {
 
 pub func cacheFormatVersion(): int { return 1; }
 
-pub func compilerAbi(): string { return "rey-ir-cache-1"; }
+// Bump this identity whenever cached compiler metadata or its interpretation
+// changes. Callers hash it together with the build's compiler source identity.
+pub func compilerAbi(): string { return "rey-ir-cache-2"; }
 
 pub func runtimeAbi(): string { return "rey-region-v0.4"; }
 
@@ -391,11 +393,10 @@ func nextSequence(store: CacheStore): Result<int, string> {
     }
     if current == 9223372036854775807 { return Result.Err("incremental cache: sequence space is exhausted"); }
     var next = current + 1;
-    var temp = fs.join(fs.join(fs.join(store.root, "staging"), store.buildId), "sequence.txt");
+    var temp = fs.join(fs.join(fs.join(store.root, "staging"), store.buildId), "sequence-" + next.toString() + ".partial");
     fs.mkdirAll(fs.dirname(temp));
     fs.write(temp, next.toString() + "\n");
     if fs.read(temp) != next.toString() + "\n" { return Result.Err("incremental cache: sequence write was not durable"); }
-    if fs.exists(path) { fs.remove(path); }
     fs.move(temp, path);
     if !fs.isFile(path) || fs.read(path) != next.toString() + "\n" {
         return Result.Err("incremental cache: sequence publish failed");
@@ -511,14 +512,13 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     var encoded = encodeRecord(artifact, key, payloadDigest.unwrap());
     var stageDir = fs.join(fs.join(store.root, "staging"), store.buildId);
     fs.mkdirAll(stageDir);
-    var temp = fs.join(stageDir, key + ".partial");
+    var temp = fs.join(stageDir, key + "-" + sequence.unwrap().toString() + ".partial");
     fs.write(temp, encoded);
     if !fs.isFile(temp) || fs.read(temp) != encoded {
         if fs.exists(temp) { fs.remove(temp); }
         return Result.Err("incremental cache: staged record did not match the bytes just written");
     }
     fs.mkdirAll(fs.dirname(path));
-    if fs.exists(path) { fs.remove(path); }
     fs.move(temp, path);
     if !fs.isFile(path) || fs.read(path) != encoded {
         if fs.exists(path) { fs.remove(path); }
@@ -1020,20 +1020,25 @@ func publishPayload(store: CacheStore, request: CacheRequest, payload: string): 
     var first = commit(store, request, payload);
     if first.isOk() { return first; }
     var message = first.unwrapErr();
-    if !message.contains("corrupt") { return first; }
+    if !message.contains("corrupt") && !message.contains("collision") { return first; }
     return commit(store, request, payload);
+}
+
+pub func storeArtifact(store: CacheStore, request: CacheRequest, payload: string): Result<string, string> {
+    return publishPayload(store, request, payload);
 }
 
 func publishText(finalPath: string, text: string): Result<bool, string> {
     if finalPath == "" || !flat(finalPath) { return Result.Err("incremental cache: report path is empty"); }
-    var temp = finalPath + ".partial";
+    var digest = digestText(text);
+    if digest.isErr() { return Result.Err("incremental cache: " + digest.unwrapErr()); }
+    var temp = finalPath + ".partial-" + digest.unwrap();
     fs.mkdirAll(fs.dirname(finalPath));
     fs.write(temp, text);
     if !fs.isFile(temp) || fs.read(temp) != text {
         if fs.exists(temp) { fs.remove(temp); }
         return Result.Err("incremental cache: staged text did not match");
     }
-    if fs.exists(finalPath) { fs.remove(finalPath); }
     fs.move(temp, finalPath);
     if !fs.isFile(finalPath) || fs.read(finalPath) != text {
         if fs.exists(finalPath) { fs.remove(finalPath); }
