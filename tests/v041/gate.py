@@ -15,10 +15,12 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks/v041"))
+sys.path.insert(0, str(ROOT / "tests/v041/g1"))
 sys.path.insert(0, str(ROOT))
 
 import harness
 import memory
+import allocator_modes
 
 
 Case = Callable[[argparse.Namespace], dict[str, Any]]
@@ -173,6 +175,10 @@ def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
     save_evidence()
     return {"passed": passed, "evidence": str(evidence_path), "compilers": records}
 
+def case_allocator_modes(args: argparse.Namespace) -> dict[str, Any]:
+    result = allocator_modes.run_allocator_modes(args.candidate, args.output, cpu=args.cpu)
+    return {"passed": result["passed"], "evidence": str(args.output / "allocator-modes/allocator-modes.json")}
+
 
 # Later waves add their named cases under g1 through g5; each gate remains an
 # independent list, so a verifier invocation can select exactly one gate.
@@ -184,6 +190,7 @@ GATES: dict[str, list[tuple[str, Case]]] = {
     ],
     "g1": [
         ("lexer-parity", case_lexer_parity),
+        ("allocator-modes", case_allocator_modes),
     ],
 }
 

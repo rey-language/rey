@@ -1,0 +1,15 @@
+func main(): void {
+    var values: Vec<int> = Vec.new();
+    var index = 0;
+    while index < 16 {
+        values.push(index * 7 + 3);
+        index += 1;
+    }
+    var checksum = 0;
+    index = 0;
+    while index < values.len() {
+        checksum += values[index];
+        index += 1;
+    }
+    println("checksum=" + checksum.toString() + " processed=" + values.len().toString());
+}
