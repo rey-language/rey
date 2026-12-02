@@ -23,6 +23,7 @@ pub func pruneFunctionsReachableFrom(program: IRProgram, roots: Vec<int>): Resul
     }
     if pending.len() == 0 { return Result.Err("managed reachability: root set is empty"); }
     var cursor = 0;
+    var indirectTargetsExpanded = false;
     while cursor < pending.len() {
         var functionIndex = functionIndices.get(pending[cursor].toString());
         var function = program.functions[functionIndex];
@@ -40,11 +41,20 @@ pub func pruneFunctionsReachableFrom(program: IRProgram, roots: Vec<int>): Resul
                         pending.push(instruction.functionId);
                     }
                 } else if instruction.kind == InstructionKind::CallIndirect {
-                    var targetIndex = 0;
-                    while targetIndex < program.functions.len() {
-                        var targetKey = program.functions[targetIndex].id.toString();
-                        if !reachable.has(targetKey) { reachable.set(targetKey, true); pending.push(program.functions[targetIndex].id); }
-                        targetIndex += 1;
+                    // An indirect call conservatively reaches every function.
+                    // Expand that set once; additional indirect calls in the
+                    // reachable graph must not rescan the entire function list.
+                    if !indirectTargetsExpanded {
+                        indirectTargetsExpanded = true;
+                        var targetIndex = 0;
+                        while targetIndex < program.functions.len() {
+                            var targetKey = program.functions[targetIndex].id.toString();
+                            if !reachable.has(targetKey) {
+                                reachable.set(targetKey, true);
+                                pending.push(program.functions[targetIndex].id);
+                            }
+                            targetIndex += 1;
+                        }
                     }
                 }
                 instructionIndex += 1;
