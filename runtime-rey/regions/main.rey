@@ -1,5 +1,5 @@
 import layout::{layoutCount, layoutCountFast, layoutDescriptorForPayload, layoutNextRegionSerial, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
-import host::{hostClose, hostOpen, hostRead};
+import host::{hostClose, hostOpen, hostRead, hostWrite};
 
 func regionAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
@@ -122,11 +122,11 @@ func regionMemStatsEnvironmentEnabled(buffer: __rey_raw_address, length: int): b
             var valueEnd = valueStart;
             while valueEnd < length && __reyRawLoadByte(regionAddressAt(buffer, valueEnd)) != 0 { valueEnd += 1; }
             var valueLength = valueEnd - valueStart;
-            if valueLength == 1 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 49 { return true; }
-            if valueLength == 3 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 121 &&
+            if valueEnd < length && valueLength == 1 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 49 { return true; }
+            if valueEnd < length && valueLength == 3 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 121 &&
                 __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 101 &&
                 __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 115 { return true; }
-            if valueLength == 4 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 116 &&
+            if valueEnd < length && valueLength == 4 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 116 &&
                 __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 114 &&
                 __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 117 &&
                 __reyRawLoadByte(regionAddressAt(buffer, valueStart + 3)) == 101 { return true; }
@@ -138,6 +138,9 @@ func regionMemStatsEnvironmentEnabled(buffer: __rey_raw_address, length: int): b
 }
 
 func regionMemStatsRequested(): bool {
+    // Runtime modules use raw IR lowering, which has no getEnv builtin. Probe
+    // Linux's process environment once per context; unsupported hosts disable
+    // optional counters without affecting program output.
     var path = __reyRawMap(32);
     if __reyRawEqual(path, __reyRawNull()) { return false; }
     __reyRawStoreByte(path, 47);
@@ -172,26 +175,125 @@ func regionMemStatsRequested(): bool {
     return enabled;
 }
 
+func regionMemStatsAppendNumber(buffer: __rey_raw_address, cursor: int, value: int): int {
+    if value == 0 {
+        __reyRawStoreByte(regionAddressAt(buffer, cursor), 48);
+        return cursor + 1;
+    }
+    var start = cursor;
+    var number = value;
+    while number > 0 {
+        __reyRawStoreByte(regionAddressAt(buffer, cursor), 48 + number % 10);
+        cursor += 1;
+        number = number / 10;
+    }
+    var left = start;
+    var right = cursor - 1;
+    while left < right {
+        var leftByte = __reyRawLoadByte(regionAddressAt(buffer, left));
+        var rightByte = __reyRawLoadByte(regionAddressAt(buffer, right));
+        __reyRawStoreByte(regionAddressAt(buffer, left), rightByte);
+        __reyRawStoreByte(regionAddressAt(buffer, right), leftByte);
+        left += 1;
+        right -= 1;
+    }
+    return cursor;
+}
+
+func regionMemStatsAppendCsv(buffer: __rey_raw_address, cursor: int, value: int): int {
+    var next = regionMemStatsAppendNumber(buffer, cursor, value);
+    __reyRawStoreByte(regionAddressAt(buffer, next), 44);
+    return next + 1;
+}
+
+func regionMemStatsWriteLine(buffer: __rey_raw_address, cursor: int): void {
+    __reyRawStoreByte(regionAddressAt(buffer, cursor), 10);
+    var length = cursor + 1;
+    var written = 0;
+    while written < length {
+        var count = hostWrite(2, regionAddressAt(buffer, written), length - written);
+        if count <= 0 { break; }
+        written += count;
+    }
+}
+
+func regionMemStatsSummaryPrefix(buffer: __rey_raw_address): int {
+    __reyRawStoreByte(regionAddressAt(buffer, 0), 82);
+    __reyRawStoreByte(regionAddressAt(buffer, 1), 69);
+    __reyRawStoreByte(regionAddressAt(buffer, 2), 89);
+    __reyRawStoreByte(regionAddressAt(buffer, 3), 95);
+    __reyRawStoreByte(regionAddressAt(buffer, 4), 77);
+    __reyRawStoreByte(regionAddressAt(buffer, 5), 69);
+    __reyRawStoreByte(regionAddressAt(buffer, 6), 77);
+    __reyRawStoreByte(regionAddressAt(buffer, 7), 95);
+    __reyRawStoreByte(regionAddressAt(buffer, 8), 83);
+    __reyRawStoreByte(regionAddressAt(buffer, 9), 84);
+    __reyRawStoreByte(regionAddressAt(buffer, 10), 65);
+    __reyRawStoreByte(regionAddressAt(buffer, 11), 84);
+    __reyRawStoreByte(regionAddressAt(buffer, 12), 83);
+    __reyRawStoreByte(regionAddressAt(buffer, 13), 32);
+    __reyRawStoreByte(regionAddressAt(buffer, 14), 97);
+    __reyRawStoreByte(regionAddressAt(buffer, 15), 108);
+    __reyRawStoreByte(regionAddressAt(buffer, 16), 108);
+    __reyRawStoreByte(regionAddressAt(buffer, 17), 111);
+    __reyRawStoreByte(regionAddressAt(buffer, 18), 99);
+    __reyRawStoreByte(regionAddressAt(buffer, 19), 97);
+    __reyRawStoreByte(regionAddressAt(buffer, 20), 116);
+    __reyRawStoreByte(regionAddressAt(buffer, 21), 111);
+    __reyRawStoreByte(regionAddressAt(buffer, 22), 114);
+    __reyRawStoreByte(regionAddressAt(buffer, 23), 95);
+    __reyRawStoreByte(regionAddressAt(buffer, 24), 112);
+    __reyRawStoreByte(regionAddressAt(buffer, 25), 97);
+    __reyRawStoreByte(regionAddressAt(buffer, 26), 121);
+    __reyRawStoreByte(regionAddressAt(buffer, 27), 108);
+    __reyRawStoreByte(regionAddressAt(buffer, 28), 111);
+    __reyRawStoreByte(regionAddressAt(buffer, 29), 97);
+    __reyRawStoreByte(regionAddressAt(buffer, 30), 100);
+    __reyRawStoreByte(regionAddressAt(buffer, 31), 44);
+    return 32;
+}
+
+func regionMemStatsLayoutPrefix(buffer: __rey_raw_address): int {
+    __reyRawStoreByte(regionAddressAt(buffer, 0), 82);
+    __reyRawStoreByte(regionAddressAt(buffer, 1), 69);
+    __reyRawStoreByte(regionAddressAt(buffer, 2), 89);
+    __reyRawStoreByte(regionAddressAt(buffer, 3), 95);
+    __reyRawStoreByte(regionAddressAt(buffer, 4), 77);
+    __reyRawStoreByte(regionAddressAt(buffer, 5), 69);
+    __reyRawStoreByte(regionAddressAt(buffer, 6), 77);
+    __reyRawStoreByte(regionAddressAt(buffer, 7), 95);
+    __reyRawStoreByte(regionAddressAt(buffer, 8), 76);
+    __reyRawStoreByte(regionAddressAt(buffer, 9), 65);
+    __reyRawStoreByte(regionAddressAt(buffer, 10), 89);
+    __reyRawStoreByte(regionAddressAt(buffer, 11), 79);
+    __reyRawStoreByte(regionAddressAt(buffer, 12), 85);
+    __reyRawStoreByte(regionAddressAt(buffer, 13), 84);
+    __reyRawStoreByte(regionAddressAt(buffer, 14), 32);
+    return 15;
+}
+
 func regionMemStatsReport(context: __rey_raw_address): void {
     if __reyRawLoadI64(regionAddressAt(context, 336)) != 1 { return; }
+    var buffer = __reyRawMap(1024);
+    if __reyRawEqual(buffer, __reyRawNull()) { return; }
     var requested = __reyRawLoadI64(regionAddressAt(context, 360));
     var live = __reyRawLoadI64(regionAddressAt(context, 368));
     var reclaimed = 0;
     if requested >= live { reclaimed = requested - live; }
     var promotions = __reyRawLoadI64(regionAddressAt(context, 40));
-    var promotionBytes = __reyRawLoadI64(regionAddressAt(context, 384));
-    var vecGrowths = __reyRawLoadI64(regionAddressAt(context, 392));
-    var vecRetained = __reyRawLoadI64(regionAddressAt(context, 400));
-    var mapGrowths = __reyRawLoadI64(regionAddressAt(context, 408));
-    var mapRetained = __reyRawLoadI64(regionAddressAt(context, 416));
     __reyRawStoreI64(regionAddressAt(context, 336), 2);
-    eprintln("REY_MEM_STATS accounting=region_allocator byte_basis=managed_payload snapshot=before_context_destroy os_rss_bytes=not_collected_by_allocator requested_bytes=" + requested.toString() +
-        " live_bytes=" + live.toString() + " peak_live_bytes=" + __reyRawLoadI64(regionAddressAt(context, 376)).toString() +
-        " reclaimed_bytes=" + reclaimed.toString() + " promotion_groups=" + promotions.toString() +
-        " promotion_bytes=" + promotionBytes.toString() + " vec_growths=" + vecGrowths.toString() +
-        " vec_retained_bytes=" + vecRetained.toString() + " map_growths=" + mapGrowths.toString() +
-        " map_retained_bytes=" + mapRetained.toString());
-    var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
+    var cursor = regionMemStatsSummaryPrefix(buffer);
+    cursor = regionMemStatsAppendCsv(buffer, cursor, requested);
+    cursor = regionMemStatsAppendCsv(buffer, cursor, live);
+    cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 376)));
+    cursor = regionMemStatsAppendCsv(buffer, cursor, reclaimed);
+    cursor = regionMemStatsAppendCsv(buffer, cursor, promotions);
+    cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 384)));
+    cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 392)));
+    cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 400)));
+    cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 408)));
+    cursor = regionMemStatsAppendNumber(buffer, cursor, __reyRawLoadI64(regionAddressAt(context, 416)));
+    regionMemStatsWriteLine(buffer, cursor);
     var table = __reyRawLoadAddress(regionAddressAt(context, 344));
     var slots = __reyRawLoadI64(regionAddressAt(context, 352));
     var layoutId = 1;
@@ -201,18 +303,19 @@ func regionMemStatsReport(context: __rey_raw_address): void {
         var currentCount = __reyRawLoadI64(regionAddressAt(row, 8));
         var sizedCount = __reyRawLoadI64(regionAddressAt(row, 16));
         if fixedCount > 0 || currentCount > 0 || sizedCount > 0 {
-            var kind = "fixed";
-            var tailKind = layoutTailKind(registry, layoutId);
-            if tailKind == 1 { kind = "scalar_tail"; }
-            else if tailKind == 2 { kind = "reference_tail"; }
-            eprintln("REY_MEM_LAYOUT layout_id=" + layoutId.toString() + " layout_kind=" + kind +
-                " allocation_fixed=" + fixedCount.toString() + " allocation_current=" + currentCount.toString() +
-                " allocation_sized=" + sizedCount.toString() + " live_count=" +
-                __reyRawLoadI64(regionAddressAt(row, 24)).toString() + " live_bytes=" +
-                __reyRawLoadI64(regionAddressAt(row, 32)).toString());
+            cursor = regionMemStatsLayoutPrefix(buffer);
+            cursor = regionMemStatsAppendCsv(buffer, cursor, layoutId);
+            cursor = regionMemStatsAppendCsv(buffer, cursor, layoutTailKind(__reyRawLoadAddress(regionAddressAt(context, 8)), layoutId));
+            cursor = regionMemStatsAppendCsv(buffer, cursor, fixedCount);
+            cursor = regionMemStatsAppendCsv(buffer, cursor, currentCount);
+            cursor = regionMemStatsAppendCsv(buffer, cursor, sizedCount);
+            cursor = regionMemStatsAppendCsv(buffer, cursor, __reyRawLoadI64(regionAddressAt(row, 24)));
+            cursor = regionMemStatsAppendNumber(buffer, cursor, __reyRawLoadI64(regionAddressAt(row, 32)));
+            regionMemStatsWriteLine(buffer, cursor);
         }
         layoutId += 1;
     }
+    __reyRawUnmap(buffer, 1024);
 }
 
 func regionBlockClass(bytes: int): int {
