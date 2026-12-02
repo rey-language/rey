@@ -31,6 +31,10 @@ rm -rf "$stage"
 mkdir -p "$stage" "$(dirname "$out")"
 cp -R "$root/rey-compiler/src/." "$stage/"
 cp "$root/rey-compiler/native-main.rey" "$stage/main.rey"
+python3 "$root/scripts/generate-compiler-identity.py" \
+    --source-root "$stage" \
+    --driver "$stage/main.rey" \
+    --identity-module "$stage/frontend/build_identity/main.rey"
 
 "$seed" build "$stage/main.rey" -o "$out" --runtime-dir "$runtime"
 chmod +x "$out"

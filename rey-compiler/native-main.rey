@@ -1,9 +1,11 @@
 // Native compiler driver. Managed runtime source is embedded in this executable;
 // --runtime-root remains an explicit source override for development.
-import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
-import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSources};
+import frontend::graph::{canonicalSourcePath, checkSourceFileGraphWithEmbedded, checkSourceFileGraphWithEmbeddedProvider};
+import frontend::build_identity::{compilerSourceIdentity};
+import frontend::embedded_stdlib::{embeddedStdRoot, embeddedStdSourcesForImport};
 import frontend::embedded_stdlib::{embeddedStdSourceHash};
 import typecheck::{CheckedProgram};
+import parser::ast::{ImportSourceKind};
 import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
 import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
@@ -13,7 +15,7 @@ import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::arm64::{Arm64Code, emitArm64, emitArm64WithReuse};
 import native::image::{buildMachOArm64, buildElfArm64};
-import native::x64::{X64Code, X64Image, X64FunctionOffset, PackedX64Code, X64RegisterPlanStats, emitProgram, emitProgramWithReuse, emitProgramVerified, emitProgramVerifiedWithReuse, emitProgramPacked, emitProgramPackedWithReuse, emitProgramPackedVerified, emitProgramPackedVerifiedWithReuse, emitImage, emitImageWithReuse};
+import native::x64::{X64Code, X64Image, X64FunctionOffset, PackedX64Code, X64RegisterPlanStats, emitProgram, emitProgramWithReuse, emitProgramVerified, emitProgramVerifiedWithReuse, emitProgramPacked, emitProgramPackedWithReuse, emitProgramPackedVerified, emitProgramPackedVerifiedWithReuse, emitImage, emitImageWithReuse, emitImageVerified, emitImageVerifiedWithReuse};
 import native::image::x64::{buildElfX64Owned, buildElfX64HeaderForLength, buildMachOX64};
 import native::image::pe::{buildPeX64};
 import native::output::{writeCheckedCompilerOutputBytes, writeVerifiedCompilerOutputBytes, writeVerifiedCompilerOutputPackedSegments, writeVerifiedCompilerOutputs};
@@ -138,6 +140,23 @@ func boolFlag(value: bool): string {
     return "0";
 }
 
+// Hash fields separately before joining their fixed-width digests. This keeps
+// driver identities unambiguous even when a source path or option contains a
+// delimiter used by a surrounding record format.
+func cacheDigestFields(domain: string, fields: Vec<string>): Result<string, string> {
+    var domainDigest = cache.digestText(domain);
+    if domainDigest.isErr() { return Result.Err(domainDigest.unwrapErr()); }
+    var framed = domainDigest.unwrap() + ":" + fields.len().toString() + ":";
+    var index = 0;
+    while index < fields.len() {
+        var fieldDigest = cache.digestText(fields[index]);
+        if fieldDigest.isErr() { return Result.Err(fieldDigest.unwrapErr()); }
+        framed = framed + fieldDigest.unwrap();
+        index += 1;
+    }
+    return cache.digestText(framed);
+}
+
 func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, string> {
     var entryDigest = "";
     var unitKeys: Vec<string> = [];
@@ -147,9 +166,8 @@ func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, s
         var unit = checked.units[i];
         var source = cache.digestText(unit.source);
         if source.isErr() { return Result.Err(source.unwrapErr()); }
-        var framed = unit.sourcePath.len().toString() + ":" + unit.sourcePath
-            + unit.source.len().toString() + ":" + source.unwrap();
-        var key = cache.digestText(framed);
+        var unitFields: Vec<string> = [unit.sourcePath, source.unwrap()];
+        var key = cacheDigestFields("source-unit-v1", unitFields);
         if key.isErr() { return Result.Err(key.unwrapErr()); }
         unitKeys.push(key.unwrap());
         unitDigests.push(source.unwrap());
@@ -161,15 +179,16 @@ func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, s
     i = 0;
     while i < checked.edges.len() {
         var edge = checked.edges[i];
-        var edgeText = edge.fromPath.len().toString() + ":" + edge.fromPath
-            + edge.toPath.len().toString() + ":" + edge.toPath
-            + edge.namespaceName.len().toString() + ":" + edge.namespaceName;
+        var edgeKind = "file";
+        if edge.sourceKind == ImportSourceKind::Module { edgeKind = "module"; }
+        var edgeFields: Vec<string> = [edge.fromPath, edge.toPath, edgeKind,
+            edge.namespaceName, edge.items.len().toString()];
         var itemIndex = 0;
         while itemIndex < edge.items.len() {
-            edgeText = edgeText + edge.items[itemIndex].len().toString() + ":" + edge.items[itemIndex];
+            edgeFields.push(edge.items[itemIndex]);
             itemIndex += 1;
         }
-        var edgeKey = cache.digestText(edgeText);
+        var edgeKey = cacheDigestFields("source-edge-v1", edgeFields);
         if edgeKey.isErr() { return Result.Err(edgeKey.unwrapErr()); }
         edgeKeys.push(edgeKey.unwrap());
         i += 1;
@@ -178,9 +197,12 @@ func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, s
     if graph.isErr() { return Result.Err(graph.unwrapErr()); }
     var dependencies = cache.transitiveDigest(edgeKeys);
     if dependencies.isErr() { return Result.Err(dependencies.unwrapErr()); }
+    var graphFields: Vec<string> = [graph.unwrap(), dependencies.unwrap()];
+    var graphIdentity = cacheDigestFields("source-graph-v1", graphFields);
+    if graphIdentity.isErr() { return Result.Err(graphIdentity.unwrapErr()); }
     return Result.Ok(CacheSourceIdentity {
         entrySource: entryDigest,
-        dependencyGraph: graph.unwrap() + dependencies.unwrap(),
+        dependencyGraph: graphIdentity.unwrap(),
         unitKeys: unitKeys,
         unitDigests: unitDigests,
     });
@@ -208,28 +230,24 @@ func cacheBuildIdentity(descriptor: TargetDesc, options: CacheBuildOptions): Res
         if stdRootHash.isErr() { return Result.Err(stdRootHash.unwrapErr()); }
         stdIdentity = "override:" + stdRootHash.unwrap();
     }
-    var runtimeHash = cache.digestText("runtime-abi-v2\n" + cache.runtimeAbi() + "\n"
-        + runtimeMaterial.unwrap() + "\n" + stdIdentity);
+    var runtimeFields: Vec<string> = [cache.runtimeAbi(), runtimeMaterial.unwrap(), stdIdentity];
+    var runtimeHash = cacheDigestFields("runtime-identity-v3", runtimeFields);
     if runtimeHash.isErr() { return Result.Err(runtimeHash.unwrapErr()); }
-    var compilerSeed = cache.compilerAbi() + "\nrey-native-compiler-abi:cache-driver-targetdesc-slotplan-v1";
-    if abiOverride != "" { compilerSeed = compilerSeed + "\nabi-override=" + abiOverride; }
-    var compilerHash = cache.digestText(compilerSeed);
+    var compilerFields: Vec<string> = [cache.compilerAbi(), compilerSourceIdentity(), abiOverride];
+    var compilerHash = cacheDigestFields("compiler-source-build-v1", compilerFields);
     if compilerHash.isErr() { return Result.Err(compilerHash.unwrapErr()); }
     var stdRootIdentity = "embedded";
     if hasStdRoot { stdRootIdentity = canonicalSourcePath(stdRoot); }
-    var flagsText = "reuse=" + boolFlag(reuseSlots)
-        + ";managed=" + boolFlag(forceManaged)
-        + ";checked-output=" + boolFlag(checkedPackedOutput)
-        + ";packed-x64=" + boolFlag(packedX64)
-        + ";promotion-stress=" + boolFlag(promotionStress)
-        + ";regions=" + regionFlag.toString()
-        + ";std-root=" + stdRootIdentity;
-    var flags = cache.digestText(flagsText);
+    var flagsFields: Vec<string> = [boolFlag(reuseSlots), boolFlag(forceManaged),
+        boolFlag(checkedPackedOutput), boolFlag(packedX64), boolFlag(promotionStress),
+        regionFlag.toString(), stdRootIdentity];
+    var flags = cacheDigestFields("semantic-flags-v2", flagsFields);
     if flags.isErr() { return Result.Err(flags.unwrapErr()); }
     var optimizationText = "default";
     if folding { optimizationText = "fold-constants"; }
     if hasOptLimit { optimizationText = "opt-prefix-" + optLimit.toString(); }
-    var optimization = cache.digestText(optimizationText);
+    var optimizationFields: Vec<string> = [optimizationText];
+    var optimization = cacheDigestFields("optimization-v1", optimizationFields);
     if optimization.isErr() { return Result.Err(optimization.unwrapErr()); }
     return Result.Ok(CacheBuildIdentity {
         compilerAbi: cache.compilerCacheIdentity(compilerHash.unwrap()),
@@ -240,16 +258,20 @@ func cacheBuildIdentity(descriptor: TargetDesc, options: CacheBuildOptions): Res
 
 func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheBuildIdentity,
     managedLowering: bool): Result<CacheRequest, string> {
-    var flagsText = identity.semanticFlags + ";managed-lowering=" + boolFlag(managedLowering);
-    var flags = cache.digestText(flagsText);
+    var flagsFields: Vec<string> = [identity.semanticFlags, boolFlag(managedLowering)];
+    var flags = cacheDigestFields("image-flags-v1", flagsFields);
     if flags.isErr() { return Result.Err(flags.unwrapErr()); }
-    var effect = cache.digestText("effect-v1\n" + flagsText + "\n" + source.dependencyGraph);
+    var effectFields: Vec<string> = [flags.unwrap(), source.dependencyGraph];
+    var effect = cacheDigestFields("effect-v1", effectFields);
     if effect.isErr() { return Result.Err(effect.unwrapErr()); }
-    var layout = cache.digestText("layout-abi-v1\n" + identity.runtimeAbi + "\n" + source.dependencyGraph);
+    var layoutFields: Vec<string> = [identity.runtimeAbi, source.dependencyGraph];
+    var layout = cacheDigestFields("layout-abi-v1", layoutFields);
     if layout.isErr() { return Result.Err(layout.unwrapErr()); }
-    var inlining = cache.digestText("inline-v1\n" + source.dependencyGraph);
+    var inlineFields: Vec<string> = [source.dependencyGraph];
+    var inlining = cacheDigestFields("inline-v1", inlineFields);
     if inlining.isErr() { return Result.Err(inlining.unwrapErr()); }
-    var specialization = cache.digestText("specialization-v1\n" + flagsText);
+    var specializationFields: Vec<string> = [flags.unwrap()];
+    var specialization = cacheDigestFields("specialization-v1", specializationFields);
     if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
     return Result.Ok(CacheRequest {
         kind: "native-image", unitId: "linked-image", sourceDigest: source.entrySource,
@@ -262,17 +284,19 @@ func cacheImageRequestFromIdentity(source: CacheSourceIdentity, identity: CacheB
 }
 
 func cacheIndexRequest(entryPath: string, identity: CacheBuildIdentity): Result<CacheRequest, string> {
-    var entryPathHash = cache.digestText("source-index-entry:" + canonicalSourcePath(entryPath));
+    var entryFields: Vec<string> = [canonicalSourcePath(entryPath)];
+    var entryPathHash = cacheDigestFields("source-index-entry-v1", entryFields);
     if entryPathHash.isErr() { return Result.Err(entryPathHash.unwrapErr()); }
-    var indexKind = cache.digestText("source-index-v1");
+    var indexFields: Vec<string> = ["index"];
+    var indexKind = cacheDigestFields("source-index-v1", indexFields);
     if indexKind.isErr() { return Result.Err(indexKind.unwrapErr()); }
-    var effect = cache.digestText("source-index-effect-v1");
+    var effect = cacheDigestFields("source-index-effect-v1", indexFields);
     if effect.isErr() { return Result.Err(effect.unwrapErr()); }
-    var layout = cache.digestText("source-index-layout-v1");
+    var layout = cacheDigestFields("source-index-layout-v1", indexFields);
     if layout.isErr() { return Result.Err(layout.unwrapErr()); }
-    var inline = cache.digestText("source-index-inline-v1");
+    var inline = cacheDigestFields("source-index-inline-v1", indexFields);
     if inline.isErr() { return Result.Err(inline.unwrapErr()); }
-    var specialization = cache.digestText("source-index-specialization-v1");
+    var specialization = cacheDigestFields("source-index-specialization-v1", indexFields);
     if specialization.isErr() { return Result.Err(specialization.unwrapErr()); }
     var noKeys: Vec<string> = [];
     return Result.Ok(CacheRequest {
@@ -671,9 +695,10 @@ func main(): void {
         }
     }
     if !fileExists(path) { eprintln(path + ": error: source file not found"); exit(1); return; }
-    var embeddedStd: Vec<EmbeddedSource> = [];
     if !hasStdRoot { stdRoot = embeddedStdRoot(); }
-    var cacheActive = hasCacheDir && !hasSymbolMap && !hasRegisterPlanStats;
+    var cacheActive = hasCacheDir && !hasSymbolMap && !hasRegisterPlanStats
+        && !hasRuntimeRoot && !hasStdRoot
+        && compilerSourceIdentity() != "__REY_COMPILER_SOURCE_IDENTITY__";
     var cacheStoreResult: Result<CacheStore, string> = Result.Err("cache disabled");
     var cacheRequestResult: Result<CacheRequest, string> = Result.Err("cache disabled");
     var cacheIndexRequestResult: Result<CacheRequest, string> = Result.Err("cache disabled");
@@ -682,8 +707,12 @@ func main(): void {
     if cacheActive {
         phaseEvent("cache-open-start");
         cacheStoreResult = openStore(cacheDir, "native-driver", 1073741824);
-        if cacheStoreResult.isErr() { eprintln(cacheStoreResult.unwrapErr()); exit(1); return; }
-        phaseEvent("cache-open-done");
+        if cacheStoreResult.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + cacheStoreResult.unwrapErr());
+            cacheActive = false;
+        } else { phaseEvent("cache-open-done"); }
+    }
+    if cacheActive {
         cacheIdentityResult = cacheBuildIdentity(descriptor, CacheBuildOptions {
             runtimeRoot: runtimeRoot, hasStdRoot: hasStdRoot, stdRoot: stdRoot,
             folding: folding, hasOptLimit: hasOptLimit, optLimit: optLimit, reuseSlots: reuse,
@@ -691,34 +720,60 @@ func main(): void {
             packedX64: packedX64, promotionStress: promotionStress, regionFlag: regionFlag,
             abiOverride: cacheAbiOverride,
         });
-        if cacheIdentityResult.isErr() { eprintln(cacheIdentityResult.unwrapErr()); exit(1); return; }
+        if cacheIdentityResult.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + cacheIdentityResult.unwrapErr());
+            cacheActive = false;
+        }
+    }
+    if cacheActive {
         cacheIndexRequestResult = cacheIndexRequest(path, cacheIdentityResult.unwrap());
-        if cacheIndexRequestResult.isErr() { eprintln(cacheIndexRequestResult.unwrapErr()); exit(1); return; }
+        if cacheIndexRequestResult.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + cacheIndexRequestResult.unwrapErr());
+            cacheActive = false;
+        }
+    }
+    if cacheActive {
         var indexDecision = lookup(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap());
         if indexDecision.accepted {
             var parsedIndex = parseSourceIndex(indexDecision.payload);
-            if parsedIndex.isOk() && validateSourceIndex(parsedIndex.unwrap(), path) {
+            var sourceIndexValid = false;
+            if parsedIndex.isOk() { sourceIndexValid = validateSourceIndex(parsedIndex.unwrap(), path); }
+            if sourceIndexValid && parsedIndex.unwrap().unitPaths.len() == 1 {
                 var index = parsedIndex.unwrap();
                 var request = cacheImageRequestFromIdentity(index.identity, cacheIdentityResult.unwrap(), index.managedLowering);
-                if request.isErr() { eprintln(request.unwrapErr()); exit(1); return; }
-                var decision = lookup(cacheStoreResult.unwrap(), request.unwrap());
-                if decision.accepted {
-                    var decoded = decodeCachedImage(decision.payload);
-                    if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
-                        phaseEvent("cache-hit-decode-done");
-                        phaseEvent("image-publish-start");
-                        var cachedOutput = writeCachedImage(output, decoded.unwrap(), target);
-                        if cachedOutput.isErr() { eprintln(cachedOutput.unwrapErr()); exit(1); return; }
-                        if !fileExists(output) { eprintln(output + ": error: cached native image was not published"); exit(1); return; }
-                        phaseEvent("image-published");
-                        eprintln("REY_CACHE status=hit key=" + decision.key);
-                        println(output);
-                        return;
-                    }
-                    priorCacheReason = "invalid-image-payload";
+                if request.isErr() {
+                    eprintln("REY_CACHE status=disabled reason=" + request.unwrapErr());
+                    cacheActive = false;
                 } else {
-                    priorCacheReason = decision.reason;
+                    var decision = lookup(cacheStoreResult.unwrap(), request.unwrap());
+                    if decision.accepted {
+                        var decoded = decodeCachedImage(decision.payload);
+                        if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
+                            phaseEvent("cache-hit-decode-done");
+                            phaseEvent("image-publish-start");
+                            var cachedOutput = writeCachedImage(output, decoded.unwrap(), target);
+                            if cachedOutput.isOk() && fileExists(output) {
+                                phaseEvent("image-published");
+                                eprintln("REY_CACHE status=hit key=" + decision.key);
+                                println(output);
+                                return;
+                            }
+                            eprintln("REY_CACHE status=miss reason=cached-output-publication-failed");
+                            priorCacheReason = "cached-output-publication-failed";
+                        } else {
+                            var repairedImage = cache.invalidateArtifact(cacheStoreResult.unwrap(), request.unwrap());
+                            if repairedImage.isErr() {
+                                eprintln("REY_CACHE status=disabled reason=" + repairedImage.unwrapErr());
+                                cacheActive = false;
+                            }
+                            priorCacheReason = "invalid-image-payload";
+                        }
+                    } else {
+                        priorCacheReason = decision.reason;
+                    }
                 }
+            } else if sourceIndexValid {
+                priorCacheReason = "checked-graph-required";
             } else {
                 priorCacheReason = "source-changed";
                 eprintln("REY_CACHE_INDEX status=stale reason=source-changed");
@@ -726,46 +781,75 @@ func main(): void {
         }
     }
     phaseEvent("source-graph-check-start");
-    var checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], embeddedStd);
-    if checked.isErr() && !hasStdRoot && checked.unwrapErr().contains(stdRoot + "/") {
-        phaseEvent("embedded-sources-start");
-        embeddedStd = embeddedStdSources();
-        phaseEvent("embedded-sources-done");
-        checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], embeddedStd);
-    }
+    var checked: Result<CheckedProgram, string> = Result.Err("source graph was not checked");
+    if hasStdRoot { checked = checkSourceFileGraphWithEmbedded(path, stdRoot, [], []); }
+    else { checked = checkSourceFileGraphWithEmbeddedProvider(path, stdRoot, [], [], embeddedStdSourcesForImport); }
     if checked.isErr() { eprintln(checked.unwrapErr()); exit(1); return; }
     phaseEvent("source-graph-check-done");
     var sourceIdentityResult: Result<CacheSourceIdentity, string> = Result.Err("cache disabled");
     if cacheActive {
         sourceIdentityResult = cacheSourceIdentity(checked.unwrap());
-        if sourceIdentityResult.isErr() { eprintln(sourceIdentityResult.unwrapErr()); exit(1); return; }
+        if sourceIdentityResult.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + sourceIdentityResult.unwrapErr());
+            cacheActive = false;
+        }
+    }
+    if cacheActive {
         var imageRequest = cacheImageRequestFromIdentity(sourceIdentityResult.unwrap(), cacheIdentityResult.unwrap(),
             requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
-        if imageRequest.isErr() { eprintln(imageRequest.unwrapErr()); exit(1); return; }
-        cacheRequestResult = imageRequest;
+        if imageRequest.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + imageRequest.unwrapErr());
+            cacheActive = false;
+        } else { cacheRequestResult = imageRequest; }
+    }
+    if cacheActive && priorCacheReason != "" {
+        var repairedIndex = cache.invalidateArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap());
+        if repairedIndex.isErr() {
+            eprintln("REY_CACHE status=disabled reason=" + repairedIndex.unwrapErr());
+            cacheActive = false;
+        }
+    }
+    if cacheActive {
         var decision = lookup(cacheStoreResult.unwrap(), cacheRequestResult.unwrap());
-        if decision.accepted {
+        if decision.accepted && priorCacheReason != "cached-output-publication-failed" {
             var decoded = decodeCachedImage(decision.payload);
             if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
                 phaseEvent("cache-hit-decode-done");
                 phaseEvent("image-publish-start");
                 var cachedOutput = writeCachedImage(output, decoded.unwrap(), target);
-                if cachedOutput.isErr() { eprintln(cachedOutput.unwrapErr()); exit(1); return; }
-                if !fileExists(output) { eprintln(output + ": error: cached native image was not published"); exit(1); return; }
-                phaseEvent("image-published");
-                var savedIndex = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
-                    requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
-                if savedIndex.isErr() { eprintln(savedIndex.unwrapErr()); exit(1); return; }
-                var savedIndexRecord = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
-                if savedIndexRecord.isErr() { eprintln(savedIndexRecord.unwrapErr()); exit(1); return; }
-                eprintln("REY_CACHE status=hit key=" + decision.key);
-                println(output);
-                return;
+                if cachedOutput.isOk() && fileExists(output) {
+                    phaseEvent("image-published");
+                    var savedIndex = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
+                        requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+                    if savedIndex.isErr() {
+                        eprintln("REY_CACHE status=disabled reason=" + savedIndex.unwrapErr());
+                    } else {
+                        var savedIndexRecord = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
+                        if savedIndexRecord.isErr() {
+                            eprintln("REY_CACHE status=disabled reason=" + savedIndexRecord.unwrapErr());
+                        }
+                    }
+                    eprintln("REY_CACHE status=hit key=" + decision.key);
+                    println(output);
+                    return;
+                } else {
+                    priorCacheReason = "cached-output-publication-failed";
+                    if cachedOutput.isErr() { eprintln("REY_CACHE status=miss reason=" + cachedOutput.unwrapErr()); }
+                }
+            } else {
+                var repairedImage = cache.invalidateArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap());
+                if repairedImage.isErr() {
+                    eprintln("REY_CACHE status=disabled reason=" + repairedImage.unwrapErr());
+                    cacheActive = false;
+                }
+                priorCacheReason = "invalid-image-payload";
             }
         }
-        var missReason = decision.reason;
-        if priorCacheReason != "" && missReason == "absent" { missReason = priorCacheReason; }
-        eprintln("REY_CACHE status=miss reason=" + missReason + " key=" + decision.key);
+        if cacheActive {
+            var missReason = decision.reason;
+            if priorCacheReason != "" && missReason == "absent" { missReason = priorCacheReason; }
+            eprintln("REY_CACHE status=miss reason=" + missReason + " key=" + decision.key);
+        }
     }
     var lowered: Result<IRProgram, string> = Result.Err("not lowered");
     phaseEvent("lowering-start");
@@ -820,7 +904,10 @@ func main(): void {
         }
     } else if target == "windows-x64" || target == "darwin-x64" {
         var x64: Result<X64Image, string> = Result.Err("not emitted");
-        if reuse { x64 = emitImageWithReuse(program, target); }
+        if verifiedByRegionLowering {
+            if reuse { x64 = emitImageVerifiedWithReuse(program, target); }
+            else { x64 = emitImageVerified(program, target); }
+        } else if reuse { x64 = emitImageWithReuse(program, target); }
         else { x64 = emitImage(program, target); }
         if x64.isErr() { eprintln(x64.unwrapErr()); exit(1); return; }
         var x64Image = x64.unwrap();
@@ -871,15 +958,24 @@ func main(): void {
         var encodedImage = encodeCachedImage(cacheBytes);
         phaseEvent("cache-image-encode-done");
         var stored = storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodedImage);
-        if stored.isErr() { eprintln(stored.unwrapErr()); exit(1); return; }
-        phaseEvent("cache-image-record-published");
-        var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
-            requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
-        if indexPayload.isErr() { eprintln(indexPayload.unwrapErr()); exit(1); return; }
-        var storedIndex = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
-        if storedIndex.isErr() { eprintln(storedIndex.unwrapErr()); exit(1); return; }
-        phaseEvent("cache-index-record-published");
-        eprintln("REY_CACHE status=stored key=" + stored.unwrap());
+        if stored.isErr() {
+            eprintln("REY_CACHE status=uncached reason=" + stored.unwrapErr());
+        } else {
+            phaseEvent("cache-image-record-published");
+            var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
+                requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+            if indexPayload.isErr() {
+                eprintln("REY_CACHE status=uncached reason=" + indexPayload.unwrapErr());
+            } else {
+                var storedIndex = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
+                if storedIndex.isErr() {
+                    eprintln("REY_CACHE status=uncached reason=" + storedIndex.unwrapErr());
+                } else {
+                    phaseEvent("cache-index-record-published");
+                    eprintln("REY_CACHE status=stored key=" + stored.unwrap());
+                }
+            }
+        }
     }
     println(output);
 }

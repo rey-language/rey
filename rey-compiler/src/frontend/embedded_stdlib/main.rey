@@ -873,3 +873,13 @@ pub func embeddedStdSources(): Vec<EmbeddedSource> {
     sources.push(EmbeddedSource { path: root + "/src/toml/main.rey", source: embeddedStdSource31() });
     return sources;
 }
+
+// Called only after graph loading identifies a std import request. Returning
+// the embedded bundle here keeps no-std graph checks from materializing it.
+pub func embeddedStdSourcesForImport(importPath: string): Vec<EmbeddedSource> {
+    var sources: Vec<EmbeddedSource> = [];
+    if importPath == "std" || importPath.startsWith("std::") {
+        return embeddedStdSources();
+    }
+    return sources;
+}

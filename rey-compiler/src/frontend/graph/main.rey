@@ -17,6 +17,12 @@ struct GraphLoadState {
     pub projectRoot: string,
     pub stdRoot: string,
     pub embeddedSources: Vec<EmbeddedSource>,
+    pub embeddedStdLoaded: bool,
+}
+
+func noEmbeddedStdSources(importPath: string): Vec<EmbeddedSource> {
+    var sources: Vec<EmbeddedSource> = [];
+    return sources;
 }
 
 func lastSlashIndex(path: string): int {
@@ -170,6 +176,30 @@ func isStdModule(path: string): bool {
     return path == "std" || path.startsWith("std::");
 }
 
+func loadEmbeddedStdForRequest(state: GraphLoadState, importPath: string,
+    stdProvider: (string) -> Vec<EmbeddedSource>) {
+    if state.embeddedStdLoaded || state.stdRoot == "" || !isStdModule(importPath) { return; }
+    var rootPrefix = state.stdRoot + "/";
+    var index = 0;
+    while index < state.embeddedSources.len() {
+        if state.embeddedSources[index].path.startsWith(rootPrefix) {
+            state.embeddedStdLoaded = true;
+            return;
+        }
+        index += 1;
+    }
+    var requestedSources = stdProvider(importPath);
+    index = 0;
+    while index < requestedSources.len() {
+        var requested = requestedSources[index];
+        if !hasEmbeddedSource(state.embeddedSources, requested.path) {
+            state.embeddedSources.push(requested);
+        }
+        index += 1;
+    }
+    state.embeddedStdLoaded = true;
+}
+
 func stdRelativePath(path: string): string {
     var relative = modulePathAsRelative(path);
     if relative == "std" { return ""; }
@@ -310,7 +340,8 @@ func importCyclePath(stack: Vec<string>, repeated: string): string {
     return chain + repeated;
 }
 
-func loadUnit(state: GraphLoadState, path: string, originPath: string, originSource: string, originStart: int, originEnd: int) {
+func loadUnit(state: GraphLoadState, path: string, originPath: string, originSource: string,
+    originStart: int, originEnd: int, stdProvider: (string) -> Vec<EmbeddedSource>) {
     var normalizedPath = normalizePath(path);
     if state.stack.contains(normalizedPath) {
         state.graph.errors.push(graphDiagnostic(originPath, originSource, originStart, originEnd,
@@ -367,6 +398,9 @@ func loadUnit(state: GraphLoadState, path: string, originPath: string, originSou
         var statement = program.statements[statementIndex];
         match statement {
             Stmt::Import(importStmt) => {
+                if importStmt.sourceKind == ImportSourceKind::Module {
+                    loadEmbeddedStdForRequest(state, importStmt.path, stdProvider);
+                }
                 var target = normalizePath(resolveImportPath(state, normalizedPath, importStmt));
                 var selectedModuleItems = importStmt.sourceKind == ImportSourceKind::Module && importStmt.items.len() > 0;
                 if selectedModuleItems && pathExistsExact(target, state.embeddedSources) {
@@ -378,7 +412,7 @@ func loadUnit(state: GraphLoadState, path: string, originPath: string, originSou
                         items: importStmt.items,
                         span: importStmt.span,
                     });
-                    loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end);
+                    loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end, stdProvider);
                 } else if selectedModuleItems {
                     var symbolItems: Vec<string> = [];
                     var itemIndex = 0;
@@ -396,7 +430,7 @@ func loadUnit(state: GraphLoadState, path: string, originPath: string, originSou
                                 items: childItems,
                                 span: importStmt.span,
                             });
-                            loadUnit(state, childPath, normalizedPath, source, importStmt.span.start, importStmt.span.end);
+                            loadUnit(state, childPath, normalizedPath, source, importStmt.span.start, importStmt.span.end, stdProvider);
                         } else {
                             symbolItems.push(itemName);
                         }
@@ -411,7 +445,7 @@ func loadUnit(state: GraphLoadState, path: string, originPath: string, originSou
                             items: symbolItems,
                             span: importStmt.span,
                         });
-                        loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end);
+                        loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end, stdProvider);
                     }
                 } else {
                     state.graph.edges.push(ImportEdge {
@@ -422,7 +456,7 @@ func loadUnit(state: GraphLoadState, path: string, originPath: string, originSou
                         items: importStmt.items,
                         span: importStmt.span,
                     });
-                    loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end);
+                    loadUnit(state, target, normalizedPath, source, importStmt.span.start, importStmt.span.end, stdProvider);
                 }
             },
             _ => {},
@@ -517,6 +551,12 @@ pub func checkSourceFileGraphWithRuntime(entryPath: string, stdRoot: string, run
 }
 
 pub func checkSourceFileGraphWithEmbedded(entryPath: string, stdRoot: string, runtimeUnits: Vec<string>, embeddedSources: Vec<EmbeddedSource>): Result<CheckedProgram, string> {
+    return checkSourceFileGraphWithEmbeddedProvider(entryPath, stdRoot, runtimeUnits, embeddedSources, noEmbeddedStdSources);
+}
+
+pub func checkSourceFileGraphWithEmbeddedProvider(entryPath: string, stdRoot: string,
+    runtimeUnits: Vec<string>, embeddedSources: Vec<EmbeddedSource>,
+    stdProvider: (string) -> Vec<EmbeddedSource>): Result<CheckedProgram, string> {
     var normalizedEntry = normalizePath(entryPath);
     var normalizedSources: Vec<EmbeddedSource> = [];
     var sourceIndex = 0;
@@ -532,9 +572,10 @@ pub func checkSourceFileGraphWithEmbedded(entryPath: string, stdRoot: string, ru
         projectRoot: projectRootDir(normalizedEntry),
         stdRoot: stdRoot,
         embeddedSources: normalizedSources,
+        embeddedStdLoaded: false,
     };
     if state.stdRoot != "" { state.stdRoot = normalizePath(state.stdRoot); }
-    loadUnit(state, normalizedEntry, "", "", -1, -1);
+    loadUnit(state, normalizedEntry, "", "", -1, -1, stdProvider);
 
     var checked = typecheckGraphWithRuntime(state.graph, runtimeUnits);
     if state.graph.errors.len() > 0 {
