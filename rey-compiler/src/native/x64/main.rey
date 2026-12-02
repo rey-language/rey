@@ -112,6 +112,11 @@ struct IdIndex {
     pub maximumId: int,
 }
 
+struct ConstantI64Index {
+    pub ids: IdIndex,
+    pub values: Vec<int>,
+}
+
 struct Emitter {
     pub bytes: Vec<int>,
     pub packedBytes: PackedBuffer?,
@@ -447,19 +452,53 @@ func emitSyscallInsn(emitter: Emitter): void {
     emitByte(emitter, 5);
 }
 
-func functionConstantI64(function: IRFunction, valueId: int): int {
+func functionConstantI64Index(function: IRFunction): ConstantI64Index {
+    var hasRawHostSyscall = false;
     var blockIndex = 0;
     while blockIndex < function.blocks.len() {
         var instructions = function.blocks[blockIndex].instructions;
         var instructionIndex = 0;
         while instructionIndex < instructions.len() {
             var instruction = instructions[instructionIndex];
-            if instruction.resultId == valueId && instruction.kind == InstructionKind::ConstI64 { return instruction.immediate; }
+            if instruction.kind == InstructionKind::RawHostSyscall { hasRawHostSyscall = true; }
             instructionIndex += 1;
         }
         blockIndex += 1;
     }
-    return -1;
+    if !hasRawHostSyscall {
+        return ConstantI64Index { ids: idIndexCreate(-1, 0), values: [] };
+    }
+    var maximumId = -1;
+    var constantIds: Vec<int> = Vec.new();
+    var values: Vec<int> = Vec.new();
+    blockIndex = 0;
+    while blockIndex < function.blocks.len() {
+        var instructions = function.blocks[blockIndex].instructions;
+        var instructionIndex = 0;
+        while instructionIndex < instructions.len() {
+            var instruction = instructions[instructionIndex];
+            if instruction.kind == InstructionKind::ConstI64 {
+                if instruction.resultId > maximumId { maximumId = instruction.resultId; }
+                constantIds.push(instruction.resultId);
+                values.push(instruction.immediate);
+            }
+            instructionIndex += 1;
+        }
+        blockIndex += 1;
+    }
+    var ids = idIndexCreate(maximumId, values.len());
+    var index = 0;
+    while index < constantIds.len() {
+        idIndexSet(ids, constantIds[index], index);
+        index += 1;
+    }
+    return ConstantI64Index { ids: ids, values: values };
+}
+
+func functionConstantI64(constants: ConstantI64Index, valueId: int): int {
+    var index = idIndexGet(constants.ids, valueId);
+    if index < 0 || index >= constants.values.len() { return -1; }
+    return constants.values[index];
 }
 
 func emitterHasImportFrom(emitter: Emitter, library: string, symbol: string): bool {
@@ -906,7 +945,7 @@ func maxEdgeParams(function: IRFunction): int {
     return maximum;
 }
 
-func maxCallArguments(function: IRFunction, windows: bool): int {
+func maxCallArguments(function: IRFunction, windows: bool, constants: ConstantI64Index): int {
     var maximum = 0;
     var b = 0;
     loop {
@@ -918,7 +957,7 @@ func maxCallArguments(function: IRFunction, windows: bool): int {
             if instruction.kind == InstructionKind::Call && instruction.operands.len() > maximum { maximum = instruction.operands.len(); }
             else if instruction.kind == InstructionKind::CallIndirect && instruction.indirectSignature.parameterTypes.len() > maximum { maximum = instruction.indirectSignature.parameterTypes.len(); }
             else if windows && instruction.kind == InstructionKind::RawHostSyscall {
-                var selector = functionConstantI64(function, instruction.operands[0]);
+                var selector = functionConstantI64(constants, instruction.operands[0]);
                 var apiArguments = windowsHostCallArgumentCount(selector);
                 if apiArguments > maximum { maximum = apiArguments; }
             }
@@ -1608,6 +1647,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
         slotCount = registers.spillCount;
     }
     var slotIndexes = valueSlotIndexes(slots);
+    var constants = functionConstantI64Index(function);
     var blocksById = blockIndexes(function.blocks);
     var blockOffsets = idIndexCreate(blocksById.maximumId, function.blocks.len());
     if emitter.recycleLocalFixups && emitter.localFixups.len() != 0 {
@@ -1624,7 +1664,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
     }
     var requiredOutgoingBytes = 0;
     if emitter.convention == "win64" {
-        requiredOutgoingBytes = (maxCallArguments(function, true) - 4) * 8;
+        requiredOutgoingBytes = (maxCallArguments(function, true, constants) - 4) * 8;
         if requiredOutgoingBytes < 0 { requiredOutgoingBytes = 0; }
         requiredOutgoingBytes = requiredOutgoingBytes + 32;
     } else {
@@ -1702,7 +1742,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
             if instructionIndex >= block.instructions.len() { break; }
             var instruction = block.instructions[instructionIndex];
             var windowsSelector = -1;
-            if instruction.kind == InstructionKind::RawHostSyscall { windowsSelector = functionConstantI64(function, instruction.operands[0]); }
+            if instruction.kind == InstructionKind::RawHostSyscall { windowsSelector = functionConstantI64(constants, instruction.operands[0]); }
             emitInstruction(emitter, function, program, functionsById, instruction, slotIndexes, overflowOffset, cachedRaxValueId, cachedRcxValueId, windowsSelector);
             cachedRaxValueId = -1;
             if keepsResultInRax(instruction) { cachedRaxValueId = instruction.resultId; }
