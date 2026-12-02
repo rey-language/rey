@@ -7,8 +7,7 @@ import typecheck::{CheckedProgram};
 import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
 import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
-import ir::cache;
-import ir::cache::{CacheRequest, CacheStore};
+import ir::cache::{CacheRequest, CacheStore, openStore, lookup, storeArtifact};
 import ir::verify::{verifyProgram};
 import ir::analysis::{inferEffects};
 import native::arm64::{Arm64Code, emitArm64, emitArm64WithReuse};
@@ -571,7 +570,7 @@ func main(): void {
     var cacheIdentityResult: Result<CacheBuildIdentity, string> = Result.Err("cache disabled");
     var priorCacheReason = "";
     if cacheActive {
-        cacheStoreResult = cache::openStore(cacheDir, "native-driver", 1073741824);
+        cacheStoreResult = openStore(cacheDir, "native-driver", 1073741824);
         if cacheStoreResult.isErr() { eprintln(cacheStoreResult.unwrapErr()); exit(1); return; }
         cacheIdentityResult = cacheBuildIdentity(descriptor, runtimeRoot, hasStdRoot, stdRoot,
             folding, hasOptLimit, optLimit, reuse, forceManaged, checkedPackedOutput, packedX64,
@@ -579,14 +578,14 @@ func main(): void {
         if cacheIdentityResult.isErr() { eprintln(cacheIdentityResult.unwrapErr()); exit(1); return; }
         cacheIndexRequestResult = cacheIndexRequest(path, cacheIdentityResult.unwrap());
         if cacheIndexRequestResult.isErr() { eprintln(cacheIndexRequestResult.unwrapErr()); exit(1); return; }
-        var indexDecision = cache::lookup(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap());
+        var indexDecision = lookup(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap());
         if indexDecision.accepted {
             var parsedIndex = parseSourceIndex(indexDecision.payload);
             if parsedIndex.isOk() && validateSourceIndex(parsedIndex.unwrap(), path) {
                 var index = parsedIndex.unwrap();
                 var request = cacheImageRequestFromIdentity(index.identity, cacheIdentityResult.unwrap(), index.managedLowering);
                 if request.isErr() { eprintln(request.unwrapErr()); exit(1); return; }
-                var decision = cache::lookup(cacheStoreResult.unwrap(), request.unwrap());
+                var decision = lookup(cacheStoreResult.unwrap(), request.unwrap());
                 if decision.accepted {
                     var decoded = decodeCachedImage(decision.payload);
                     if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
@@ -617,7 +616,7 @@ func main(): void {
             requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
         if imageRequest.isErr() { eprintln(imageRequest.unwrapErr()); exit(1); return; }
         cacheRequestResult = imageRequest;
-        var decision = cache::lookup(cacheStoreResult.unwrap(), cacheRequestResult.unwrap());
+        var decision = lookup(cacheStoreResult.unwrap(), cacheRequestResult.unwrap());
         if decision.accepted {
             var decoded = decodeCachedImage(decision.payload);
             if decoded.isOk() && validCachedImage(decoded.unwrap(), target) {
@@ -627,7 +626,7 @@ func main(): void {
                 var savedIndex = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
                     requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
                 if savedIndex.isErr() { eprintln(savedIndex.unwrapErr()); exit(1); return; }
-                var savedIndexRecord = cache::storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
+                var savedIndexRecord = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
                 if savedIndexRecord.isErr() { eprintln(savedIndexRecord.unwrapErr()); exit(1); return; }
                 eprintln("REY_CACHE status=hit key=" + decision.key);
                 println(output);
@@ -732,12 +731,12 @@ func main(): void {
         if packedX64 { cacheBytes = packedImageBytes(packedHeader.unwrap(), emittedPackedCode.unwrap().bytes); }
         else { cacheBytes = image.unwrap(); }
         if !validCachedImage(cacheBytes, target) { eprintln("incremental cache: emitted image failed target validation"); exit(1); return; }
-        var stored = cache::storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodeCachedImage(cacheBytes));
+        var stored = storeArtifact(cacheStoreResult.unwrap(), cacheRequestResult.unwrap(), encodeCachedImage(cacheBytes));
         if stored.isErr() { eprintln(stored.unwrapErr()); exit(1); return; }
         var indexPayload = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
             requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
         if indexPayload.isErr() { eprintln(indexPayload.unwrapErr()); exit(1); return; }
-        var storedIndex = cache::storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
+        var storedIndex = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), indexPayload.unwrap());
         if storedIndex.isErr() { eprintln(storedIndex.unwrapErr()); exit(1); return; }
         eprintln("REY_CACHE status=stored key=" + stored.unwrap());
     }
