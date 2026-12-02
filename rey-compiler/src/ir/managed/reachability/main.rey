@@ -1,6 +1,6 @@
 import ir::{IRFunction, IRProgram, InstructionKind};
 
-pub func pruneUnreachableImageFunctions(program: IRProgram): Result<IRProgram, string> {
+pub func pruneFunctionsReachableFrom(program: IRProgram, roots: Vec<int>): Result<IRProgram, string> {
     var functionIndices: HashMap<string, int> = HashMap.new();
     var index = 0;
     while index < program.functions.len() {
@@ -9,11 +9,19 @@ pub func pruneUnreachableImageFunctions(program: IRProgram): Result<IRProgram, s
         functionIndices.set(key, index);
         index += 1;
     }
-    var entryKey = program.entryFunctionId.toString();
-    if !functionIndices.has(entryKey) { return Result.Err("managed reachability: program entry is missing"); }
     var reachable: HashMap<string, bool> = HashMap.new();
-    reachable.set(entryKey, true);
-    var pending: Vec<int> = [program.entryFunctionId];
+    var pending: Vec<int> = [];
+    var rootIndex = 0;
+    while rootIndex < roots.len() {
+        var rootKey = roots[rootIndex].toString();
+        if !functionIndices.has(rootKey) { return Result.Err("managed reachability: root function is missing"); }
+        if !reachable.has(rootKey) {
+            reachable.set(rootKey, true);
+            pending.push(roots[rootIndex]);
+        }
+        rootIndex += 1;
+    }
+    if pending.len() == 0 { return Result.Err("managed reachability: root set is empty"); }
     var cursor = 0;
     while cursor < pending.len() {
         var functionIndex = functionIndices.get(pending[cursor].toString());
@@ -51,5 +59,11 @@ pub func pruneUnreachableImageFunctions(program: IRProgram): Result<IRProgram, s
         if reachable.has(program.functions[index].id.toString()) { functions.push(program.functions[index]); }
         index += 1;
     }
+    var entryKey = program.entryFunctionId.toString();
+    if !reachable.has(entryKey) { return Result.Err("managed reachability: program entry is not reachable from roots"); }
     return Result.Ok(IRProgram { entryFunctionId: program.entryFunctionId, functions: functions });
+}
+
+pub func pruneUnreachableImageFunctions(program: IRProgram): Result<IRProgram, string> {
+    return pruneFunctionsReachableFrom(program, [program.entryFunctionId]);
 }

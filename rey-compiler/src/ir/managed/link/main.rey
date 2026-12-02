@@ -6,6 +6,7 @@ import ir::managed::regions::{RegionBindings, RegionHookBinding, lowerManagedReg
 import ir::managed::completion::{completeManagedMemory, experimentalEscapeSummaryEnabled};
 import ir::managed::scalar::{applyScalarReplacementForCompilerFast};
 import ir::managed::placement::{ManagedStorage, ManagedPlacement, ManagedAllocationPlacement, ManagedCallPlacement, planManagedPlacement};
+import ir::managed::reachability::{pruneFunctionsReachableFrom};
 import ir::lower::{lowerProgram, lowerManagedProgram, getLowerTargetOS};
 import ir::verify::{verifyProgram};
 import frontend::graph::{EmbeddedSource, canonicalSourcePath, checkSourceFileGraphWithEmbedded};
@@ -250,6 +251,69 @@ func retentionProfileIR(event: string, program: IRProgram) {
     }
     retentionProfileEvent(event, "functions=" + program.functions.len().toString() + " blocks=" + blocks.toString() +
         " instructions=" + instructions.toString() + " operand_slots=" + operands.toString());
+}
+
+func managedHookIdExists(hooks: Vec<ManagedHook>, functionId: int): bool {
+    var index = 0;
+    while index < hooks.len() {
+        if hooks[index].functionId == functionId { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+func pruneUnusedManagedHooks(input: ManagedProgram): ManagedProgram {
+    var used: HashMap<string, bool> = HashMap.new();
+    var hasIndirectCall = false;
+    var functionIndex = 0;
+    while functionIndex < input.program.functions.len() {
+        var function = input.program.functions[functionIndex];
+        var blockIndex = 0;
+        while blockIndex < function.blocks.len() {
+            var instructions = function.blocks[blockIndex].instructions;
+            var instructionIndex = 0;
+            while instructionIndex < instructions.len() {
+                var instruction = instructions[instructionIndex];
+                if instruction.kind == InstructionKind::CallIndirect { hasIndirectCall = true; }
+                if (instruction.kind == InstructionKind::FunctionRef || instruction.kind == InstructionKind::Call)
+                    && managedHookIdExists(input.hooks, instruction.functionId) {
+                    used.set(instruction.functionId.toString(), true);
+                }
+                instructionIndex += 1;
+            }
+            blockIndex += 1;
+        }
+        functionIndex += 1;
+    }
+    var hooks: Vec<ManagedHook> = [];
+    functionIndex = 0;
+    while functionIndex < input.hooks.len() {
+        var hook = input.hooks[functionIndex];
+        if hasIndirectCall || used.has(hook.functionId.toString()) { hooks.push(hook); }
+        functionIndex += 1;
+    }
+    var functions: Vec<IRFunction> = [];
+    functionIndex = 0;
+    while functionIndex < input.program.functions.len() {
+        var function = input.program.functions[functionIndex];
+        var unusedHookStub = function.key.module == "__rey_managed_hook"
+            && !hasIndirectCall && managedHookIdExists(input.hooks, function.id)
+            && !used.has(function.id.toString());
+        if !unusedHookStub { functions.push(function); }
+        functionIndex += 1;
+    }
+    return ManagedProgram {
+        program: ir.irProgram(input.program.entryFunctionId, functions),
+        layouts: input.layouts,
+        functions: input.functions,
+        allocations: input.allocations,
+        derived: input.derived,
+        allocateFunctionId: input.allocateFunctionId,
+        storeReferenceFunctionId: input.storeReferenceFunctionId,
+        collectFunctionId: input.collectFunctionId,
+        variableLayouts: input.variableLayouts,
+        hooks: hooks,
+    };
 }
 
 func copySource(value: SourceRef): SourceRef {
@@ -729,7 +793,9 @@ func shiftedId(id: int, shift: int): Result<int, string> {
     return Result.Ok(id + shift);
 }
 
-func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram, runtimeRoot: string, copyUserFunctions: bool): Result<LinkedRegionProgram, string> {
+func linkRegionRuntimeInternal(inputValue: ManagedProgram, runtimeInput: IRProgram, runtimeRoot: string, copyUserFunctions: bool): Result<LinkedRegionProgram, string> {
+    var input = pruneUnusedManagedHooks(inputValue);
+    var runtimeProgram = runtimeInput;
     retentionProfileActive = retentionProfileEnabled();
     retentionCopiedPayloadBytes = 0;
     retentionCopiedFunctions = 0;
@@ -741,11 +807,6 @@ func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram,
             " errors=" + userVerified.errors.len().toString() + " scratch_slots=" + userVerified.scratchSlots.toString() +
             " control_scratch_slots=" + userVerified.controlScratchSlots.toString());
         if !userVerified.ok { return Result.Err("region linker: invalid user IR: " + userVerified.errors.join("\n")); }
-        var runtimeVerified = verifyProgram(runtimeProgram);
-        retentionProfileEvent("runtime_verification", "functions=" + runtimeProgram.functions.len().toString() + " ok=" + runtimeVerified.ok.toString() +
-            " errors=" + runtimeVerified.errors.len().toString() + " scratch_slots=" + runtimeVerified.scratchSlots.toString() +
-            " control_scratch_slots=" + runtimeVerified.controlScratchSlots.toString());
-        if !runtimeVerified.ok { return Result.Err("region linker: invalid runtime IR: " + runtimeVerified.errors.join("\n")); }
     } else {
         retentionProfileEvent("link_verification", "functions=" + input.program.functions.len().toString() + " skipped=512_cutoff");
     }
@@ -788,8 +849,11 @@ func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram,
     var layoutRelease = resolveRegionSymbol(runtimeProgram, layouts, "layoutRegistryRelease", [raw], voidKind);
     if layoutRelease.isErr() { return Result.Err(layoutRelease.unwrapErr()); }
     var ids: Vec<int> = [create.unwrap(), destroy.unwrap(), storeReference.unwrap(), regionCreate.unwrap(), regionEnd.unwrap(), regionAllocate.unwrap(), allocateDestination.unwrap(), allocateProgram.unwrap(), promoteReference.unwrap(), promotionCount.unwrap(), layoutCreate.unwrap(), layoutRegister.unwrap(), layoutRegisterVariable.unwrap(), layoutRelease.unwrap()];
-    var shifted: Vec<int> = [];
+    var runtimeRoots: Vec<int> = [runtimeProgram.entryFunctionId];
     var index = 0;
+    while index < ids.len() { runtimeRoots.push(ids[index]); index += 1; }
+    var shifted: Vec<int> = [];
+    index = 0;
     while index < ids.len() {
         var moved = shiftedId(ids[index], shift);
         if moved.isErr() { return Result.Err(moved.unwrapErr()); }
@@ -814,6 +878,7 @@ func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram,
             functionIndex += 1;
         }
         if runtimeHook < 0 { return Result.Err("region linker: missing or ambiguous runtime hook " + hook.runtimeName); }
+        runtimeRoots.push(runtimeHook);
         var runtimeFunction = runtimeProgram.functions[0];
         var runtimeFound = false;
         functionIndex = 0;
@@ -845,6 +910,29 @@ func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram,
         }
         hooks.push(RegionHookBinding { functionId: hook.functionId, runtimeFunctionId: movedHook.unwrap(), mayCollect: hook.mayCollect });
         index += 1;
+    }
+    var cohortCreate = resolveOptionalRegionSymbol(runtimeProgram, api, "managedHandleRegionCreateCohort", [raw, raw, i64Kind, i64Kind], raw);
+    if cohortCreate.isErr() { return Result.Err(cohortCreate.unwrapErr()); }
+    var cohortId = -1;
+    if cohortCreate.unwrap() >= 0 {
+        var movedCohort = shiftedId(cohortCreate.unwrap(), shift);
+        if movedCohort.isErr() { return Result.Err(movedCohort.unwrapErr()); }
+        var priorCohort = 0;
+        while priorCohort < shifted.len() { if shifted[priorCohort] == movedCohort.unwrap() { return Result.Err("region linker: runtime binding IDs must be unique"); } priorCohort += 1; }
+        runtimeRoots.push(cohortCreate.unwrap());
+        cohortId = movedCohort.unwrap();
+    }
+    var prunedRuntime = pruneFunctionsReachableFrom(runtimeProgram, runtimeRoots);
+    if prunedRuntime.isErr() { return Result.Err(prunedRuntime.unwrapErr()); }
+    retentionProfileEvent("runtime_pruned", "functions_before=" + runtimeProgram.functions.len().toString() +
+        " functions_after=" + prunedRuntime.unwrap().functions.len().toString() + " hooks=" + hooks.len().toString());
+    runtimeProgram = prunedRuntime.unwrap();
+    if inputValue.program.functions.len() <= 512 {
+        var runtimeVerified = verifyProgram(runtimeProgram);
+        retentionProfileEvent("runtime_verification", "functions=" + runtimeProgram.functions.len().toString() + " ok=" + runtimeVerified.ok.toString() +
+            " errors=" + runtimeVerified.errors.len().toString() + " scratch_slots=" + runtimeVerified.scratchSlots.toString() +
+            " control_scratch_slots=" + runtimeVerified.controlScratchSlots.toString());
+        if !runtimeVerified.ok { return Result.Err("region linker: invalid runtime IR: " + runtimeVerified.errors.join("\n")); }
     }
     var functions: Vec<IRFunction> = [];
     var copiedUserFunctions = 0;
@@ -883,16 +971,6 @@ func linkRegionRuntimeInternal(input: ManagedProgram, runtimeProgram: IRProgram,
         " relocated_payload_bytes=" + runtimeCopiedPayloadBytes.toString() +
         " baseline_link_copy_bytes=" + (retentionCopiedPayloadBytes + savedPayloadBytes).toString() +
         " retained_link_copy_bytes=" + retentionCopiedPayloadBytes.toString());
-    var cohortCreate = resolveOptionalRegionSymbol(runtimeProgram, api, "managedHandleRegionCreateCohort", [raw, raw, i64Kind, i64Kind], raw);
-    if cohortCreate.isErr() { return Result.Err(cohortCreate.unwrapErr()); }
-    var cohortId = -1;
-    if cohortCreate.unwrap() >= 0 {
-        var movedCohort = shiftedId(cohortCreate.unwrap(), shift);
-        if movedCohort.isErr() { return Result.Err(movedCohort.unwrapErr()); }
-        var priorCohort = 0;
-        while priorCohort < shifted.len() { if shifted[priorCohort] == movedCohort.unwrap() { return Result.Err("region linker: runtime binding IDs must be unique"); } priorCohort += 1; }
-        cohortId = movedCohort.unwrap();
-    }
     var bindings = RegionBindings { create: shifted[0], destroy: shifted[1], storeReference: shifted[2], regionCreate: shifted[3], regionEnd: shifted[4], regionAllocate: shifted[5], allocateDestination: shifted[6], allocateProgram: shifted[7], promoteReference: shifted[8], promotionCount: shifted[9], layoutCreate: shifted[10], layoutRegister: shifted[11], layoutRegisterVariable: shifted[12], layoutRelease: shifted[13], cohortCreate: cohortId, hooks: hooks };
     var program = ir.irProgram(input.program.entryFunctionId, functions);
     return Result.Ok(LinkedRegionProgram { module: copyModule(input, program), bindings: bindings });
@@ -927,8 +1005,11 @@ pub func loadRegionRuntime(runtimeRoot: string, stdRoot: string): Result<IRProgr
         if !available { return Result.Err("region linker: missing runtime unit " + units[index]); }
         index += 1;
     }
+    retentionProfileEvent("runtime_reload_graph_start", "source_files=" + graphSources.len().toString());
     var checked = checkSourceFileGraphWithEmbedded(root + "/main.rey", stdRoot, units, graphSources);
     if checked.isErr() { return Result.Err(checked.unwrapErr()); }
+    retentionProfileEvent("runtime_reload_graph_done", "");
+    retentionProfileEvent("runtime_reload_lower_start", "");
     var lowered = lowerProgram(checked.unwrap());
     if lowered.isErr() { return Result.Err(lowered.unwrapErr()); }
     var program = lowered.unwrap();
