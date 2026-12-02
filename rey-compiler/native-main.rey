@@ -105,6 +105,22 @@ struct CacheBuildIdentity {
     pub optimization: string,
 }
 
+struct CacheBuildOptions {
+    pub runtimeRoot: string,
+    pub hasStdRoot: bool,
+    pub stdRoot: string,
+    pub folding: bool,
+    pub hasOptLimit: bool,
+    pub optLimit: int,
+    pub reuseSlots: bool,
+    pub forceManaged: bool,
+    pub checkedPackedOutput: bool,
+    pub packedX64: bool,
+    pub promotionStress: bool,
+    pub regionFlag: int,
+    pub abiOverride: string,
+}
+
 struct CacheSourceIndex {
     pub managedLowering: bool,
     pub identity: CacheSourceIdentity,
@@ -162,10 +178,20 @@ func cacheSourceIdentity(checked: CheckedProgram): Result<CacheSourceIdentity, s
     });
 }
 
-func cacheBuildIdentity(descriptor: TargetDesc, runtimeRoot: string, hasStdRoot: bool, stdRoot: string,
-    folding: bool, hasOptLimit: bool, optLimit: int, reuseSlots: bool, forceManaged: bool,
-    checkedPackedOutput: bool, packedX64: bool, promotionStress: bool, regionFlag: int,
-    abiOverride: string): Result<CacheBuildIdentity, string> {
+func cacheBuildIdentity(descriptor: TargetDesc, options: CacheBuildOptions): Result<CacheBuildIdentity, string> {
+    var runtimeRoot = options.runtimeRoot;
+    var hasStdRoot = options.hasStdRoot;
+    var stdRoot = options.stdRoot;
+    var folding = options.folding;
+    var hasOptLimit = options.hasOptLimit;
+    var optLimit = options.optLimit;
+    var reuseSlots = options.reuseSlots;
+    var forceManaged = options.forceManaged;
+    var checkedPackedOutput = options.checkedPackedOutput;
+    var packedX64 = options.packedX64;
+    var promotionStress = options.promotionStress;
+    var regionFlag = options.regionFlag;
+    var abiOverride = options.abiOverride;
     var runtimeMaterial = runtimeCacheMaterial(runtimeRoot, descriptor.canonicalId);
     if runtimeMaterial.isErr() { return Result.Err(runtimeMaterial.unwrapErr()); }
     var stdIdentity = "embedded:" + embeddedStdSourceHash();
@@ -587,9 +613,13 @@ func main(): void {
     if cacheActive {
         cacheStoreResult = openStore(cacheDir, "native-driver", 1073741824);
         if cacheStoreResult.isErr() { eprintln(cacheStoreResult.unwrapErr()); exit(1); return; }
-        cacheIdentityResult = cacheBuildIdentity(descriptor, runtimeRoot, hasStdRoot, stdRoot,
-            folding, hasOptLimit, optLimit, reuse, forceManaged, checkedPackedOutput, packedX64,
-            promotionStress, regionFlag, cacheAbiOverride);
+        cacheIdentityResult = cacheBuildIdentity(descriptor, CacheBuildOptions {
+            runtimeRoot: runtimeRoot, hasStdRoot: hasStdRoot, stdRoot: stdRoot,
+            folding: folding, hasOptLimit: hasOptLimit, optLimit: optLimit, reuseSlots: reuse,
+            forceManaged: forceManaged, checkedPackedOutput: checkedPackedOutput,
+            packedX64: packedX64, promotionStress: promotionStress, regionFlag: regionFlag,
+            abiOverride: cacheAbiOverride,
+        });
         if cacheIdentityResult.isErr() { eprintln(cacheIdentityResult.unwrapErr()); exit(1); return; }
         cacheIndexRequestResult = cacheIndexRequest(path, cacheIdentityResult.unwrap());
         if cacheIndexRequestResult.isErr() { eprintln(cacheIndexRequestResult.unwrapErr()); exit(1); return; }
