@@ -522,12 +522,20 @@ func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadDigest: str
 }
 
 func cacheFileSize(path: string): Result<int, string> {
-    var response = readFile("\x00rey-file-size-v1\x00" + path);
-    return parseBoundedDecimal(response, 9223372036854775807);
+    // The compiler may itself run on a bootstrap runtime that predates the
+    // private file-size marker protocol. Read the portable path and measure
+    // the returned text so cache operations also work in that runtime.
+    return Result.Ok(readFile(path).len());
 }
 
 func cacheReadHeader(path: string): string {
-    return readFile("\x00rey-file-prefix-v1\x00" + "65536" + "\x00" + path);
+    // Keep parsing bounded even when the bootstrap runtime has no prefix-read
+    // protocol. The file is already validated against the cache budget by the
+    // callers that use this helper.
+    var text = readFile(path);
+    var length = text.len();
+    if length > 65536 { length = 65536; }
+    return text.slice(0, length);
 }
 
 func cachePublishFile(path: string, content: string): void {
@@ -782,8 +790,8 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
                 }
             }
         }
-        // Malformed objects and stale payloads stay visible until the atomic
-        // replacement below; readers therefore see the old object or new one.
+        // Malformed objects and stale payloads stay visible until replacement;
+        // readers validate complete records and republish corrupt entries.
     }
     var recordSequence = nextSequence(store);
     if recordSequence.isErr() { return Result.Err(recordSequence.unwrapErr()); }
