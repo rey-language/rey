@@ -1474,7 +1474,10 @@ func containersFileSizeString(context: __rey_raw_address, stringLayoutId: int, v
     return result;
 }
 
-func containersPathStartsWith(context: __rey_raw_address, path: __rey_raw_address, marker: string): bool {
+func containersPathStartsWith(context: __rey_raw_address, path: __rey_raw_address, markerKind: int): bool {
+    var marker = "\x00rey-file-size-v1\x00";
+    if markerKind == 1 { marker = "\x00rey-file-prefix-v1\x00"; }
+    else if markerKind != 0 { return false; }
     var length = managedStringLength(context, path);
     if length < marker.len() { return false; }
     var data = containersPathData(path);
@@ -1521,12 +1524,10 @@ func containersReadRequestedPrefix(context: __rey_raw_address, path: __rey_raw_a
 }
 
 pub func managedReadFile(context: __rey_raw_address, path: __rey_raw_address, stringLayoutId: int): __rey_raw_address {
-    var sizeMarker = "\x00rey-file-size-v1\x00";
-    if containersPathStartsWith(context, path, sizeMarker) {
+    if containersPathStartsWith(context, path, 0) {
         return containersFileSizeString(context, stringLayoutId, containersRequestedFileSize(context, path));
     }
-    var prefixMarker = "\x00rey-file-prefix-v1\x00";
-    if containersPathStartsWith(context, path, prefixMarker) {
+    if containersPathStartsWith(context, path, 1) {
         return containersReadRequestedPrefix(context, path, stringLayoutId);
     }
     var fd = hostOpen(containersPathData(path), 0, 0);
