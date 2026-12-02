@@ -127,6 +127,11 @@ stage_inputs() {
     tar -xf "$archive" -C "$work_dir/archive"
     cp -R "$work_dir/archive/rey-compiler/src/." "$minimal_root/workspace/src/"
     cp -p "$work_dir/archive/rey-compiler/native-main.rey" "$minimal_root/workspace/src/compiler/main.rey"
+    python3 "$root/scripts/generate-compiler-identity.py" \
+        --source-root "$minimal_root/workspace/src" \
+        --driver "$minimal_root/workspace/src/compiler/main.rey" \
+        --identity-module "$minimal_root/workspace/src/frontend/build_identity/main.rey" \
+        >"$work_dir/evidence/compiler-source-identity.txt"
 
     if [ "$input_mode" = smoke ]; then
         fixture_archive="$work_dir/smoke-fixture.tar"

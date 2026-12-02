@@ -47,6 +47,10 @@ stage_sources() {
     python3 "$root/scripts/embed-stdlib.py"
     cp -R "$root/rey-compiler/src/." "$stage/"
     cp "$root/rey-compiler/native-main.rey" "$stage/main.rey"
+    python3 "$root/scripts/generate-compiler-identity.py" \
+        --source-root "$stage" \
+        --driver "$stage/main.rey" \
+        --identity-module "$stage/frontend/build_identity/main.rey"
 }
 
 compile_with() {
