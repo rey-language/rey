@@ -606,8 +606,34 @@ def run_vec_probe(
     work = output / "vec-probe"
     work.mkdir(parents=True, exist_ok=True)
     source = VEC_PROBE_FIXTURE
-    binary = work / "vec-probe"
-    build = _compile(compiler, source, binary, cpu)
+    mode_groups = {
+        "fill": ("fill-growing", "fill-preallocated"),
+        "partition": ("partition-growing", "partition-preallocated"),
+        "checksum": ("checksum-growing", "checksum-preallocated"),
+        "bool_sieve": ("sieve-growing", "sieve-preallocated"),
+    }
+    source_text = source.read_text(encoding="utf-8")
+    mode_declaration = 'const REY_VEC_PROBE_MODE: string = "fill-growing";'
+    if source_text.count(mode_declaration) != 1:
+        raise ValueError("vec-probe mode declaration is missing or ambiguous")
+    mode_builds: dict[str, dict[str, Any]] = {}
+    mode_binaries: dict[str, Path] = {}
+    for modes in mode_groups.values():
+        for mode in modes:
+            generated_source = work / "sources" / f"{mode}.rey"
+            generated_source.parent.mkdir(parents=True, exist_ok=True)
+            generated_source.write_text(
+                source_text.replace(
+                    mode_declaration,
+                    f"const REY_VEC_PROBE_MODE: string = {json.dumps(mode)};",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            binary = work / "binaries" / f"vec-probe-{mode}"
+            mode_binaries[mode] = binary
+            mode_builds[mode] = _compile(compiler, generated_source, binary, cpu)
+    build = {"ok": all(result["ok"] for result in mode_builds.values()), "mode_builds": mode_builds}
     data: dict[str, Any] = {
         "source": str(source.relative_to(ROOT)),
         "source_sha256": _source_sha(source),
@@ -622,22 +648,17 @@ def run_vec_probe(
         _write_json(work / "vec-probe.json", data)
         return data
 
-    mode_groups = {
-        "fill": ("fill-growing", "fill-preallocated"),
-        "partition": ("partition-growing", "partition-preallocated"),
-        "checksum": ("checksum-growing", "checksum-preallocated"),
-        "bool_sieve": ("sieve-growing", "sieve-preallocated"),
-    }
     all_passed = True
     for group, modes in mode_groups.items():
         for mode in modes:
+            binary = mode_binaries[mode]
             expected = _expected_probe(mode)
             samples = []
             stats_records = []
             for index in range(warmups + runs):
                 kind = "warmup" if index < warmups else "measured"
                 result = _run(
-                    binary, cpu, {"REY_MEM_STATS": "1", "REY_VEC_PROBE": mode},
+                    binary, cpu, {"REY_MEM_STATS": "1"},
                     cwd=work / "runs" / mode / f"{kind}-{index}",
                 )
                 output_ok = result["stdout"].strip() == expected

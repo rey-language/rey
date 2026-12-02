@@ -1,5 +1,7 @@
 const INT_COUNT: int = 2048;
 const BOOL_LIMIT: int = 2048;
+// The harness substitutes this constant before compiling each probe mode.
+const REY_VEC_PROBE_MODE: string = "fill-growing";
 
 func growingVector(): Vec<int> {
     var values: Vec<int> = Vec.new();
@@ -147,13 +149,7 @@ func runSieve(flags: Vec<bool>): int {
 }
 
 func main(): void {
-    var requested = getEnv("REY_VEC_PROBE");
-    if !requested.isSome() {
-        println("missing REY_VEC_PROBE mode");
-        exit(2);
-        return;
-    }
-    var mode = requested.unwrap();
+    var mode = REY_VEC_PROBE_MODE;
     if mode == "fill-growing" {
         var values = growingVector();
         println("filled=" + values.len().toString() + " processed=" + INT_COUNT.toString());
@@ -231,5 +227,4 @@ func main(): void {
         return;
     }
     println("unknown REY_VEC_PROBE mode: " + mode);
-    exit(2);
 }
