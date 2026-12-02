@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import Any, Callable
@@ -65,6 +66,114 @@ def case_vec_probe(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def case_lexer_parity(args: argparse.Namespace) -> dict[str, Any]:
+    if not args.wave0:
+        raise ValueError("lexer-parity requires --wave0 or REY_WAVE0_COMPILER")
+
+    lexer_path = "rey-compiler/src/lexer/main.rey"
+    baseline_source = subprocess.run(
+        ["git", "show", f"ee6650b:{lexer_path}"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    candidate_source = (ROOT / lexer_path).read_text(encoding="utf-8")
+    probe_source = (ROOT / "tests/v041/g1/lexer-parity.rey").read_text(encoding="utf-8")
+    expected = (ROOT / "tests/v041/g1/lexer-parity.expected").read_text(encoding="utf-8")
+    case_output = args.output / "lexer-parity"
+    case_output.mkdir(parents=True, exist_ok=True)
+    evidence_path = case_output / "lexer-parity.json"
+
+    def save_evidence() -> None:
+        temporary = evidence_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        temporary.replace(evidence_path)
+
+    compilers = (("wave0", args.wave0, baseline_source), ("candidate", args.candidate, candidate_source))
+    records: dict[str, Any] = {}
+    clean_env = os.environ.copy()
+    clean_env.pop("REY_MEM_STATS", None)
+
+    for label, compiler_value, lexer_source in compilers:
+        compiler_path = Path(str(compiler_value)).expanduser().resolve()
+        compiler_sha256 = harness.sha256_file(compiler_path) if compiler_path.is_file() else None
+        work = case_output / label
+        source_dir = work / "src"
+        lexer_dir = source_dir / "lexer"
+        lexer_dir.mkdir(parents=True, exist_ok=True)
+        probe_path = source_dir / "main.rey"
+        probe_path.write_text(probe_source, encoding="utf-8")
+        (lexer_dir / "main.rey").write_text(lexer_source, encoding="utf-8")
+        binary = work / "lexer-parity"
+        command = [
+            str(compiler_path), "build", str(probe_path), "-o", str(binary),
+            "--target", "linux-x64", "--regions", "--managed",
+        ]
+        started = time.perf_counter()
+        try:
+            build = subprocess.run(
+                command, cwd=ROOT, capture_output=True, text=True,
+                timeout=180, check=False, env=clean_env,
+            )
+            build_elapsed = time.perf_counter() - started
+        except (OSError, subprocess.TimeoutExpired) as error:
+            records[label] = {
+                "passed": False,
+                "command": command,
+                "build_error": f"{type(error).__name__}: {error}",
+            }
+            save_evidence()
+            return {"passed": False, "evidence": str(evidence_path), "compilers": records}
+
+        build_ok = build.returncode == 0 and binary.is_file()
+        build_record: dict[str, Any] = {
+            "compiler_path": str(compiler_path),
+            "compiler_sha256": compiler_sha256,
+            "command": command,
+            "build_elapsed_s": build_elapsed,
+            "build_returncode": build.returncode,
+            "build_stdout": build.stdout[-2000:],
+            "build_stderr": build.stderr[-4000:],
+            "build_ok": build_ok,
+        }
+        if not build_ok:
+            records[label] = {"passed": False, **build_record}
+            save_evidence()
+            return {"passed": False, "evidence": str(evidence_path), "compilers": records}
+
+        binary.chmod(binary.stat().st_mode | 0o111)
+        run_started = time.perf_counter()
+        try:
+            run = subprocess.run(
+                [str(binary)], cwd=ROOT, capture_output=True, text=True,
+                timeout=30, check=False, env=clean_env,
+            )
+            run_elapsed = time.perf_counter() - run_started
+        except (OSError, subprocess.TimeoutExpired) as error:
+            records[label] = {
+                "passed": False,
+                **build_record,
+                "run_error": f"{type(error).__name__}: {error}",
+            }
+            save_evidence()
+            return {"passed": False, "evidence": str(evidence_path), "compilers": records}
+
+        run_ok = run.returncode == 0 and run.stdout == expected
+        records[label] = {
+            "passed": run_ok,
+            **build_record,
+            "run_elapsed_s": run_elapsed,
+            "run_returncode": run.returncode,
+            "stdout": run.stdout,
+            "stderr": run.stderr[-2000:],
+            "golden_match": run.stdout == expected,
+        }
+        if not run_ok:
+            break
+
+    passed = len(records) == 2 and all(item.get("passed", False) for item in records.values())
+    save_evidence()
+    return {"passed": passed, "evidence": str(evidence_path), "compilers": records}
+
+
 # Later waves add their named cases under g1 through g5; each gate remains an
 # independent list, so a verifier invocation can select exactly one gate.
 GATES: dict[str, list[tuple[str, Case]]] = {
@@ -72,6 +181,9 @@ GATES: dict[str, list[tuple[str, Case]]] = {
         ("harness", case_harness),
         ("mem-stats", case_mem_stats),
         ("vec-probe", case_vec_probe),
+    ],
+    "g1": [
+        ("lexer-parity", case_lexer_parity),
     ],
 }
 
@@ -82,6 +194,7 @@ def _parser() -> argparse.ArgumentParser:
     all_cases = tuple(dict.fromkeys(name for cases in GATES.values() for name, _ in cases))
     parser.add_argument("--only", choices=all_cases, help="run one named case in the selected gate")
     parser.add_argument("--baseline", default=os.environ.get("REY_BASELINE_COMPILER"), help="packaged v0.4.0 compiler path (or REY_BASELINE_COMPILER)")
+    parser.add_argument("--wave0", default=os.environ.get("REY_WAVE0_COMPILER"), help="Wave 0 compiler path for G1 lexer parity (or REY_WAVE0_COMPILER)")
     parser.add_argument("--candidate", default=os.environ.get("REY_CANDIDATE_COMPILER"), help="candidate compiler path (or REY_CANDIDATE_COMPILER)")
     parser.add_argument("--output", type=Path, required=True, help="directory for JSON evidence, raw samples and reports")
     parser.add_argument("--cpu", type=int, default=0, help="single CPU number for taskset pinning")
@@ -125,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         "runs": args.runs,
         "warmups": args.warmups,
         "baseline_compiler": str(args.baseline) if args.baseline else None,
+        "wave0_compiler": str(args.wave0) if args.wave0 else None,
         "candidate_compiler": str(args.candidate),
         "output_directory": str(args.output),
         "cases": case_results,
