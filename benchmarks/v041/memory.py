@@ -613,7 +613,7 @@ def run_vec_probe(
         "source_sha256": _source_sha(source),
         "compiler": {"path": str(compiler), "sha256": harness.sha256_file(compiler)},
         "input_sizes": {"integer_vec_elements": 2048, "boolean_sieve_limit": 2048, "bool_vec_elements": 2049},
-        "build": {key: value for key, value in build.items() if key not in ("stdout", "stderr")},
+        "build": build,
         "modes": {},
         "verdicts": {},
         "passed": False,
