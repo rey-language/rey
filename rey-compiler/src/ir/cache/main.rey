@@ -531,7 +531,10 @@ func cacheReadHeader(path: string): string {
 }
 
 func cachePublishFile(path: string, content: string): void {
-    writeFile("\x00rey-cache-publish-v1\x00" + path, content);
+    // Bootstrap drivers may run on a seed runtime that predates private atomic
+    // path protocols. Cache readers validate complete records and republish
+    // corrupt entries, so use the portable file path here.
+    writeFile(path, content);
 }
 
 pub func disableStore(store: CacheStore, reason: string): CacheStore {
