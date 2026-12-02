@@ -1,4 +1,5 @@
 import layout::{layoutCount, layoutCountFast, layoutDescriptorForPayload, layoutNextRegionSerial, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
+import host::{hostClose, hostOpen, hostRead};
 
 func regionAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
     return __reyRawOffset(base, offset);
@@ -42,6 +43,175 @@ func regionStoreZero(base: __rey_raw_address, offset: int, bytes: int): void {
     while index < end {
         __reyRawStoreI64(regionAddressAt(base, index), 0);
         index = index + 8;
+    }
+}
+
+func regionMemStatsAdd(address: __rey_raw_address, amount: int): void {
+    if amount <= 0 { return; }
+    var current = __reyRawLoadI64(address);
+    if current >= 0 && current <= 9223372036854775807 - amount {
+        __reyRawStoreI64(address, current + amount);
+    } else {
+        __reyRawStoreI64(address, 9223372036854775807);
+    }
+}
+
+func regionMemStatsAllocate(context: __rey_raw_address, layoutId: int, payload: int, declared: bool, allowVariable: bool): void {
+    var slots = __reyRawLoadI64(regionAddressAt(context, 352));
+    if layoutId < 1 || layoutId > slots || payload < 0 { return; }
+    var table = __reyRawLoadAddress(regionAddressAt(context, 344));
+    var row = regionAddressAt(table, (layoutId - 1) * 40);
+    if declared && !allowVariable { regionMemStatsAdd(row, 1); }
+    else if declared { regionMemStatsAdd(regionAddressAt(row, 8), 1); }
+    else { regionMemStatsAdd(regionAddressAt(row, 16), 1); }
+    regionMemStatsAdd(regionAddressAt(row, 24), 1);
+    regionMemStatsAdd(regionAddressAt(row, 32), payload);
+    regionMemStatsAdd(regionAddressAt(context, 360), payload);
+    regionMemStatsAdd(regionAddressAt(context, 368), payload);
+    var live = __reyRawLoadI64(regionAddressAt(context, 368));
+    if live > __reyRawLoadI64(regionAddressAt(context, 376)) {
+        __reyRawStoreI64(regionAddressAt(context, 376), live);
+    }
+}
+
+func regionMemStatsReleaseObject(context: __rey_raw_address, layoutId: int, payload: int): void {
+    var slots = __reyRawLoadI64(regionAddressAt(context, 352));
+    if layoutId < 1 || layoutId > slots || payload < 0 { return; }
+    var table = __reyRawLoadAddress(regionAddressAt(context, 344));
+    var row = regionAddressAt(table, (layoutId - 1) * 40);
+    var liveCount = __reyRawLoadI64(regionAddressAt(row, 24));
+    if liveCount > 0 { __reyRawStoreI64(regionAddressAt(row, 24), liveCount - 1); }
+    var layoutLive = __reyRawLoadI64(regionAddressAt(row, 32));
+    if layoutLive >= payload { __reyRawStoreI64(regionAddressAt(row, 32), layoutLive - payload); }
+    else { __reyRawStoreI64(regionAddressAt(row, 32), 0); }
+    var live = __reyRawLoadI64(regionAddressAt(context, 368));
+    if live >= payload { __reyRawStoreI64(regionAddressAt(context, 368), live - payload); }
+    else { __reyRawStoreI64(regionAddressAt(context, 368), 0); }
+}
+
+pub func regionMemStatsRecordBackingGrowth(context: __rey_raw_address, bufferKind: int, retainedBytes: int): void {
+    if __reyRawLoadI64(regionAddressAt(context, 336)) != 1 || retainedBytes < 0 { return; }
+    if bufferKind == 1 {
+        regionMemStatsAdd(regionAddressAt(context, 392), 1);
+        regionMemStatsAdd(regionAddressAt(context, 400), retainedBytes);
+    } else if bufferKind == 2 {
+        regionMemStatsAdd(regionAddressAt(context, 408), 1);
+        regionMemStatsAdd(regionAddressAt(context, 416), retainedBytes);
+    }
+}
+
+func regionMemStatsEnvironmentEnabled(buffer: __rey_raw_address, length: int): bool {
+    var index = 0;
+    while index + 14 <= length {
+        var matches = __reyRawLoadByte(regionAddressAt(buffer, index)) == 82 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 1)) == 69 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 2)) == 89 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 3)) == 95 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 4)) == 77 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 5)) == 69 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 6)) == 77 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 7)) == 95 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 8)) == 83 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 9)) == 84 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 10)) == 65 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 11)) == 84 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 12)) == 83 &&
+            __reyRawLoadByte(regionAddressAt(buffer, index + 13)) == 61;
+        if matches {
+            var valueStart = index + 14;
+            var valueEnd = valueStart;
+            while valueEnd < length && __reyRawLoadByte(regionAddressAt(buffer, valueEnd)) != 0 { valueEnd += 1; }
+            var valueLength = valueEnd - valueStart;
+            if valueLength == 1 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 49 { return true; }
+            if valueLength == 3 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 121 &&
+                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 101 &&
+                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 115 { return true; }
+            if valueLength == 4 && __reyRawLoadByte(regionAddressAt(buffer, valueStart)) == 116 &&
+                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 1)) == 114 &&
+                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 2)) == 117 &&
+                __reyRawLoadByte(regionAddressAt(buffer, valueStart + 3)) == 101 { return true; }
+        }
+        while index < length && __reyRawLoadByte(regionAddressAt(buffer, index)) != 0 { index += 1; }
+        index += 1;
+    }
+    return false;
+}
+
+func regionMemStatsRequested(): bool {
+    var path = __reyRawMap(32);
+    if __reyRawEqual(path, __reyRawNull()) { return false; }
+    __reyRawStoreByte(path, 47);
+    __reyRawStoreByte(regionAddressAt(path, 1), 112);
+    __reyRawStoreByte(regionAddressAt(path, 2), 114);
+    __reyRawStoreByte(regionAddressAt(path, 3), 111);
+    __reyRawStoreByte(regionAddressAt(path, 4), 99);
+    __reyRawStoreByte(regionAddressAt(path, 5), 47);
+    __reyRawStoreByte(regionAddressAt(path, 6), 115);
+    __reyRawStoreByte(regionAddressAt(path, 7), 101);
+    __reyRawStoreByte(regionAddressAt(path, 8), 108);
+    __reyRawStoreByte(regionAddressAt(path, 9), 102);
+    __reyRawStoreByte(regionAddressAt(path, 10), 47);
+    __reyRawStoreByte(regionAddressAt(path, 11), 101);
+    __reyRawStoreByte(regionAddressAt(path, 12), 110);
+    __reyRawStoreByte(regionAddressAt(path, 13), 118);
+    __reyRawStoreByte(regionAddressAt(path, 14), 105);
+    __reyRawStoreByte(regionAddressAt(path, 15), 114);
+    __reyRawStoreByte(regionAddressAt(path, 16), 111);
+    __reyRawStoreByte(regionAddressAt(path, 17), 110);
+    __reyRawStoreByte(regionAddressAt(path, 18), 0);
+    var fd = hostOpen(path, 0, 0);
+    __reyRawUnmap(path, 32);
+    if fd < 0 { return false; }
+    var buffer = __reyRawMap(65536);
+    if __reyRawEqual(buffer, __reyRawNull()) { hostClose(fd); return false; }
+    var length = hostRead(fd, buffer, 65536);
+    hostClose(fd);
+    var enabled = false;
+    if length >= 0 && length <= 65536 { enabled = regionMemStatsEnvironmentEnabled(buffer, length); }
+    __reyRawUnmap(buffer, 65536);
+    return enabled;
+}
+
+func regionMemStatsReport(context: __rey_raw_address): void {
+    if __reyRawLoadI64(regionAddressAt(context, 336)) != 1 { return; }
+    var requested = __reyRawLoadI64(regionAddressAt(context, 360));
+    var live = __reyRawLoadI64(regionAddressAt(context, 368));
+    var reclaimed = 0;
+    if requested >= live { reclaimed = requested - live; }
+    var promotions = __reyRawLoadI64(regionAddressAt(context, 40));
+    var promotionBytes = __reyRawLoadI64(regionAddressAt(context, 384));
+    var vecGrowths = __reyRawLoadI64(regionAddressAt(context, 392));
+    var vecRetained = __reyRawLoadI64(regionAddressAt(context, 400));
+    var mapGrowths = __reyRawLoadI64(regionAddressAt(context, 408));
+    var mapRetained = __reyRawLoadI64(regionAddressAt(context, 416));
+    __reyRawStoreI64(regionAddressAt(context, 336), 2);
+    eprintln("REY_MEM_STATS accounting=region_allocator byte_basis=managed_payload snapshot=before_context_destroy os_rss_bytes=not_collected_by_allocator requested_bytes=" + requested.toString() +
+        " live_bytes=" + live.toString() + " peak_live_bytes=" + __reyRawLoadI64(regionAddressAt(context, 376)).toString() +
+        " reclaimed_bytes=" + reclaimed.toString() + " promotion_groups=" + promotions.toString() +
+        " promotion_bytes=" + promotionBytes.toString() + " vec_growths=" + vecGrowths.toString() +
+        " vec_retained_bytes=" + vecRetained.toString() + " map_growths=" + mapGrowths.toString() +
+        " map_retained_bytes=" + mapRetained.toString());
+    var registry = __reyRawLoadAddress(regionAddressAt(context, 8));
+    var table = __reyRawLoadAddress(regionAddressAt(context, 344));
+    var slots = __reyRawLoadI64(regionAddressAt(context, 352));
+    var layoutId = 1;
+    while layoutId <= slots {
+        var row = regionAddressAt(table, (layoutId - 1) * 40);
+        var fixedCount = __reyRawLoadI64(row);
+        var currentCount = __reyRawLoadI64(regionAddressAt(row, 8));
+        var sizedCount = __reyRawLoadI64(regionAddressAt(row, 16));
+        if fixedCount > 0 || currentCount > 0 || sizedCount > 0 {
+            var kind = "fixed";
+            var tailKind = layoutTailKind(registry, layoutId);
+            if tailKind == 1 { kind = "scalar_tail"; }
+            else if tailKind == 2 { kind = "reference_tail"; }
+            eprintln("REY_MEM_LAYOUT layout_id=" + layoutId.toString() + " layout_kind=" + kind +
+                " allocation_fixed=" + fixedCount.toString() + " allocation_current=" + currentCount.toString() +
+                " allocation_sized=" + sizedCount.toString() + " live_count=" +
+                __reyRawLoadI64(regionAddressAt(row, 24)).toString() + " live_bytes=" +
+                __reyRawLoadI64(regionAddressAt(row, 32)).toString());
+        }
+        layoutId += 1;
     }
 }
 
@@ -966,6 +1136,11 @@ func regionScanGroup(group: __rey_raw_address, mode: int, regionArg: __rey_raw_a
                 total = regionAdd(total, 1);
             }
             if mode == 4 { total = regionAdd(total, 1); }
+            if mode == 5 {
+                regionMemStatsReleaseObject(context, __reyRawLoadI64(regionAddressAt(record, 32)), payload);
+                total = regionAdd(total, payload);
+            }
+            if mode == 6 { total = regionAdd(total, payload); }
             cursor = next;
         }
         if cursor != used { regionBlockRelease(context, scratch, 32); regionFail(2202); return 0; }
@@ -1346,6 +1521,7 @@ func regionAllocate(context: __rey_raw_address, region: __rey_raw_address, layou
     __reyRawStoreI64(regionAddressAt(region, 56), regionObjects + 1);
     __reyRawStoreI64(regionAddressAt(context, 64), contextObjects + 1);
     if scratchBudget > 0 { __reyRawStoreI64(regionAddressAt(region, 112), regionAdd(scratchUsed, payload)); }
+    if __reyRawLoadI64(regionAddressAt(context, 336)) == 1 { regionMemStatsAllocate(context, layoutId, payload, declared, allowVariable); }
     return object;
 }
 
@@ -1526,6 +1702,8 @@ func regionMoveOneGroup(context: __rey_raw_address, source: __rey_raw_address, t
     if __reyRawLoadI64(group) != 1380272222 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(group, 16)), source) { regionFail(2202); return; }
     var objects = __reyRawLoadI64(regionAddressAt(group, 48));
     var movedBytes = regionGroupChunkBytes(group);
+    var promotedPayloadBytes = 0;
+    if __reyRawLoadI64(regionAddressAt(context, 336)) == 1 { promotedPayloadBytes = regionScanGroup(group, 6, source); }
     if objects < 0 { regionFail(2202); return; }
     var targetObjects = __reyRawLoadI64(regionAddressAt(target, 56));
     var targetBytes = __reyRawLoadI64(regionAddressAt(target, 64));
@@ -1537,6 +1715,7 @@ func regionMoveOneGroup(context: __rey_raw_address, source: __rey_raw_address, t
     __reyRawStoreI64(regionAddressAt(target, 64), targetBytes + movedBytes);
     regionScanGroup(group, 3, target);
     regionLinkGroup(target, group);
+    if __reyRawLoadI64(regionAddressAt(context, 336)) == 1 { regionMemStatsAdd(regionAddressAt(context, 384), promotedPayloadBytes); }
     var promotions = __reyRawLoadI64(regionAddressAt(context, 40));
     if promotions >= 9223372036854775807 { regionFail(2201); return; }
     __reyRawStoreI64(regionAddressAt(context, 40), promotions + 1);
@@ -1995,6 +2174,7 @@ func regionReleaseGroups(context: __rey_raw_address, region: __rey_raw_address):
     var groupLimit = __reyRawLoadI64(regionAddressAt(region, 48));
     while !__reyRawEqual(group, __reyRawNull()) {
         if groupSteps >= groupLimit || __reyRawLoadI64(group) != 1380272222 { regionFail(2202); return; }
+        if __reyRawLoadI64(regionAddressAt(context, 336)) == 1 { regionScanGroup(group, 5, region); }
         var nextGroup = __reyRawLoadAddress(regionAddressAt(group, 8));
         var chunk = __reyRawLoadAddress(regionAddressAt(group, 32));
         var chunkSteps = 0;
@@ -2052,11 +2232,11 @@ pub func regionContextCreate(registry: __rey_raw_address): __rey_raw_address {
     if __reyRawEqual(registry, __reyRawNull()) || layoutCountFast(registry) < 0 { regionFail(2202); return __reyRawNull(); }
     var programSerial = layoutNextRegionSerial(registry);
     if programSerial < 1 || programSerial > 134217727 { regionFail(2201); return __reyRawNull(); }
-    // The context tail stores allocator metrics, direct-map ownership, and output publication state.
-    var context = __reyRawMap(336);
+    // The context tail stores allocator metrics, direct-map ownership, output publication, and optional statistics.
+    var context = __reyRawMap(424);
     if __reyRawEqual(context, __reyRawNull()) { regionFail(2202); return __reyRawNull(); }
     var contextId = __reyRawToInt(registry) / 4096;
-    if contextId < 1 || contextId > 68719476735 || __reyRawToInt(registry) % 4096 != 0 || __reyRawToInt(registry) >= 281474976710656 { __reyRawUnmap(context, 336); regionFail(2201); return __reyRawNull(); }
+    if contextId < 1 || contextId > 68719476735 || __reyRawToInt(registry) % 4096 != 0 || __reyRawToInt(registry) >= 281474976710656 { __reyRawUnmap(context, 424); regionFail(2201); return __reyRawNull(); }
     var program = __reyRawMap(128);
     __reyRawStoreI64(context, 1380272220);
     __reyRawStoreAddress(regionAddressAt(context, 8), registry);
@@ -2100,6 +2280,17 @@ pub func regionContextCreate(registry: __rey_raw_address): __rey_raw_address {
     __reyRawStoreI64(regionAddressAt(context, 312), 0);
     __reyRawStoreI64(regionAddressAt(context, 320), 0);
     __reyRawStoreI64(regionAddressAt(context, 328), 1);
+    __reyRawStoreI64(regionAddressAt(context, 336), 0);
+    __reyRawStoreAddress(regionAddressAt(context, 344), __reyRawNull());
+    __reyRawStoreI64(regionAddressAt(context, 352), 0);
+    __reyRawStoreI64(regionAddressAt(context, 360), 0);
+    __reyRawStoreI64(regionAddressAt(context, 368), 0);
+    __reyRawStoreI64(regionAddressAt(context, 376), 0);
+    __reyRawStoreI64(regionAddressAt(context, 384), 0);
+    __reyRawStoreI64(regionAddressAt(context, 392), 0);
+    __reyRawStoreI64(regionAddressAt(context, 400), 0);
+    __reyRawStoreI64(regionAddressAt(context, 408), 0);
+    __reyRawStoreI64(regionAddressAt(context, 416), 0);
     __reyRawStoreI64(program, 1380272221);
     __reyRawStoreAddress(regionAddressAt(program, 8), __reyRawNull());
     __reyRawStoreAddress(regionAddressAt(program, 16), context);
@@ -2113,11 +2304,26 @@ pub func regionContextCreate(registry: __rey_raw_address): __rey_raw_address {
     __reyRawStoreAddress(regionAddressAt(program, 80), __reyRawNull());
     __reyRawStoreI64(regionAddressAt(program, 88), 0);
     regionStoreZero(program, 96, 32);
+    if regionMemStatsRequested() {
+        var statsSlots = layoutCountFast(registry);
+        if statsSlots > 0 && statsSlots <= 230584300921369394 {
+            var statsTable = __reyRawMap(statsSlots * 40);
+            if !__reyRawEqual(statsTable, __reyRawNull()) {
+                regionStoreZero(statsTable, 0, statsSlots * 40);
+                __reyRawStoreAddress(regionAddressAt(context, 344), statsTable);
+                __reyRawStoreI64(regionAddressAt(context, 352), statsSlots);
+                __reyRawStoreI64(regionAddressAt(context, 336), 1);
+            }
+        }
+    }
     return context;
 }
 
 pub func regionContextDestroy(context: __rey_raw_address): void {
     regionContextValidate(context);
+    if __reyRawLoadI64(regionAddressAt(context, 336)) == 1 {
+        regionMemStatsReport(context);
+    }
     if !regionSlabsValid(context) { regionFail(2202); return; }
     var slabCount = __reyRawLoadI64(regionAddressAt(context, 216));
     var directCount = __reyRawLoadI64(regionAddressAt(context, 296));
@@ -2140,11 +2346,14 @@ pub func regionContextDestroy(context: __rey_raw_address): void {
     if !regionDirectMetricsValid(context) || __reyRawLoadI64(regionAddressAt(context, 272)) != 0 || __reyRawLoadI64(regionAddressAt(context, 280)) != 0 || __reyRawLoadI64(regionAddressAt(context, 296)) != 0 || !__reyRawEqual(__reyRawLoadAddress(regionAddressAt(context, 288)), __reyRawNull()) || protectedInputCount < 0 || protectedInputCapacity < 0 || protectedInputCapacity > 134217727 || protectedInputCount > protectedInputCapacity || (protectedInputCapacity == 0 && (!__reyRawEqual(protectedInputs, __reyRawNull()) || protectedInputCount != 0)) || (protectedInputCapacity > 0 && __reyRawEqual(protectedInputs, __reyRawNull())) || __reyRawLoadI64(regionAddressAt(context, 328)) < 1 { regionFail(2202); return; }
     if !regionBlockCacheRelease(context) { return; }
     if protectedInputCapacity > 0 { __reyRawUnmap(protectedInputs, protectedInputCapacity * 16); }
+    var statsTable = __reyRawLoadAddress(regionAddressAt(context, 344));
+    var statsSlots = __reyRawLoadI64(regionAddressAt(context, 352));
+    if statsSlots > 0 { __reyRawUnmap(statsTable, statsSlots * 40); }
     var program = __reyRawLoadAddress(regionAddressAt(context, 16));
     __reyRawStoreI64(program, 0);
     __reyRawUnmap(program, 128);
     __reyRawStoreI64(context, 0);
-    __reyRawUnmap(context, 336);
+    __reyRawUnmap(context, 424);
 }
 
 pub func regionProgram(context: __rey_raw_address): __rey_raw_address {

@@ -1,6 +1,7 @@
 import host::{hostAccess, hostArg, hostArgCount, hostArgRelease, hostClose, hostExit, hostFchmod, hostFstat, hostGetdirentries, hostLseek, hostOpen, hostOpenat, hostOutputSafetySupported, hostRead, hostRenameat2, hostUnlink, hostUnlinkat, hostWrite};
 import layout::{layoutDescriptorForPayload, layoutPayloadBytes, layoutReferenceCount, layoutReferenceOffset, layoutTailKind};
 import managed::{managedAllocateSized, managedLiveObjects, managedStoreReference};
+import regions::{regionMemStatsRecordBackingGrowth};
 import float::{floatFormatF64ToBuffer, floatParseF64String, floatSignBit};
 
 func containersAddressAt(base: __rey_raw_address, offset: int): __rey_raw_address {
@@ -2058,6 +2059,7 @@ func containersVecGrow(context: __rey_raw_address, vector: __rey_raw_address, da
     }
     __reyRawStoreI64(containersAddressAt(newBacking, 16), length);
     managedStoreReference(context, vector, 0, newBacking);
+    regionMemStatsRecordBackingGrowth(context, 1, 8 + oldCapacity * 8);
 }
 
 pub func managedVecPushI64(context: __rey_raw_address, vector: __rey_raw_address, dataLayoutId: int, value: int): void {
@@ -2367,6 +2369,7 @@ func containersMapGrow(context: __rey_raw_address, map: __rey_raw_address, oldBu
         oldIndex = oldIndex + 1;
     }
     managedStoreReference(context, map, 0, newBuckets);
+    regionMemStatsRecordBackingGrowth(context, 2, 8 + oldCapacity * 8);
 }
 
 pub func managedMapCreate(context: __rey_raw_address, mapLayoutId: int, bucketsLayoutId: int): __rey_raw_address {
