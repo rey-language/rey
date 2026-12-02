@@ -2,6 +2,7 @@
 """G0 memory-counter and Vec probe execution and evidence parsing."""
 from __future__ import annotations
 
+import csv
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,13 @@ def _normalize(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
+def _csv_fields(payload: str) -> list[str] | None:
+    try:
+        return next(csv.reader([payload], skipinitialspace=True))
+    except (csv.Error, StopIteration):
+        return None
+
+
 def _flatten(value: Any, prefix: str, output: dict[str, Any]) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
@@ -94,8 +102,48 @@ def _embedded_json(text: str) -> list[dict[str, Any]]:
 
 
 def parse_stats(text: str) -> dict[str, Any]:
-    """Accept marker-prefixed JSON, JSON lines, or simple key/value counters."""
+    """Accept the runtime CSV records, JSON lines, or simple key/value counters."""
     flat: dict[str, Any] = {}
+    csv_summary: dict[str, int] = {}
+    csv_layout_rows: list[dict[str, int]] = []
+    summary_fields = (
+        "requested", "live", "peak", "reclaimed", "promotion_groups",
+        "promotion_bytes", "vec_growths", "vec_retained_payload_bytes",
+        "map_growths", "map_retained_payload_bytes",
+    )
+    layout_fields = (
+        "layout_id", "tail_kind", "fixed_allocations", "current_allocations",
+        "sized_allocations", "live_count", "live_payload_bytes",
+    )
+    for line in text.splitlines():
+        summary_match = re.match(r"^\s*REY_MEM_STATS\s+(.+?)\s*$", line, re.IGNORECASE)
+        if summary_match:
+            fields = _csv_fields(summary_match.group(1))
+            if fields and _normalize(fields[0]) == "allocatorpayload" and len(fields) == len(summary_fields) + 1:
+                try:
+                    csv_summary = {
+                        key: int(value.strip())
+                        for key, value in zip(summary_fields, fields[1:])
+                    }
+                except ValueError:
+                    csv_summary = {}
+                if csv_summary:
+                    flat.update({f"allocator_payload.{key}": value for key, value in csv_summary.items()})
+
+        layout_match = re.match(r"^\s*REY_MEM_LAYOUT\s+(.+?)\s*$", line, re.IGNORECASE)
+        if layout_match:
+            fields = _csv_fields(layout_match.group(1))
+            if fields and len(fields) == len(layout_fields):
+                try:
+                    row = {key: int(value.strip()) for key, value in zip(layout_fields, fields)}
+                except ValueError:
+                    continue
+                csv_layout_rows.append(row)
+                flat.update({
+                    f"allocation_layout.{row['layout_id']}.{key}": value
+                    for key, value in row.items() if key != "layout_id"
+                })
+
     for record in _embedded_json(text):
         _flatten(record, "", flat)
     for match in KEY_VALUE.finditer(text):
@@ -120,6 +168,27 @@ def parse_stats(text: str) -> dict[str, Any]:
             if norm in alias_set or any(norm.endswith(alias) for alias in alias_set):
                 canonical[name] = numeric[key]
                 break
+
+    if csv_summary:
+        canonical.update({
+            "requested_bytes": csv_summary["requested"],
+            "live_bytes": csv_summary["live"],
+            "peak_bytes": csv_summary["peak"],
+            "reclaimed_bytes": csv_summary["reclaimed"],
+            "promotion_count": csv_summary["promotion_groups"],
+            "promotion_bytes": csv_summary["promotion_bytes"],
+            "backing_growth_count": csv_summary["vec_growths"] + csv_summary["map_growths"],
+            "retained_buffer_bytes": (
+                csv_summary["vec_retained_payload_bytes"]
+                + csv_summary["map_retained_payload_bytes"]
+            ),
+        })
+
+    if csv_layout_rows:
+        canonical["allocation_count"] = sum(
+            row["fixed_allocations"] + row["current_allocations"] + row["sized_allocations"]
+            for row in csv_layout_rows
+        )
 
     allocation_count = canonical.get("allocation_count")
     if allocation_count is None:
@@ -154,7 +223,7 @@ def parse_stats(text: str) -> dict[str, Any]:
             ("allocation" in _normalize(key) or "alloc" in _normalize(key))
             and ("kind" in _normalize(key) or "layout" in _normalize(key))
             for key in flat
-        ) or bool(re.search(
+        ) or bool(csv_layout_rows) or bool(re.search(
             r"(?:alloc(?:ation)?[_ -]?(?:by[_ -]?)?(?:kind|layout)|(?:kind|layout)[_ -]?(?:allocation|alloc))",
             text,
             re.IGNORECASE,
