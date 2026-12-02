@@ -1,0 +1,79 @@
+// Target-independent native ABI description. ISA encoders consume this
+// contract while image writers keep their format-specific details.
+pub struct TargetDesc {
+    pub canonicalId: string,
+    pub os: string,
+    pub isa: string,
+    pub imageFormat: string,
+    pub callingConvention: string,
+    pub gpRegisterClass: string,
+    pub fpRegisterClass: string,
+    pub gpClobbers: string,
+    pub fpClobbers: string,
+    pub stackAlignment: int,
+    pub shadowSpace: int,
+    pub pointerWidth: int,
+    pub hasCheckedOutput: bool,
+}
+
+pub func canonicalTargetId(target: string): string {
+    if target == "macos-arm64" || target == "darwin" { return "darwin-arm64"; }
+    if target == "linux" { return "linux-arm64"; }
+    if target == "macos-x64" { return "darwin-x64"; }
+    return target;
+}
+
+pub func describeTarget(target: string): Result<TargetDesc, string> {
+    var canonical = canonicalTargetId(target);
+    if canonical == "linux-x64" {
+        return Result.Ok(TargetDesc {
+            canonicalId: canonical, os: "linux", isa: "x86_64", imageFormat: "elf",
+            callingConvention: "sysv-amd64", gpRegisterClass: "rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11",
+            fpRegisterClass: "xmm0-xmm15", gpClobbers: "rax,rcx,rdx,rsi,rdi,r8-r11",
+            fpClobbers: "xmm0-xmm15", stackAlignment: 16, shadowSpace: 0,
+            pointerWidth: 64, hasCheckedOutput: true,
+        });
+    }
+    if canonical == "darwin-x64" {
+        return Result.Ok(TargetDesc {
+            canonicalId: canonical, os: "darwin", isa: "x86_64", imageFormat: "macho",
+            callingConvention: "sysv-amd64", gpRegisterClass: "rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11",
+            fpRegisterClass: "xmm0-xmm15", gpClobbers: "rax,rcx,rdx,rsi,rdi,r8-r11",
+            fpClobbers: "xmm0-xmm15", stackAlignment: 16, shadowSpace: 0,
+            pointerWidth: 64, hasCheckedOutput: false,
+        });
+    }
+    if canonical == "windows-x64" {
+        return Result.Ok(TargetDesc {
+            canonicalId: canonical, os: "windows", isa: "x86_64", imageFormat: "pe",
+            callingConvention: "win64", gpRegisterClass: "rax,rcx,rdx,r8,r9,r10,r11",
+            fpRegisterClass: "xmm0-xmm15", gpClobbers: "rax,rcx,rdx,r8-r11",
+            fpClobbers: "xmm0-xmm5", stackAlignment: 16, shadowSpace: 32,
+            pointerWidth: 64, hasCheckedOutput: false,
+        });
+    }
+    if canonical == "linux-arm64" {
+        return Result.Ok(TargetDesc {
+            canonicalId: canonical, os: "linux", isa: "aarch64", imageFormat: "elf",
+            callingConvention: "aapcs64", gpRegisterClass: "x0-x30", fpRegisterClass: "v0-v31",
+            gpClobbers: "x0-x18", fpClobbers: "v0-v7,v16-v31", stackAlignment: 16,
+            shadowSpace: 0, pointerWidth: 64, hasCheckedOutput: false,
+        });
+    }
+    if canonical == "darwin-arm64" {
+        return Result.Ok(TargetDesc {
+            canonicalId: canonical, os: "darwin", isa: "aarch64", imageFormat: "macho",
+            callingConvention: "aapcs64", gpRegisterClass: "x0-x30", fpRegisterClass: "v0-v31",
+            gpClobbers: "x0-x18", fpClobbers: "v0-v7,v16-v31", stackAlignment: 16,
+            shadowSpace: 0, pointerWidth: 64, hasCheckedOutput: false,
+        });
+    }
+    return Result.Err("native target: unsupported target " + target);
+}
+
+pub func targetAbiIdentity(target: TargetDesc): string {
+    return target.canonicalId + "|" + target.os + "|" + target.isa + "|" + target.imageFormat
+        + "|" + target.callingConvention + "|" + target.gpRegisterClass + "|" + target.fpRegisterClass
+        + "|" + target.gpClobbers + "|" + target.fpClobbers + "|" + target.stackAlignment.toString()
+        + "|" + target.shadowSpace.toString() + "|" + target.pointerWidth.toString();
+}

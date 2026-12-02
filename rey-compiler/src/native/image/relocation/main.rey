@@ -1,0 +1,100 @@
+// Common relocatable-code and symbol metadata boundary for native emitters.
+// Format-specific writers resolve these records before publishing an image.
+pub struct RelocationRecord {
+    pub patchOffset: int,
+    pub kind: string,
+    pub symbolId: string,
+    pub addend: int,
+    pub fieldWidth: int,
+    pub pcRelative: bool,
+    pub pcBaseOffset: int,
+}
+
+pub struct SymbolRecord {
+    pub id: string,
+    pub name: string,
+    pub isDefined: bool,
+    pub isImport: bool,
+    pub section: string,
+    pub offset: int,
+    pub size: int,
+    pub abi: string,
+}
+
+pub struct RelocatableCode {
+    pub targetId: string,
+    pub bytes: Vec<int>,
+    pub entryOffset: int,
+    pub relocations: Vec<RelocationRecord>,
+    pub symbols: Vec<SymbolRecord>,
+    pub layoutAbi: string,
+    pub sourceMap: string,
+}
+
+pub struct RelocationValidation {
+    pub ok: bool,
+    pub message: string,
+}
+
+func hasSymbol(symbols: Vec<SymbolRecord>, id: string): bool {
+    var i = 0;
+    while i < symbols.len() {
+        if symbols[i].id == id { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+pub func validateRelocatableCode(code: RelocatableCode): RelocationValidation {
+    if code.targetId == "" { return RelocationValidation { ok: false, message: "target identity is empty" }; }
+    if code.entryOffset < 0 || code.entryOffset > code.bytes.len() {
+        return RelocationValidation { ok: false, message: "entry offset is outside the code section" };
+    }
+    var i = 0;
+    while i < code.bytes.len() {
+        if code.bytes[i] < 0 || code.bytes[i] > 255 {
+            return RelocationValidation { ok: false, message: "code section contains a non-byte value" };
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < code.symbols.len() {
+        var symbol = code.symbols[i];
+        if symbol.id == "" || symbol.name == "" || symbol.offset < 0 || symbol.size < 0 {
+            return RelocationValidation { ok: false, message: "symbol identity or range is invalid" };
+        }
+        if symbol.isDefined == symbol.isImport {
+            return RelocationValidation { ok: false, message: "a symbol must be exactly one of defined or imported" };
+        }
+        if symbol.isDefined && (symbol.offset > code.bytes.len() || symbol.size > code.bytes.len() - symbol.offset) {
+            return RelocationValidation { ok: false, message: "defined symbol is outside the code section" };
+        }
+        var j = i + 1;
+        while j < code.symbols.len() {
+            if code.symbols[j].id == symbol.id {
+                return RelocationValidation { ok: false, message: "duplicate symbol identity" };
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < code.relocations.len() {
+        var relocation = code.relocations[i];
+        if relocation.kind == "" || relocation.symbolId == "" || !hasSymbol(code.symbols, relocation.symbolId) {
+            return RelocationValidation { ok: false, message: "relocation kind or symbol is invalid" };
+        }
+        if relocation.fieldWidth != 1 && relocation.fieldWidth != 2 && relocation.fieldWidth != 4 && relocation.fieldWidth != 8 {
+            return RelocationValidation { ok: false, message: "relocation field width is unsupported" };
+        }
+        if relocation.patchOffset < 0 || relocation.patchOffset > code.bytes.len()
+            || relocation.fieldWidth > code.bytes.len() - relocation.patchOffset {
+            return RelocationValidation { ok: false, message: "relocation patch range is outside the code section" };
+        }
+        if relocation.pcRelative && (relocation.pcBaseOffset < 0 || relocation.pcBaseOffset > code.bytes.len()) {
+            return RelocationValidation { ok: false, message: "PC-relative base is outside the code section" };
+        }
+        i += 1;
+    }
+    return RelocationValidation { ok: true, message: "valid" };
+}

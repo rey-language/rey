@@ -16,6 +16,23 @@ pub struct ProgramSlots {
     pub functions: Vec<FunctionSlots>,
 }
 
+// Stable target-independent stack-slot interface. Emitters may consume this
+// form without depending on the liveness planner's internal graph.
+pub struct StackSlotAssignment {
+    pub valueId: int,
+    pub slot: int,
+}
+
+pub struct FunctionStackSlotPlan {
+    pub functionId: int,
+    pub assignments: Vec<StackSlotAssignment>,
+    pub slotCount: int,
+}
+
+pub struct StackSlotPlan {
+    pub functions: Vec<FunctionStackSlotPlan>,
+}
+
 struct ConflictGraph {
     pub neighbors: Vec<Vec<int>>,
     pub seenEdges: HashMap<string, bool>,
@@ -330,4 +347,31 @@ pub func planSlots(program: IRProgram): Result<ProgramSlots, string> {
         functionIndex = functionIndex + 1;
     }
     return Result.Ok(ProgramSlots { functions: functions });
+}
+
+pub func planStackSlots(program: IRProgram): Result<StackSlotPlan, string> {
+    var planned = planSlots(program);
+    if planned.isErr() { return Result.Err(planned.unwrapErr()); }
+    var source = planned.unwrap();
+    var functions: Vec<FunctionStackSlotPlan> = [];
+    var functionIndex = 0;
+    while functionIndex < source.functions.len() {
+        var slotMap: Vec<StackSlotAssignment> = [];
+        var function = source.functions[functionIndex];
+        var valueIndex = 0;
+        while valueIndex < function.values.len() {
+            slotMap.push(StackSlotAssignment {
+                valueId: function.values[valueIndex].valueId,
+                slot: function.values[valueIndex].index,
+            });
+            valueIndex += 1;
+        }
+        functions.push(FunctionStackSlotPlan {
+            functionId: function.functionId,
+            assignments: slotMap,
+            slotCount: function.slotCount,
+        });
+        functionIndex += 1;
+    }
+    return Result.Ok(StackSlotPlan { functions: functions });
 }
