@@ -45,27 +45,58 @@ func runtimePathJoin(parent: string, child: string): string {
 }
 
 func sortRuntimePaths(paths: Vec<string>): Vec<string> {
-    var pending: Vec<string> = [];
-    var i = 0;
-    while i < paths.len() { pending.push(paths[i]); i += 1; }
     var sorted: Vec<string> = [];
-    while pending.len() > 0 {
-        var best = 0;
-        var j = 1;
-        while j < pending.len() {
-            if pending[j] < pending[best] { best = j; }
-            j += 1;
+    var i = 0;
+    while i < paths.len() { sorted.push(paths[i]); i += 1; }
+    var start = sorted.len() / 2 - 1;
+    while start >= 0 {
+        var root = start;
+        loop {
+            var child = root * 2 + 1;
+            if child >= sorted.len() { break; }
+            if child + 1 < sorted.len() && sorted[child] < sorted[child + 1] { child += 1; }
+            if !(sorted[root] < sorted[child]) { break; }
+            var value = sorted[root];
+            sorted.set(root, sorted[child]);
+            sorted.set(child, value);
+            root = child;
         }
-        sorted.push(pending[best]);
-        var rest: Vec<string> = [];
-        j = 0;
-        while j < pending.len() {
-            if j != best { rest.push(pending[j]); }
-            j += 1;
+        start -= 1;
+    }
+    var end = sorted.len() - 1;
+    while end > 0 {
+        var value = sorted[0];
+        sorted.set(0, sorted[end]);
+        sorted.set(end, value);
+        end -= 1;
+        var root = 0;
+        loop {
+            var child = root * 2 + 1;
+            if child > end { break; }
+            if child + 1 <= end && sorted[child] < sorted[child + 1] { child += 1; }
+            if !(sorted[root] < sorted[child]) { break; }
+            var parentValue = sorted[root];
+            sorted.set(root, sorted[child]);
+            sorted.set(child, parentValue);
+            root = child;
         }
-        pending = rest;
     }
     return sorted;
+}
+
+func joinRuntimeMaterial(pieces: Vec<string>): string {
+    while pieces.len() > 1 {
+        var next: Vec<string> = [];
+        var index = 0;
+        while index < pieces.len() {
+            if index + 1 < pieces.len() { next.push(pieces[index] + pieces[index + 1]); }
+            else { next.push(pieces[index]); }
+            index += 2;
+        }
+        pieces = next;
+    }
+    if pieces.len() == 0 { return ""; }
+    return pieces[0];
 }
 
 pub func findManagedRuntimeRoot(explicitRoot: string, executable: string): string {
@@ -111,16 +142,16 @@ pub func runtimeCacheMaterial(runtimeRoot: string, target: string): Result<strin
     var discovered: Vec<string> = [];
     if !collectRuntimeReyFiles(root, discovered, 0) { return Result.Err("managed linker: runtime override source walk failed"); }
     var paths = sortRuntimePaths(discovered);
-    var material = "runtime-source-set-v1\n";
+    var pieces: Vec<string> = ["runtime-source-set-v1\n"];
     var i = 0;
     while i < paths.len() {
         var path = canonicalSourcePath(paths[i]);
         if !fileExists(path) { return Result.Err("managed linker: missing runtime source for cache identity at " + path); }
         var source = readFile(path);
-        material = material + path.len().toString() + ":" + path + source.len().toString() + ":" + source;
+        pieces.push(path.len().toString() + ":" + path + source.len().toString() + ":" + source);
         i += 1;
     }
-    return Result.Ok(material);
+    return Result.Ok(joinRuntimeMaterial(pieces));
 }
 
 func embeddedRuntimeHasPath(sources: Vec<EmbeddedSource>, path: string): bool {
@@ -596,7 +627,7 @@ pub func loadManagedRuntime(runtimeRoot: string, stdRoot: string): Result<IRProg
     var selectedSources = runtimeSourcesForTarget(root, getLowerTargetOS(), embeddedSources);
     if selectedSources.isErr() { return Result.Err(selectedSources.unwrapErr()); }
     var graphSources = selectedSources.unwrap();
-    if stdRoot == embeddedStdRoot() {
+    if runtimeRoot != "" && stdRoot == embeddedStdRoot() {
         var embeddedStd = embeddedStdSources();
         var sourceAt = 0;
         while sourceAt < embeddedStd.len() { graphSources.push(embeddedStd[sourceAt]); sourceAt += 1; }
@@ -987,11 +1018,13 @@ pub func loadRegionRuntime(runtimeRoot: string, stdRoot: string): Result<IRProgr
     var selectedSources = runtimeSourcesForTarget(root, getLowerTargetOS(), embeddedSources);
     if selectedSources.isErr() { return Result.Err(selectedSources.unwrapErr()); }
     var graphSources = selectedSources.unwrap();
-    if stdRoot == embeddedStdRoot() {
+    if runtimeRoot != "" && stdRoot == embeddedStdRoot() {
         var embeddedStd = embeddedStdSources();
         var sourceAt = 0;
         while sourceAt < embeddedStd.len() { graphSources.push(embeddedStd[sourceAt]); sourceAt += 1; }
     }
+    // The built-in runtime source tree has no std imports. Keep its graph
+    // limited to runtime sources; explicit runtime overrides retain std lookup.
     var sourceBytes = 0;
     var sourceIndex = 0;
     while sourceIndex < graphSources.len() { sourceBytes += graphSources[sourceIndex].source.len(); sourceIndex += 1; }
