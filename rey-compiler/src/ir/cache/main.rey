@@ -94,11 +94,11 @@ pub struct ContractResult {
     pub message: string,
 }
 
-pub func cacheFormatVersion(): int { return 2; }
+pub func cacheFormatVersion(): int { return 3; }
 
 // Bump this identity whenever cached compiler metadata or its interpretation
 // changes. Callers hash it together with the build's compiler source identity.
-pub func compilerAbi(): string { return "rey-ir-cache-3"; }
+pub func compilerAbi(): string { return "rey-ir-cache-4"; }
 
 pub func runtimeAbi(): string { return "rey-region-v0.4"; }
 
@@ -226,15 +226,33 @@ pub func transitiveDigest(unitDigests: Vec<string>): Result<string, string> {
     return digestText(joinComma(sortStrings(unitDigests)));
 }
 
+func requestFieldFrame(name: string, value: string): string {
+    return name.len().toString() + ":" + name + value.len().toString() + ":" + value;
+}
+
 func canonicalRequest(request: CacheRequest): string {
     var keys = sortStrings(request.dependencyKeys);
-    return "kind=" + request.kind + "\nunit=" + request.unitId + "\nsource=" + request.sourceDigest
-        + "\ndependencies=" + request.dependencyDigest + "\ncompilerAbi=" + request.compilerAbi
-        + "\nruntimeAbi=" + request.runtimeAbi + "\ntarget=" + request.target
-        + "\nflags=" + request.semanticFlags + "\noptimization=" + request.optimization
-        + "\neffect=" + request.effectDigest + "\nlayout=" + request.layoutDigest
-        + "\ninline=" + request.inlineDigest + "\nspecialization=" + request.specializationDigest
-        + "\ndependency-keys=" + joinComma(keys) + "\n";
+    var framed = "rey-cache-request-v2\n";
+    framed = framed + requestFieldFrame("kind", request.kind);
+    framed = framed + requestFieldFrame("unit", request.unitId);
+    framed = framed + requestFieldFrame("source", request.sourceDigest);
+    framed = framed + requestFieldFrame("dependencies", request.dependencyDigest);
+    framed = framed + requestFieldFrame("compilerAbi", request.compilerAbi);
+    framed = framed + requestFieldFrame("runtimeAbi", request.runtimeAbi);
+    framed = framed + requestFieldFrame("target", request.target);
+    framed = framed + requestFieldFrame("flags", request.semanticFlags);
+    framed = framed + requestFieldFrame("optimization", request.optimization);
+    framed = framed + requestFieldFrame("effect", request.effectDigest);
+    framed = framed + requestFieldFrame("layout", request.layoutDigest);
+    framed = framed + requestFieldFrame("inline", request.inlineDigest);
+    framed = framed + requestFieldFrame("specialization", request.specializationDigest);
+    framed = framed + "dependencyKeys-count:" + keys.len().toString() + ":";
+    var index = 0;
+    while index < keys.len() {
+        framed = framed + requestFieldFrame("dependencyKey", keys[index]);
+        index += 1;
+    }
+    return framed;
 }
 
 func flat(text: string): bool { return !text.contains("\n") && !text.contains("\r"); }
@@ -335,16 +353,54 @@ func cacheSplit(text: string, delimiter: string): Vec<string> {
     return parts;
 }
 
-func splitKeys(text: string): Vec<string> {
+func frameDependencyKeys(keys: Vec<string>): string {
+    var framed = keys.len().toString() + ":";
+    var index = 0;
+    while index < keys.len() {
+        framed = framed + keys[index].len().toString() + ":" + keys[index];
+        index += 1;
+    }
+    return framed;
+}
+
+func parseFrameLength(text: string, cursor: Vec<int>, maximum: int): Result<int, string> {
+    var index = cursor[0];
+    var count = 0;
+    var digitsSeen = 0;
+    while index < text.len() {
+        var digit = int(text[index]) - 48;
+        if digit < 0 || digit > 9 { break; }
+        if count > (maximum - digit) / 10 { return Result.Err("framed dependency length is out of range"); }
+        count = count * 10 + digit;
+        digitsSeen += 1;
+        index += 1;
+    }
+    if digitsSeen == 0 || index >= text.len() || text[index] != ':' {
+        return Result.Err("malformed framed dependency list");
+    }
+    cursor.set(0, index + 1);
+    return Result.Ok(count);
+}
+
+func parseFramedDependencyKeys(text: string): Result<Vec<string>, string> {
     var keys: Vec<string> = Vec.new();
-    if text == "-" || text == "" { return keys; }
-    var parts = cacheSplit(text, ",");
+    var cursor: Vec<int> = [0];
+    var countResult = parseFrameLength(text, cursor, 1000000);
+    if countResult.isErr() { return Result.Err(countResult.unwrapErr()); }
+    var count = countResult.unwrap();
     var i = 0;
-    while i < parts.len() {
-        keys.push(parts[i]);
+    while i < count {
+        var lengthResult = parseFrameLength(text, cursor, 1073741824);
+        if lengthResult.isErr() { return Result.Err(lengthResult.unwrapErr()); }
+        var length = lengthResult.unwrap();
+        var start = cursor[0];
+        if length > text.len() - start { return Result.Err("truncated framed dependency key"); }
+        keys.push(text.slice(start, start + length));
+        cursor.set(0, start + length);
         i = i + 1;
     }
-    return keys;
+    if cursor[0] != text.len() { return Result.Err("trailing framed dependency data"); }
+    return Result.Ok(keys);
 }
 
 func digits(text: string): bool {
@@ -389,7 +445,7 @@ func parseRecordHeader(text: string): Result<CacheRecordHeader, string> {
     var header = text.slice(0, at);
     var lines = cacheSplit(header, "\n");
     if lines.len() != 19 { return Result.Err("header line count"); }
-    if lines[0] != "rey-cache 2" { return Result.Err("version"); }
+    if lines[0] != "rey-cache 3" { return Result.Err("version"); }
     var sequenceText = headerLine(lines[1], "sequence ");
     var kind = headerLine(lines[2], "kind ");
     var unitId = headerLine(lines[3], "unit ");
@@ -412,11 +468,13 @@ func parseRecordHeader(text: string): Result<CacheRecordHeader, string> {
     var payloadCountResult = parseBoundedDecimal(payloadCountText, 1073741824);
     if sequenceResult.isErr() || payloadCountResult.isErr() { return Result.Err("numeric field"); }
     if !isHex(key, 64) || !isHex(payloadDigest, 64) { return Result.Err("digest field"); }
+    var dependencyKeys = parseFramedDependencyKeys(dependencyText);
+    if dependencyKeys.isErr() { return Result.Err(dependencyKeys.unwrapErr()); }
     var request = CacheRequest {
         kind: kind, unitId: unitId, sourceDigest: sourceDigest, dependencyDigest: dependencyDigest,
         compilerAbi: compiler, runtimeAbi: runtime, target: target, semanticFlags: flags, optimization: optimization,
         effectDigest: effectDigest, layoutDigest: layoutDigest, inlineDigest: inlineDigest,
-        specializationDigest: specializationDigest, dependencyKeys: splitKeys(dependencyText),
+        specializationDigest: specializationDigest, dependencyKeys: dependencyKeys.unwrap(),
     };
     var expected = requestKey(request);
     if expected.isErr() { return Result.Err(expected.unwrapErr()); }
@@ -445,14 +503,14 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
 
 func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadDigest: string): string {
     var request = artifact.request;
-    return "rey-cache 2\nsequence " + artifact.sequence.toString() + "\nkind " + request.kind
+    return "rey-cache 3\nsequence " + artifact.sequence.toString() + "\nkind " + request.kind
         + "\nunit " + request.unitId + "\nkey " + key + "\nsource " + request.sourceDigest
         + "\ndependencies " + request.dependencyDigest + "\ncompilerAbi " + request.compilerAbi
         + "\nruntimeAbi " + request.runtimeAbi + "\ntarget " + request.target
         + "\nflags " + request.semanticFlags + "\noptimization " + request.optimization
         + "\neffect " + request.effectDigest + "\nlayout " + request.layoutDigest
         + "\ninline " + request.inlineDigest + "\nspecialization " + request.specializationDigest
-        + "\ndependency-keys " + joinComma(sortStrings(request.dependencyKeys))
+        + "\ndependency-keys " + frameDependencyKeys(sortStrings(request.dependencyKeys))
         + "\npayload-digest " + payloadDigest + "\npayload-bytes " + artifact.payload.len().toString()
         + "\nend-header\n";
 }
@@ -497,6 +555,39 @@ pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
         return miss("stale-identity");
     }
     return CacheDecision { hit: true, accepted: true, reason: "hit", key: key, payload: artifact.payload };
+}
+
+// Remove only this request's record so a corrupt or target-invalid artifact
+// cannot block a fresh publication under the same key. Record size metadata
+// is read from the record itself; remove the legacy sidecar as rebuildable
+// stale state when recovering caches created by older schemas.
+pub func invalidateArtifact(store: CacheStore, request: CacheRequest): Result<bool, string> {
+    if store.error != "" { return Result.Err("incremental cache: store is disabled"); }
+    var keyResult = requestKey(request);
+    if keyResult.isErr() { return Result.Err("incremental cache: " + keyResult.unwrapErr()); }
+    var key = keyResult.unwrap();
+    var path = objectPath(store, key);
+    var existed = fileExists(path);
+    if existed {
+        deleteFile(path);
+        if fileExists(path) { return Result.Err("incremental cache: could not invalidate artifact"); }
+    }
+    var legacySize = cachePathJoin(store.root, key + ".size");
+    if fileExists(legacySize) { deleteFile(legacySize); }
+    var protectedIndex = 0;
+    while protectedIndex < store.protectedKeys.len() {
+        if store.protectedKeys[protectedIndex] == key {
+            var moveIndex = protectedIndex;
+            while moveIndex + 1 < store.protectedKeys.len() {
+                store.protectedKeys.set(moveIndex, store.protectedKeys[moveIndex + 1]);
+                moveIndex += 1;
+            }
+            store.protectedKeys.pop();
+            break;
+        }
+        protectedIndex += 1;
+    }
+    return Result.Ok(existed);
 }
 
 func nextSequence(store: CacheStore): Result<int, string> {
@@ -565,12 +656,12 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, strin
             if actualSize.isErr() { return Result.Err("incremental cache: cannot read an object file size"); }
             var headerText = cacheReadHeader(path);
             if actualSize.unwrap() > store.maxBytes {
-                if headerText.startsWith("rey-cache 1\n") { deleteFile(path); }
+                if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
                 else { return Result.Err("incremental cache: an object exceeds the byte budget"); }
             } else {
                 var stored = parseStoredSize(headerText, key, actualSize.unwrap());
                 if stored.isErr() {
-                    if headerText.startsWith("rey-cache 1\n") { deleteFile(path); }
+                    if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
                     else { return Result.Err(stored.unwrapErr()); }
                 } else { sizes.push(stored.unwrap()); }
             }
