@@ -1,10 +1,10 @@
-import "./lexer/main.rey";
+import lexer::{LexerResult, tokenize};
 
 func expect(condition: bool, label: string) {
     if !condition { println("FAIL " + label); }
 }
 
-func expectToken(result, index: int, kind: string, lexeme: string, start: int, end: int, line: int, column: int) {
+func expectToken(result: LexerResult, index: int, kind: string, lexeme: string, start: int, end: int, line: int, column: int) {
     if result.tokens.len() <= index {
         expect(false, "missing token " + index.toString());
         return;
@@ -18,7 +18,7 @@ func expectToken(result, index: int, kind: string, lexeme: string, start: int, e
     expect(token.span.column == column, "column " + index.toString());
 }
 
-func expectError(result, index: int, kind: string, message: string, start: int, end: int, line: int, column: int) {
+func expectError(result: LexerResult, index: int, kind: string, message: string, start: int, end: int, line: int, column: int) {
     if result.errors.len() <= index {
         expect(false, "missing error " + index.toString());
         return;
@@ -58,7 +58,7 @@ while keywordIndex < keywordWords.len() && keywordIndex < keywords.tokens.len() 
 }
 expectToken(keywords, 20, "Eof", "", 116, 116, 1, 117);
 
-var interpolation = tokenize("\"hi{value}!\"", "interpolation.rey");
+var interpolation = tokenize("\"hi\x7Bvalue\x7D!\"", "interpolation.rey");
 expect(interpolation.errors.len() == 0, "interpolation errors");
 expect(interpolation.tokens.len() == 4, "interpolation token count");
 expectToken(interpolation, 0, "StringLiteral", "hi", 1, 3, 1, 1);
