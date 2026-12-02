@@ -1,0 +1,10 @@
+import native::bytes::{sha256KnownAnswerSelfTest};
+import ir::cache::{cacheSortOrderSelfTest};
+
+func main(): void {
+    if sha256KnownAnswerSelfTest() && cacheSortOrderSelfTest() {
+        println("sha256=ok cache-sort=ok");
+    } else {
+        println("sha256=failed cache-sort=failed");
+    }
+}

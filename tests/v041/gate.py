@@ -363,14 +363,14 @@ def case_compile_time(args: argparse.Namespace) -> dict[str, Any]:
         states_ok = scalar["cache_states"] == ["miss", "hit", "miss"] and managed["cache_states"] == ["miss", "hit", "miss"]
         mixed_median = statistics.median(sample["elapsed_s"] for sample in samples)
         managed_median = managed["median_s"]
-        threshold_s = 13.0  # Misbah's 2 Dec 2026 decision: 10 s is not a hard gate; ~11–13 s is acceptable.
+        threshold_s = 10.0  # DECISIONS.md keeps the Wave 1 median acceptance target under ten seconds.
         return {
             "passed": states_ok and mixed_median < threshold_s,
             "pass_threshold_s": threshold_s,
             "six_compile_time_samples": samples,
             "mixed_median_s": mixed_median,
             "managed_median_s": managed_median,
-            "under_13_s_mixed_median": mixed_median < threshold_s,
+            "under_10_s_mixed_median": mixed_median < threshold_s,
             "cache_states_ok": states_ok, "scalar": scalar, "managed": managed,
         }
 
@@ -457,6 +457,26 @@ def case_cache_reuse(args: argparse.Namespace) -> dict[str, Any]:
                                     "edit": edited["phase_intervals"], "edited_warm": edited_warm["phase_intervals"]}}
 
 
+def case_cache_self_check(args: argparse.Namespace) -> dict[str, Any]:
+    fixture = ROOT / "tests/v041/g1/cache-self-check.rey"
+    with tempfile.TemporaryDirectory(prefix="rey-cache-self-check-") as temp_name:
+        temp = Path(temp_name)
+        image = temp / "cache-self-check-image"
+        command = [str(args.candidate), "build", str(fixture), "-o", str(image), "--target", "linux-x64"]
+        build = _capture_build(command, timeout=60)
+        if build["timed_out"] or build["returncode"] != 0 or not image.is_file():
+            raise AssertionError(
+                f"cache self-check fixture build failed; last phase={build['last_phase']!r}; "
+                f"stderr={build['stderr']}"
+            )
+        run = subprocess.run([str(image)], capture_output=True, text=True, timeout=10, check=False)
+        expected = "sha256=ok cache-sort=ok\n"
+        if run.returncode != 0 or run.stdout != expected:
+            raise AssertionError(f"cache self-check fixture failed: {run}")
+        return {"passed": True, "command": command, "stdout": run.stdout,
+                "phase_events": build["phase_events"], "last_phase": build["last_phase"]}
+
+
 def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
     header_marker = b"end-header\n"
     header_marker_at = record.find(header_marker)
@@ -464,6 +484,8 @@ def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
         raise AssertionError("cache record has no end-header marker")
     header_end = header_marker_at + len(header_marker)
     header = record[:header_end]
+    if not header.startswith(b"rey-cache 3\n"):
+        raise AssertionError("cache record does not use the framed rey-cache 3 header")
     payload_count_lines = [line for line in header.splitlines() if line.startswith(b"payload-bytes ")]
     digest_lines = [line for line in header.splitlines() if line.startswith(b"payload-digest ")]
     if len(payload_count_lines) != 1 or len(digest_lines) != 1:
@@ -474,16 +496,9 @@ def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
     old_digest = digest_lines[0].split(b" ", 1)[1]
     if len(payload) != payload_count or record[payload_end:] != b"\n" + old_digest + b"\n":
         raise AssertionError("cache record payload bounds or trailer are invalid")
-    image_header = b"rey-image-cache 1\n"
-    if not payload.startswith(image_header):
-        raise AssertionError("record payload is not an encoded native image")
-    byte_count_end = payload.find(b"\n", len(image_header))
-    if byte_count_end < 0:
-        raise AssertionError("encoded image has no byte count")
-    first_hex_digit = byte_count_end + 1
-    if first_hex_digit >= len(payload):
-        raise AssertionError("encoded image has no image bytes")
-    payload[first_hex_digit] = ord("0") if payload[first_hex_digit] != ord("0") else ord("1")
+    if len(payload) < 64:
+        raise AssertionError("raw native image payload is too short")
+    payload[0] = 0 if payload[0] != 0 else 1
     new_digest = hashlib.sha256(payload).hexdigest().encode("ascii")
     old_header_digest = b"payload-digest " + old_digest
     new_header_digest = b"payload-digest " + new_digest
@@ -495,6 +510,7 @@ def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
 
 def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
     fixture = ROOT / "tests/v041/g1/cache-invalidation.rey"
+    cache_self_check = case_cache_self_check(args)
     with tempfile.TemporaryDirectory(prefix="rey-cache-invalidation-") as temp_name:
         temp = Path(temp_name)
         source = temp / "cache-invalidation.rey"
@@ -642,7 +658,7 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         runtime_file.write_text(runtime_file.read_text(encoding="utf-8") + "\n// cache identity change\n", encoding="utf-8")
         build_variant("source-override-edit", extra=runtime_option)
 
-        return {"passed": True, "builds": builds, "trap_result": first_run,
+        return {"passed": True, "cache_self_check": cache_self_check, "builds": builds, "trap_result": first_run,
                 "trap_status_nonzero": first_run["returncode"],
                 "dependency_edit_result": dependency_run,
                 "import_rebinding_result": import_rebinding_run,
