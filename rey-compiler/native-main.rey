@@ -8,7 +8,7 @@ import typecheck::{CheckedProgram};
 import parser::ast::{ImportSourceKind};
 import ir::lower::{lowerProgram, setLowerTargetOS, setCheckedPackedOutput};
 import ir::{IRProgram};
-import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, runtimeCacheMaterial};
+import ir::managed::link::{requiresManagedLowering, buildCompletedRegionProgram, buildCompletedRegionProgramWithRuntimeArtifact, runtimeCacheMaterial};
 import ir::cache;
 import ir::cache::{CacheRequest, CacheStore, openStore, lookup, storeArtifact};
 import ir::verify::{verifyProgram};
@@ -750,13 +750,25 @@ func main(): void {
                     phaseEvent("image-published");
                     var savedIndex = sourceIndexPayload(checked.unwrap(), sourceIdentityResult.unwrap(),
                         requiresManagedLowering(checked.unwrap()) || forceManaged || promotionStress);
+                    var cacheError = "";
                     if savedIndex.isErr() {
-                        eprintln("REY_CACHE status=disabled reason=" + savedIndex.unwrapErr());
+                        cacheError = savedIndex.unwrapErr();
                     } else {
                         var savedIndexRecord = storeArtifact(cacheStoreResult.unwrap(), cacheIndexRequestResult.unwrap(), savedIndex.unwrap());
                         if savedIndexRecord.isErr() {
-                            eprintln("REY_CACHE status=disabled reason=" + savedIndexRecord.unwrapErr());
+                            cacheError = savedIndexRecord.unwrapErr();
+                        } else {
+                            phaseEvent("cache-index-record-published");
                         }
+                    }
+                    if cacheError == "" {
+                        var maintained = cache.maintain(cacheStoreResult.unwrap());
+                        if maintained.isErr() { cacheError = maintained.unwrapErr(); }
+                    }
+                    if cacheError != "" {
+                        cacheStoreResult = Result.Ok(cache.disableStore(cacheStoreResult.unwrap(), cacheError));
+                        cacheActive = false;
+                        eprintln("REY_CACHE status=disabled reason=" + cacheError);
                     }
                     eprintln("REY_CACHE status=hit key=" + decision.key);
                     println(output);
@@ -783,7 +795,12 @@ func main(): void {
     var lowered: Result<IRProgram, string> = Result.Err("not lowered");
     phaseEvent("lowering-start");
     if forceManaged || promotionStress || requiresManagedLowering(checked.unwrap()) {
-        lowered = buildCompletedRegionProgram(checked.unwrap(), runtimeRoot, stdRoot, promotionStress);
+        if cacheActive {
+            lowered = buildCompletedRegionProgramWithRuntimeArtifact(checked.unwrap(), runtimeRoot, stdRoot,
+                promotionStress, cacheStoreResult.unwrap(), compilerSourceIdentity(), target);
+        } else {
+            lowered = buildCompletedRegionProgram(checked.unwrap(), runtimeRoot, stdRoot, promotionStress);
+        }
         verifiedByRegionLowering = true;
     } else {
         lowered = lowerProgram(checked.unwrap());

@@ -2137,3 +2137,13 @@ pub func emitImage(program: IRProgram, target: string): Result<X64Image, string>
 pub func emitImageWithReuse(program: IRProgram, target: string): Result<X64Image, string> {
     return emitImageInternal(program, target, true);
 }
+
+// The caller has already verified this exact IR revision. These entry points
+// preserve the cross-target driver's single-verification path.
+pub func emitImageVerified(program: IRProgram, target: string): Result<X64Image, string> {
+    return emitImageVerifiedInternal(program, target, false);
+}
+
+pub func emitImageVerifiedWithReuse(program: IRProgram, target: string): Result<X64Image, string> {
+    return emitImageVerifiedInternal(program, target, true);
+}
