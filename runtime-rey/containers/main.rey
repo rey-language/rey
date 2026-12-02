@@ -512,6 +512,132 @@ func containersPublishPreparedOutput(context: __rey_raw_address, directory: __re
     return false;
 }
 
+// Private compiler cache write protocol. It uses a unique temp in the target
+// directory, checks every write result, and atomically renames the completed
+// file. Cache objects may replace stale objects, so this path does not apply
+// the output writer's input-file protection rule or read the payload back.
+func containersPrepareCacheString(context: __rey_raw_address, directory: __rey_raw_address, content: __rey_raw_address, mode: int): __rey_raw_address {
+    var invalid = containersPreparedOutputMake(-1, 0, 0, 0, false);
+    var prepared = containersCreatePreparedOutput(context, directory,
+        containersOutputDirectoryMake(-1, 0, 0, 0, 0, false), mode);
+    if !containersPreparedValid(prepared) { return invalid; }
+    var staging = __reyRawMap(4096);
+    if __reyRawToInt(staging) < 0 {
+        hostClose(containersPreparedFd(prepared));
+        containersDiscardPreparedOutput(directory, prepared);
+        return invalid;
+    }
+    var contentLength = managedStringLength(context, content);
+    var offset = 0;
+    var writeOk = true;
+    while offset < contentLength && writeOk {
+        var count = 4096;
+        if contentLength - offset < count { count = contentLength - offset; }
+        var index = 0;
+        while index < count {
+            __reyRawStoreByte(containersAddressAt(staging, index),
+                __reyRawLoadByte(containersAddressAt(content, 24 + offset + index)));
+            index += 1;
+        }
+        if !containersWriteStaging(context, containersPreparedFd(prepared), staging, count) { writeOk = false; }
+        offset += count;
+    }
+    if writeOk && hostFchmod(containersPreparedFd(prepared), mode) != 0 { writeOk = false; }
+    var closeResult = hostClose(containersPreparedFd(prepared));
+    __reyRawUnmap(staging, 4096);
+    if !writeOk || closeResult != 0 {
+        containersDiscardPreparedOutput(directory, prepared);
+        return invalid;
+    }
+    return prepared;
+}
+
+func containersPublishCacheFileFromString(context: __rey_raw_address, path: __rey_raw_address, content: __rey_raw_address): int {
+    var marker = "\x00rey-cache-publish-v1\x00";
+    var markerLength = marker.len();
+    var pathLength = managedStringLength(context, path);
+    if pathLength < markerLength { return -1; }
+    var pathData = containersPathData(path);
+    var index = 0;
+    while index < markerLength {
+        if __reyRawLoadByte(containersAddressAt(pathData, index)) != int(marker[index]) { return -1; }
+        index += 1;
+    }
+    if !hostOutputSafetySupported() { return 1; }
+    var finalLength = pathLength - markerLength;
+    if finalLength <= 0 || finalLength >= 4095 { return 1; }
+    var finalPath = __reyRawMap(finalLength + 1);
+    if __reyRawToInt(finalPath) < 0 { return 1; }
+    index = 0;
+    while index < finalLength {
+        __reyRawStoreByte(containersAddressAt(finalPath, index), __reyRawLoadByte(containersAddressAt(pathData, markerLength + index)));
+        index += 1;
+    }
+    __reyRawStoreByte(containersAddressAt(finalPath, finalLength), 0);
+    var directory = containersOpenOutputDirectory(finalPath);
+    __reyRawUnmap(finalPath, finalLength + 1);
+    if !containersOutputValid(directory) { return 1; }
+    var prepared = containersPrepareCacheString(context, directory, content, 420);
+    var published = false;
+    if containersPreparedValid(prepared) {
+        var attempts = 0;
+        while attempts < 16 && !published {
+            var current = containersTargetIdentity(containersOutputFd(directory), containersOutputName(directory));
+            var state = containersTargetState(current);
+            containersReleaseTargetIdentity(current);
+            if state == 0 {
+                var status = containersHostRenameat2(context, containersOutputFd(directory), containersPreparedName(prepared),
+                    containersOutputFd(directory), containersOutputName(directory), 1);
+                if status == 0 { published = true; }
+                else if status == -17 { attempts += 1; }
+                else { break; }
+            } else if state == 1 {
+                var status = containersHostRenameat2(context, containersOutputFd(directory), containersPreparedName(prepared),
+                    containersOutputFd(directory), containersOutputName(directory), 2);
+                if status == 0 {
+                    published = true;
+                    containersHostUnlinkat(containersOutputFd(directory), containersPreparedName(prepared), 0);
+                } else if status == -2 || status == -17 { attempts += 1; }
+                else { break; }
+            } else { break; }
+        }
+        containersDiscardPreparedOutput(directory, prepared);
+    }
+    containersCloseOutputDirectory(directory);
+    if published { return 0; }
+    return 1;
+}
+
+func containersRequestedFileSize(context: __rey_raw_address, path: __rey_raw_address): int {
+    var marker = "\x00rey-file-size-v1\x00";
+    var markerLength = marker.len();
+    var pathLength = managedStringLength(context, path);
+    if pathLength < markerLength { return -1; }
+    var pathData = containersPathData(path);
+    var index = 0;
+    while index < markerLength {
+        if __reyRawLoadByte(containersAddressAt(pathData, index)) != int(marker[index]) { return -1; }
+        index += 1;
+    }
+    var fileLength = pathLength - markerLength;
+    if fileLength <= 0 || fileLength >= 4095 { return -2; }
+    var nativePath = __reyRawMap(fileLength + 1);
+    if __reyRawToInt(nativePath) < 0 { return -2; }
+    index = 0;
+    while index < fileLength {
+        __reyRawStoreByte(containersAddressAt(nativePath, index), __reyRawLoadByte(containersAddressAt(pathData, markerLength + index)));
+        index += 1;
+    }
+    __reyRawStoreByte(containersAddressAt(nativePath, fileLength), 0);
+    var fd = hostOpen(nativePath, 0, 0);
+    __reyRawUnmap(nativePath, fileLength + 1);
+    if fd < 0 { return -2; }
+    var size = hostLseek(fd, 0, 2);
+    var closeResult = hostClose(fd);
+    if size < 0 || closeResult != 0 { return -2; }
+    return size;
+}
+
 func containersPrepareByteVector(context: __rey_raw_address, directory: __rey_raw_address, otherDirectory: __rey_raw_address, vector: __rey_raw_address, dataLayoutId: int, start: int, requestedLength: int, mode: int): __rey_raw_address {
     var invalid = containersPreparedOutputMake(-1, 0, 0, 0, false);
     var backing = containersVecBacking(context, vector, 1);
@@ -692,6 +818,11 @@ pub func managedDeleteFile(context: __rey_raw_address, path: __rey_raw_address):
 }
 
 pub func managedWriteFile(context: __rey_raw_address, path: __rey_raw_address, content: __rey_raw_address): void {
+    var cachePublishStatus = containersPublishCacheFileFromString(context, path, content);
+    if cachePublishStatus >= 0 {
+        if cachePublishStatus != 0 { containersFail(2208); }
+        return;
+    }
     var pairedStatus = containersPublishCompilerOutputPairFromString(context, path, content);
     if pairedStatus >= 0 {
         if pairedStatus != 0 { containersFail(2208); }
@@ -1322,7 +1453,82 @@ func containersReadZeroSizedProcFile(context: __rey_raw_address, fd: int, string
     return result;
 }
 
+func containersFileSizeString(context: __rey_raw_address, stringLayoutId: int, value: int): __rey_raw_address {
+    var negative = value < 0;
+    var magnitude = value;
+    if negative { magnitude = -magnitude; }
+    var digitCount = 1;
+    var remaining = magnitude;
+    while remaining >= 10 { remaining = remaining / 10; digitCount += 1; }
+    var length = digitCount;
+    if negative { length += 1; }
+    var result = containersNewString(context, stringLayoutId, length);
+    var digitStart = 0;
+    if negative { __reyRawStoreByte(containersAddressAt(result, 24), 45); digitStart = 1; }
+    var cursor = length;
+    while cursor > digitStart {
+        cursor -= 1;
+        __reyRawStoreByte(containersAddressAt(result, 24 + cursor), magnitude % 10 + 48);
+        magnitude = magnitude / 10;
+    }
+    return result;
+}
+
+func containersPathStartsWith(context: __rey_raw_address, path: __rey_raw_address, marker: string): bool {
+    var length = managedStringLength(context, path);
+    if length < marker.len() { return false; }
+    var data = containersPathData(path);
+    var index = 0;
+    while index < marker.len() {
+        if __reyRawLoadByte(containersAddressAt(data, index)) != int(marker[index]) { return false; }
+        index += 1;
+    }
+    return true;
+}
+
+func containersReadRequestedPrefix(context: __rey_raw_address, path: __rey_raw_address, stringLayoutId: int): __rey_raw_address {
+    var marker = "\x00rey-file-prefix-v1\x00";
+    var pathLength = managedStringLength(context, path);
+    var data = containersPathData(path);
+    var index = marker.len();
+    var limit = 0;
+    var digits = 0;
+    while index < pathLength && __reyRawLoadByte(containersAddressAt(data, index)) != 0 {
+        var digit = __reyRawLoadByte(containersAddressAt(data, index)) - 48;
+        if digit < 0 || digit > 9 || limit > (65536 - digit) / 10 { return containersNewString(context, stringLayoutId, 0); }
+        limit = limit * 10 + digit;
+        digits += 1;
+        index += 1;
+    }
+    if digits == 0 || index >= pathLength || limit <= 0 { return containersNewString(context, stringLayoutId, 0); }
+    index += 1;
+    if index >= pathLength { return containersNewString(context, stringLayoutId, 0); }
+    var fd = hostOpen(containersAddressAt(data, index), 0, 0);
+    if fd < 0 { return containersNewString(context, stringLayoutId, 0); }
+    var size = hostLseek(fd, 0, 2);
+    if size < 0 || hostLseek(fd, 0, 0) < 0 { hostClose(fd); return containersNewString(context, stringLayoutId, 0); }
+    var count = size;
+    if count > limit { count = limit; }
+    var result = containersNewString(context, stringLayoutId, count);
+    var offset = 0;
+    while offset < count {
+        var readCount = hostRead(fd, containersAddressAt(result, 24 + offset), count - offset);
+        if readCount <= 0 { hostClose(fd); return containersNewString(context, stringLayoutId, 0); }
+        offset += readCount;
+    }
+    if hostClose(fd) != 0 { return containersNewString(context, stringLayoutId, 0); }
+    return result;
+}
+
 pub func managedReadFile(context: __rey_raw_address, path: __rey_raw_address, stringLayoutId: int): __rey_raw_address {
+    var sizeMarker = "\x00rey-file-size-v1\x00";
+    if containersPathStartsWith(context, path, sizeMarker) {
+        return containersFileSizeString(context, stringLayoutId, containersRequestedFileSize(context, path));
+    }
+    var prefixMarker = "\x00rey-file-prefix-v1\x00";
+    if containersPathStartsWith(context, path, prefixMarker) {
+        return containersReadRequestedPrefix(context, path, stringLayoutId);
+    }
     var fd = hostOpen(containersPathData(path), 0, 0);
     if fd < 0 { containersFail(2208); return __reyRawNull(); }
     if !containersRememberInput(context, fd) { hostClose(fd); containersFail(2210); return __reyRawNull(); }
