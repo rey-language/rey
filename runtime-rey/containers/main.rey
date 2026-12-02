@@ -552,23 +552,88 @@ func containersPrepareCacheString(context: __rey_raw_address, directory: __rey_r
     return prepared;
 }
 
+func containersMarkerMatches(data: __rey_raw_address, markerKind: int): bool {
+    if markerKind == 0 {
+        return __reyRawLoadByte(containersAddressAt(data, 0)) == 0 &&
+            __reyRawLoadByte(containersAddressAt(data, 1)) == 114 &&
+            __reyRawLoadByte(containersAddressAt(data, 2)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 3)) == 121 &&
+            __reyRawLoadByte(containersAddressAt(data, 4)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 5)) == 102 &&
+            __reyRawLoadByte(containersAddressAt(data, 6)) == 105 &&
+            __reyRawLoadByte(containersAddressAt(data, 7)) == 108 &&
+            __reyRawLoadByte(containersAddressAt(data, 8)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 9)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 10)) == 115 &&
+            __reyRawLoadByte(containersAddressAt(data, 11)) == 105 &&
+            __reyRawLoadByte(containersAddressAt(data, 12)) == 122 &&
+            __reyRawLoadByte(containersAddressAt(data, 13)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 14)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 15)) == 118 &&
+            __reyRawLoadByte(containersAddressAt(data, 16)) == 49 &&
+            __reyRawLoadByte(containersAddressAt(data, 17)) == 0;
+    }
+    if markerKind == 1 {
+        return __reyRawLoadByte(containersAddressAt(data, 0)) == 0 &&
+            __reyRawLoadByte(containersAddressAt(data, 1)) == 114 &&
+            __reyRawLoadByte(containersAddressAt(data, 2)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 3)) == 121 &&
+            __reyRawLoadByte(containersAddressAt(data, 4)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 5)) == 102 &&
+            __reyRawLoadByte(containersAddressAt(data, 6)) == 105 &&
+            __reyRawLoadByte(containersAddressAt(data, 7)) == 108 &&
+            __reyRawLoadByte(containersAddressAt(data, 8)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 9)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 10)) == 112 &&
+            __reyRawLoadByte(containersAddressAt(data, 11)) == 114 &&
+            __reyRawLoadByte(containersAddressAt(data, 12)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 13)) == 102 &&
+            __reyRawLoadByte(containersAddressAt(data, 14)) == 105 &&
+            __reyRawLoadByte(containersAddressAt(data, 15)) == 120 &&
+            __reyRawLoadByte(containersAddressAt(data, 16)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 17)) == 118 &&
+            __reyRawLoadByte(containersAddressAt(data, 18)) == 49 &&
+            __reyRawLoadByte(containersAddressAt(data, 19)) == 0;
+    }
+    if markerKind == 2 {
+        return __reyRawLoadByte(containersAddressAt(data, 0)) == 0 &&
+            __reyRawLoadByte(containersAddressAt(data, 1)) == 114 &&
+            __reyRawLoadByte(containersAddressAt(data, 2)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 3)) == 121 &&
+            __reyRawLoadByte(containersAddressAt(data, 4)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 5)) == 99 &&
+            __reyRawLoadByte(containersAddressAt(data, 6)) == 97 &&
+            __reyRawLoadByte(containersAddressAt(data, 7)) == 99 &&
+            __reyRawLoadByte(containersAddressAt(data, 8)) == 104 &&
+            __reyRawLoadByte(containersAddressAt(data, 9)) == 101 &&
+            __reyRawLoadByte(containersAddressAt(data, 10)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 11)) == 112 &&
+            __reyRawLoadByte(containersAddressAt(data, 12)) == 117 &&
+            __reyRawLoadByte(containersAddressAt(data, 13)) == 98 &&
+            __reyRawLoadByte(containersAddressAt(data, 14)) == 108 &&
+            __reyRawLoadByte(containersAddressAt(data, 15)) == 105 &&
+            __reyRawLoadByte(containersAddressAt(data, 16)) == 115 &&
+            __reyRawLoadByte(containersAddressAt(data, 17)) == 104 &&
+            __reyRawLoadByte(containersAddressAt(data, 18)) == 45 &&
+            __reyRawLoadByte(containersAddressAt(data, 19)) == 118 &&
+            __reyRawLoadByte(containersAddressAt(data, 20)) == 49 &&
+            __reyRawLoadByte(containersAddressAt(data, 21)) == 0;
+    }
+    return false;
+}
+
 func containersPublishCacheFileFromString(context: __rey_raw_address, path: __rey_raw_address, content: __rey_raw_address): int {
-    var marker = "\x00rey-cache-publish-v1\x00";
-    var markerLength = marker.len();
+    var markerLength = 22;
     var pathLength = managedStringLength(context, path);
     if pathLength < markerLength { return -1; }
     var pathData = containersPathData(path);
-    var index = 0;
-    while index < markerLength {
-        if __reyRawLoadByte(containersAddressAt(pathData, index)) != int(marker[index]) { return -1; }
-        index += 1;
-    }
+    if !containersMarkerMatches(pathData, 2) { return -1; }
     if !hostOutputSafetySupported() { return 1; }
     var finalLength = pathLength - markerLength;
     if finalLength <= 0 || finalLength >= 4095 { return 1; }
     var finalPath = __reyRawMap(finalLength + 1);
     if __reyRawToInt(finalPath) < 0 { return 1; }
-    index = 0;
+    var index = 0;
     while index < finalLength {
         __reyRawStoreByte(containersAddressAt(finalPath, index), __reyRawLoadByte(containersAddressAt(pathData, markerLength + index)));
         index += 1;
@@ -609,21 +674,16 @@ func containersPublishCacheFileFromString(context: __rey_raw_address, path: __re
 }
 
 func containersRequestedFileSize(context: __rey_raw_address, path: __rey_raw_address): int {
-    var marker = "\x00rey-file-size-v1\x00";
-    var markerLength = marker.len();
+    var markerLength = 18;
     var pathLength = managedStringLength(context, path);
     if pathLength < markerLength { return -1; }
+    if !containersMarkerMatches(containersPathData(path), 0) { return -1; }
     var pathData = containersPathData(path);
-    var index = 0;
-    while index < markerLength {
-        if __reyRawLoadByte(containersAddressAt(pathData, index)) != int(marker[index]) { return -1; }
-        index += 1;
-    }
     var fileLength = pathLength - markerLength;
     if fileLength <= 0 || fileLength >= 4095 { return -2; }
     var nativePath = __reyRawMap(fileLength + 1);
     if __reyRawToInt(nativePath) < 0 { return -2; }
-    index = 0;
+    var index = 0;
     while index < fileLength {
         __reyRawStoreByte(containersAddressAt(nativePath, index), __reyRawLoadByte(containersAddressAt(pathData, markerLength + index)));
         index += 1;
@@ -1475,25 +1535,19 @@ func containersFileSizeString(context: __rey_raw_address, stringLayoutId: int, v
 }
 
 func containersPathStartsWith(context: __rey_raw_address, path: __rey_raw_address, markerKind: int): bool {
-    var marker = "\x00rey-file-size-v1\x00";
-    if markerKind == 1 { marker = "\x00rey-file-prefix-v1\x00"; }
-    else if markerKind != 0 { return false; }
+    if markerKind != 0 && markerKind != 1 { return false; }
     var length = managedStringLength(context, path);
-    if length < marker.len() { return false; }
+    var markerLength = 18;
+    if markerKind == 1 { markerLength = 20; }
+    if length < markerLength { return false; }
     var data = containersPathData(path);
-    var index = 0;
-    while index < marker.len() {
-        if __reyRawLoadByte(containersAddressAt(data, index)) != int(marker[index]) { return false; }
-        index += 1;
-    }
-    return true;
+    return containersMarkerMatches(data, markerKind);
 }
 
 func containersReadRequestedPrefix(context: __rey_raw_address, path: __rey_raw_address, stringLayoutId: int): __rey_raw_address {
-    var marker = "\x00rey-file-prefix-v1\x00";
     var pathLength = managedStringLength(context, path);
     var data = containersPathData(path);
-    var index = marker.len();
+    var index = 20;
     var limit = 0;
     var digits = 0;
     while index < pathLength && __reyRawLoadByte(containersAddressAt(data, index)) != 0 {
