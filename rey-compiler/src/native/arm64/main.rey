@@ -1,7 +1,7 @@
 // Direct AArch64 emission for the verified scalar IR slice.
 import ir::{IRProgram, IRFunction, BasicBlock, Instruction, InstructionKind, TerminatorKind, IRTypeKind, IRType, IRValue, CompareI64Predicate};
 import ir::verify::{verifyProgram};
-import ir::storage::{FunctionSlots, ProgramSlots, planSlots};
+import ir::storage::{FunctionSlots, ProgramSlots, planSlotsVerified, slotPlanTimingMarker};
 import ir::storage::arm64_registers::{Arm64FunctionRegisterPlan, Arm64ProgramRegisterPlan, planArm64RegistersFromSlots};
 
 pub struct NativeFunctionOffset {
@@ -1183,7 +1183,9 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
     if targetOS != "darwin" && targetOS != "linux" {
         return Result.Err("native arm64: target OS must be darwin or linux");
     }
+    slotPlanTimingMarker("verification_start");
     var verification = verifyProgram(program);
+    slotPlanTimingMarker("verification_done");
     if !verification.ok {
         if verification.errors.len() > 0 { return Result.Err("native arm64: invalid IR: " + verification.errors[0]); }
         return Result.Err("native arm64: invalid IR program");
@@ -1232,7 +1234,7 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
     var planned = ProgramSlots { functions: [] };
     var registerPlans = Arm64ProgramRegisterPlan { functions: [] };
     if useReuse {
-        var result = planSlots(program);
+        var result = planSlotsVerified(program);
         if result.isErr() { return Result.Err("native arm64: " + result.unwrapErr()); }
         planned = result.unwrap();
         if planned.functions.len() != program.functions.len() { return Result.Err("native arm64: incomplete storage plan"); }
@@ -1241,12 +1243,13 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
         registerPlans = registerResult.unwrap();
         if registerPlans.functions.len() != program.functions.len() { return Result.Err("native arm64: incomplete register plan"); }
     }
+    slotPlanTimingMarker("encoding_start");
     var emitter = Emitter { bytes: Vec.new(), functions: Vec.new(), fixups: Vec.new(), error: "" };
     var overflowOffset = appendStub(emitter, targetOS, entryFunction);
     i = 0;
     loop {
         if i >= program.functions.len() { break; }
-        var layout = FunctionSlots { functionId: -1, values: [], slotCount: 0 };
+        var layout = FunctionSlots { functionId: -1, values: [], slotCount: 0, fallbackToSpills: false };
         var registerPlan = Arm64FunctionRegisterPlan { functionId: -1, values: [], savedRegisters: [], spillCount: 0, rawArgumentsReserved: false };
         if useReuse {
             layout = planned.functions[i];
@@ -1272,6 +1275,7 @@ func emitArm64Internal(program: IRProgram, targetOS: string, reuse: bool): Resul
         if emitter.error != "" { return Result.Err(emitter.error); }
         i = i + 1;
     }
+    slotPlanTimingMarker("encoding_done");
     return Result.Ok(Arm64Code { bytes: emitter.bytes, entryOffset: 0, functions: emitter.functions });
 }
 

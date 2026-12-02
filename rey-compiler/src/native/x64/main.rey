@@ -8,7 +8,7 @@
 // abi darwin-x64 syscall-exit 33554433 convention sysv shadow 0 stack-align 16 red-zone 128 loader /usr/lib/dyld symbol direct-syscall
 import ir::{IRProgram, IRFunction, BasicBlock, Instruction, InstructionKind, TerminatorKind, IRType, IRTypeKind, IRValue, FunctionSignature, CompareI64Predicate};
 import ir::verify::{verifyProgram};
-import ir::storage::{FunctionSlots, ProgramSlots, planSlots};
+import ir::storage::{FunctionSlots, ProgramSlots, planSlotsVerified, slotPlanTimingMarker};
 import ir::storage::registers::{FunctionRegisterPlan, ProgramRegisterPlan, RegisterLocationKind, planRegistersFromSlots};
 import native::packed::{PackedBuffer, packedBufferCreate, packedBufferTryAppendByte, packedBufferTryAppendU32Le, packedBufferTryLength, packedBufferTryPatchByte};
 
@@ -452,21 +452,20 @@ func emitSyscallInsn(emitter: Emitter): void {
     emitByte(emitter, 5);
 }
 
-func functionConstantI64Index(function: IRFunction): ConstantI64Index {
+func functionConstantI64Index(function: IRFunction, windows: bool): ConstantI64Index {
+    if !windows {
+        return ConstantI64Index { ids: idIndexCreate(-1, 0), values: [] };
+    }
     var hasRawHostSyscall = false;
     var blockIndex = 0;
-    while blockIndex < function.blocks.len() {
+    while blockIndex < function.blocks.len() && !hasRawHostSyscall {
         var instructions = function.blocks[blockIndex].instructions;
         var instructionIndex = 0;
-        while instructionIndex < instructions.len() {
-            var instruction = instructions[instructionIndex];
-            if instruction.kind == InstructionKind::RawHostSyscall { hasRawHostSyscall = true; }
+        while instructionIndex < instructions.len() && !hasRawHostSyscall {
+            if instructions[instructionIndex].kind == InstructionKind::RawHostSyscall { hasRawHostSyscall = true; }
             instructionIndex += 1;
         }
         blockIndex += 1;
-    }
-    if !hasRawHostSyscall {
-        return ConstantI64Index { ids: idIndexCreate(-1, 0), values: [] };
     }
     var maximumId = -1;
     var constantIds: Vec<int> = Vec.new();
@@ -1647,7 +1646,8 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
         slotCount = registers.spillCount;
     }
     var slotIndexes = valueSlotIndexes(slots);
-    var constants = functionConstantI64Index(function);
+    var windowsConvention = emitter.convention == "win64";
+    var constants = functionConstantI64Index(function, windowsConvention);
     var blocksById = blockIndexes(function.blocks);
     var blockOffsets = idIndexCreate(blocksById.maximumId, function.blocks.len());
     if emitter.recycleLocalFixups && emitter.localFixups.len() != 0 {
@@ -1742,7 +1742,7 @@ func emitFunction(emitter: Emitter, program: IRProgram, functionsById: IdIndex, 
             if instructionIndex >= block.instructions.len() { break; }
             var instruction = block.instructions[instructionIndex];
             var windowsSelector = -1;
-            if instruction.kind == InstructionKind::RawHostSyscall { windowsSelector = functionConstantI64(constants, instruction.operands[0]); }
+            if windowsConvention && instruction.kind == InstructionKind::RawHostSyscall { windowsSelector = functionConstantI64(constants, instruction.operands[0]); }
             emitInstruction(emitter, function, program, functionsById, instruction, slotIndexes, overflowOffset, cachedRaxValueId, cachedRcxValueId, windowsSelector);
             cachedRaxValueId = -1;
             if keepsResultInRax(instruction) { cachedRaxValueId = instruction.resultId; }
@@ -1884,7 +1884,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
         fallbackReason: "",
     };
     if reuse {
-        var result = planSlots(program);
+        var result = planSlotsVerified(program);
         if result.isErr() { return Result.Err("native x64: " + result.unwrapErr()); }
         planned = result.unwrap();
         if planned.functions.len() != program.functions.len() { return Result.Err("native x64: incomplete storage plan"); }
@@ -1893,7 +1893,12 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
             var allocated = planRegistersFromSlots(program, planned, true);
             if allocated.isOk() {
                 registerPlan = allocated.unwrap();
-                registerPlanStats.plannedFunctions = registerPlan.functions.len();
+                var registerIndex = 0;
+                while registerIndex < registerPlan.functions.len() {
+                    if registerPlan.functions[registerIndex].functionId >= 0 { registerPlanStats.plannedFunctions += 1; }
+                    else { registerPlanStats.fallbackFunctions += 1; }
+                    registerIndex += 1;
+                }
             } else {
                 registerPlanStats.fallbackFunctions = program.functions.len();
                 registerPlanStats.fallbackReason = allocated.unwrapErr();
@@ -1923,6 +1928,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
         error: "", convention: convention, os: os, relocations: noneRelocations, imports: noneImports, frames: noneFrames, maxFrame: 0,
         registerPlanStats: registerPlanStats
     };
+    slotPlanTimingMarker("encoding_start");
     var exitNumber = 60;
     if canonical == "darwin-x64" { exitNumber = 33554433; }
     if convention == "win64" {
@@ -1935,7 +1941,7 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
     i = 0;
     loop {
         if i >= program.functions.len() { break; }
-        var layout = FunctionSlots { functionId: -1, values: [], slotCount: 0 };
+        var layout = FunctionSlots { functionId: -1, values: [], slotCount: 0, fallbackToSpills: false };
         if reuse {
             layout = planned.functions[i];
             if layout.functionId != program.functions[i].id { return Result.Err("native x64: storage function order mismatch"); }
@@ -1977,12 +1983,15 @@ func emitEmitterInternal(program: IRProgram, target: string, reuse: bool, packed
         if emitter.error != "" { return Result.Err(emitter.error); }
         i = i + 1;
     }
+    slotPlanTimingMarker("encoding_done");
     return Result.Ok(emitter);
 }
 
 pub func emitProgramFixupStats(program: IRProgram, target: string): Result<X64FixupStats, string> {
     if target != "linux-x64" { return Result.Err("native x64: target must be linux-x64"); }
+    slotPlanTimingMarker("verification_start");
     var verification = verifyProgram(program);
+    slotPlanTimingMarker("verification_done");
     if !verification.ok {
         if verification.errors.len() > 0 { return Result.Err("native x64: invalid IR: " + verification.errors[0]); }
         return Result.Err("native x64: invalid IR program");
@@ -2002,7 +2011,9 @@ pub func emitProgramFixupStats(program: IRProgram, target: string): Result<X64Fi
 
 pub func emitProgramFixupControl(program: IRProgram, target: string): Result<X64Code, string> {
     if target != "linux-x64" { return Result.Err("native x64: target must be linux-x64"); }
+    slotPlanTimingMarker("verification_start");
     var verification = verifyProgram(program);
+    slotPlanTimingMarker("verification_done");
     if !verification.ok {
         if verification.errors.len() > 0 { return Result.Err("native x64: invalid IR: " + verification.errors[0]); }
         return Result.Err("native x64: invalid IR program");
@@ -2046,7 +2057,9 @@ func emitImageInternal(program: IRProgram, target: string, reuse: bool): Result<
     if canonical == "linux-x64" || canonical == "darwin-x64" { convention = "sysv"; }
     if canonical == "windows-x64" { convention = "win64"; }
     if convention == "" { return Result.Err("native x64: target must be linux-x64, darwin-x64, or windows-x64"); }
+    slotPlanTimingMarker("verification_start");
     var verification = verifyProgram(program);
+    slotPlanTimingMarker("verification_done");
     if !verification.ok {
         if verification.errors.len() > 0 { return Result.Err("native x64: invalid IR: " + verification.errors[0]); }
         return Result.Err("native x64: invalid IR program");
@@ -2066,7 +2079,9 @@ func emitProgramInternal(program: IRProgram, target: string, reuse: bool, verifi
 func emitProgramPackedInternal(program: IRProgram, target: string, reuse: bool, verified: bool): Result<PackedX64Code, string> {
     if target != "linux-x64" { return Result.Err("native x64: packed emission requires linux-x64"); }
     if !verified {
+        slotPlanTimingMarker("verification_start");
         var verification = verifyProgram(program);
+        slotPlanTimingMarker("verification_done");
         if !verification.ok {
             if verification.errors.len() > 0 { return Result.Err("native x64: invalid IR: " + verification.errors[0]); }
             return Result.Err("native x64: invalid IR program");

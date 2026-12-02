@@ -1,5 +1,6 @@
 import ir::{IRProgram, IRFunction, BasicBlock, IRValue};
-import ir::liveness::{FunctionLiveness, BlockLiveness, InstructionLiveness, analyzeProgram};
+import ir::liveness::{FunctionLiveness, BlockLiveness, InstructionLiveness, analyzeFunctionForSlotsVerified};
+import ir::verify::{verifyProgram};
 
 pub struct ValueSlot {
     pub valueId: int,
@@ -10,6 +11,7 @@ pub struct FunctionSlots {
     pub functionId: int,
     pub values: Vec<ValueSlot>,
     pub slotCount: int,
+    pub fallbackToSpills: bool,
 }
 
 pub struct ProgramSlots {
@@ -35,7 +37,23 @@ pub struct StackSlotPlan {
 
 struct ConflictGraph {
     pub neighbors: Vec<Vec<int>>,
-    pub seenEdges: HashMap<string, bool>,
+    pub seenEdges: Vec<int>,
+    pub edgeCount: int,
+    pub definitionCount: int,
+}
+
+var slotTimingInitialized = false;
+var slotTimingActive = false;
+
+pub func slotPlanTimingMarker(phase: string): void {
+    if !slotTimingInitialized {
+        slotTimingInitialized = true;
+        if fileExists("/proc/self/environ") {
+            var environment = readFile("/proc/self/environ");
+            slotTimingActive = environment.contains("REY_COMPILER_RETENTION_PROFILE=1\x00");
+        }
+    }
+    if slotTimingActive { eprintln("REY_BACKEND_PHASE phase=" + phase); }
 }
 
 func charge(budget: Vec<int>): bool {
@@ -115,7 +133,62 @@ func newConflictGraph(definitionCount: int, budget: Vec<int>): Result<ConflictGr
         neighbors.push(bucket);
         index = index + 1;
     }
-    return Result.Ok(ConflictGraph { neighbors: neighbors, seenEdges: HashMap.new() });
+    var seenEdges: Vec<int> = [];
+    var edgeSlot = 0;
+    while edgeSlot < 16 {
+        if !charge(budget) { return Result.Err("storage: planning work budget exhausted"); }
+        seenEdges.push(-1);
+        edgeSlot += 1;
+    }
+    return Result.Ok(ConflictGraph { neighbors: neighbors, seenEdges: seenEdges, edgeCount: 0, definitionCount: definitionCount });
+}
+
+func edgeTableSlot(table: Vec<int>, edgeKey: int, budget: Vec<int>): int {
+    if table.len() == 0 { return -1; }
+    var slot = edgeKey % table.len();
+    loop {
+        if !charge(budget) { return -1; }
+        var stored = table[slot];
+        if stored < 0 || stored == edgeKey { return slot; }
+        slot += 1;
+        if slot >= table.len() { slot = 0; }
+    }
+    return -1;
+}
+
+func resizeEdgeTable(graph: ConflictGraph, capacity: int, budget: Vec<int>): bool {
+    var resized: Vec<int> = [];
+    var index = 0;
+    while index < capacity {
+        if !charge(budget) { return false; }
+        resized.push(-1);
+        index += 1;
+    }
+    index = 0;
+    while index < graph.seenEdges.len() {
+        var edgeKey = graph.seenEdges[index];
+        if edgeKey >= 0 {
+            var slot = edgeTableSlot(resized, edgeKey, budget);
+            if slot < 0 { return false; }
+            resized.set(slot, edgeKey);
+        }
+        index += 1;
+    }
+    graph.seenEdges = resized;
+    return true;
+}
+
+func recordSeenEdge(graph: ConflictGraph, left: int, right: int, budget: Vec<int>): bool {
+    if (graph.edgeCount + 1) * 10 >= graph.seenEdges.len() * 7 {
+        if graph.seenEdges.len() > 1073741824 || !resizeEdgeTable(graph, graph.seenEdges.len() * 2, budget) { return false; }
+    }
+    var edgeKey = left * graph.definitionCount + right;
+    var slot = edgeTableSlot(graph.seenEdges, edgeKey, budget);
+    if slot < 0 { return false; }
+    if graph.seenEdges[slot] == edgeKey { return true; }
+    graph.seenEdges.set(slot, edgeKey);
+    graph.edgeCount += 1;
+    return false;
 }
 
 func recordConflict(leftId: int, rightId: int, indexById: HashMap<string, int>, graph: ConflictGraph, budget: Vec<int>): bool {
@@ -133,12 +206,14 @@ func recordConflict(leftId: int, rightId: int, indexById: HashMap<string, int>, 
         first = right;
         second = left;
     }
-    var edgeKey = first.toString() + ":" + second.toString();
-    if !charge(budget) { return false; }
-    if graph.seenEdges.has(edgeKey) { return true; }
+    // Encode the normalized pair of dense definition indexes into a numeric
+    // key. The per-function work budget bounds the definition count well below
+    // the point where pair encoding can overflow an int.
+    var seen = recordSeenEdge(graph, first, second, budget);
+    if budget[0] < 0 { return false; }
+    if seen { return true; }
     if !charge(budget) || !charge(budget) || !charge(budget) { return false; }
 
-    graph.seenEdges.set(edgeKey, true);
     var firstNeighbors = graph.neighbors[first];
     firstNeighbors.push(second);
     graph.neighbors.set(first, firstNeighbors);
@@ -286,7 +361,7 @@ func colorDefinitions(functionId: int, definitions: Vec<int>, graph: ConflictGra
         if candidate >= slotCount { slotCount = candidate + 1; }
         valueIndex = valueIndex + 1;
     }
-    return Result.Ok(FunctionSlots { functionId: functionId, values: values, slotCount: slotCount });
+    return Result.Ok(FunctionSlots { functionId: functionId, values: values, slotCount: slotCount, fallbackToSpills: false });
 }
 
 func planFunction(function: IRFunction, liveFunction: FunctionLiveness, budget: Vec<int>): Result<FunctionSlots, string> {
@@ -324,15 +399,71 @@ func planFunction(function: IRFunction, liveFunction: FunctionLiveness, budget: 
 
 // Build a stable first-fit slot map without changing the verified SSA program.
 pub func planSlots(program: IRProgram): Result<ProgramSlots, string> {
-    var livenessResult = analyzeProgram(program);
-    if livenessResult.isErr() { return Result.Err(livenessResult.unwrapErr()); }
-    var liveness = livenessResult.unwrap();
-    if liveness.functions.len() != program.functions.len() {
-        return Result.Err("storage: liveness result does not match the verified program");
+    slotPlanTimingMarker("verification_start");
+    var verification = verifyProgram(program);
+    slotPlanTimingMarker("verification_done");
+    if !verification.ok {
+        if verification.errors.len() > 0 { return Result.Err("liveness: IR verification failed\n" + verification.errors.join("\n")); }
+        return Result.Err("liveness: IR verification failed");
     }
+    return planSlotsVerified(program);
+}
+
+func spillSlotsForFunction(function: IRFunction): FunctionSlots {
+    var values: Vec<ValueSlot> = [];
+    var index = 0;
+    while index < function.parameters.len() {
+        values.push(ValueSlot { valueId: function.parameters[index].id, index: values.len() });
+        index += 1;
+    }
+    var blockIndex = 0;
+    while blockIndex < function.blocks.len() {
+        var block = function.blocks[blockIndex];
+        index = 0;
+        while index < block.params.len() {
+            values.push(ValueSlot { valueId: block.params[index].id, index: values.len() });
+            index += 1;
+        }
+        index = 0;
+        while index < block.instructions.len() {
+            var resultId = block.instructions[index].resultId;
+            if resultId >= 0 { values.push(ValueSlot { valueId: resultId, index: values.len() }); }
+            index += 1;
+        }
+        blockIndex += 1;
+    }
+    return FunctionSlots { functionId: function.id, values: values, slotCount: values.len(), fallbackToSpills: true };
+}
+
+func isPlannerBudgetError(message: string): bool {
+    return message.contains("budget exhausted");
+}
+
+// The caller has verified this immutable IR revision. Liveness and coloring
+// remain function local so budget exhaustion spills only the affected one.
+pub func planSlotsVerified(program: IRProgram): Result<ProgramSlots, string> {
+    slotPlanTimingMarker("liveness_start");
+    var livenessFunctions: Vec<FunctionLiveness> = [];
+    var spillFunction: Vec<bool> = [];
+    var functionIndex = 0;
+    while functionIndex < program.functions.len() {
+        var analyzed = analyzeFunctionForSlotsVerified(program.functions[functionIndex]);
+        if analyzed.isErr() {
+            var message = analyzed.unwrapErr();
+            if !isPlannerBudgetError(message) { return Result.Err(message); }
+            livenessFunctions.push(FunctionLiveness { functionId: program.functions[functionIndex].id, blocks: [] });
+            spillFunction.push(true);
+        } else {
+            livenessFunctions.push(analyzed.unwrap());
+            spillFunction.push(false);
+        }
+        functionIndex += 1;
+    }
+    slotPlanTimingMarker("liveness_done");
 
     var functions: Vec<FunctionSlots> = [];
-    var functionIndex = 0;
+    slotPlanTimingMarker("coloring_start");
+    functionIndex = 0;
     loop {
         if functionIndex >= program.functions.len() { break; }
         // Coloring and interference are independent across functions. Retain
@@ -340,12 +471,22 @@ pub func planSlots(program: IRProgram): Result<ProgramSlots, string> {
         var budget: Vec<int> = [1000000];
         if !charge(budget) { return Result.Err("storage: planning work budget exhausted"); }
         var function = program.functions[functionIndex];
-        var liveFunction = liveness.functions[functionIndex];
-        var planned = planFunction(function, liveFunction, budget);
-        if planned.isErr() { return Result.Err(planned.unwrapErr()); }
-        functions.push(planned.unwrap());
+        if spillFunction[functionIndex] {
+            functions.push(spillSlotsForFunction(function));
+        } else {
+            var liveFunction = livenessFunctions[functionIndex];
+            var planned = planFunction(function, liveFunction, budget);
+            if planned.isErr() {
+                var message = planned.unwrapErr();
+                if !isPlannerBudgetError(message) { return Result.Err(message); }
+                functions.push(spillSlotsForFunction(function));
+            } else {
+                functions.push(planned.unwrap());
+            }
+        }
         functionIndex = functionIndex + 1;
     }
+    slotPlanTimingMarker("coloring_done");
     return Result.Ok(ProgramSlots { functions: functions });
 }
 
