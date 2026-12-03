@@ -658,7 +658,7 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
 
         layout_text = source.read_text(encoding="utf-8")
         layout_replacements = (
-            ("    second: int,", "    second: int,\n    third: int,"),
+            ("    pub second: int,", "    pub second: int,\n    pub third: int,"),
             ("var witness = LayoutWitness { first: 19, second: 23 };",
              "var witness = LayoutWitness { first: 19, second: 23, third: 29 };"),
             ("witness.first + witness.second).toString()",
