@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -511,34 +512,18 @@ def case_cache_self_check(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _rewrite_image_payload_with_valid_record_checksum(record: bytes) -> bytes:
-    header_marker = b"end-header\n"
-    header_marker_at = record.find(header_marker)
-    if header_marker_at < 0:
-        raise AssertionError("cache record has no end-header marker")
-    header_end = header_marker_at + len(header_marker)
-    header = record[:header_end]
-    if not header.startswith(b"rey-cache 3\n"):
-        raise AssertionError("cache record does not use the framed rey-cache 3 header")
-    payload_count_lines = [line for line in header.splitlines() if line.startswith(b"payload-bytes ")]
-    digest_lines = [line for line in header.splitlines() if line.startswith(b"payload-digest ")]
-    if len(payload_count_lines) != 1 or len(digest_lines) != 1:
-        raise AssertionError("cache record has malformed payload metadata")
-    payload_count = int(payload_count_lines[0].split(b" ", 1)[1])
-    payload_end = header_end + payload_count
-    payload = bytearray(record[header_end:payload_end])
-    old_digest = digest_lines[0].split(b" ", 1)[1]
-    if len(payload) != payload_count or record[payload_end:] != b"\n" + old_digest + b"\n":
-        raise AssertionError("cache record payload bounds or trailer are invalid")
+    if len(record) < 32 or record[:8] != b"RYCACHE4":
+        raise AssertionError("cache record does not use the binary RYCACHE4 header")
+    header_bytes, payload_count, _, _ = struct.unpack_from("<IQQI", record, 8)
+    payload_start = 32 + header_bytes
+    if header_bytes > 1048576 or payload_count != len(record) - payload_start:
+        raise AssertionError("cache record payload bounds are invalid")
+    payload = bytearray(record[payload_start:])
     if len(payload) < 64:
         raise AssertionError("raw native image payload is too short")
     payload[0] = 0 if payload[0] != 0 else 1
-    new_digest = hashlib.sha256(payload).hexdigest().encode("ascii")
-    old_header_digest = b"payload-digest " + old_digest
-    new_header_digest = b"payload-digest " + new_digest
-    if header.count(old_header_digest) != 1:
-        raise AssertionError("cache record checksum header is ambiguous")
-    header = header.replace(old_header_digest, new_header_digest, 1)
-    return header + bytes(payload) + b"\n" + new_digest + b"\n"
+    new_checksum = zlib.adler32(payload) & 0xFFFFFFFF
+    return record[:28] + struct.pack("<I", new_checksum) + record[32:payload_start] + bytes(payload)
 
 
 def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
