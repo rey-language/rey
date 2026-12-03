@@ -296,7 +296,8 @@ def _capture_build(
 
 
 def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
-                 target: str = "linux-x64", extra: tuple[str, ...] = ()) -> dict[str, Any]:
+                 target: str = "linux-x64", extra: tuple[str, ...] = (),
+                 allow_cache_bypass: bool = False) -> dict[str, Any]:
     command = [candidate, "build", str(source), "-o", str(output), "--target", target,
                "--cache-dir", str(cache_dir), *extra]
     result = _capture_build(command)
@@ -311,12 +312,18 @@ def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
         )
     cache_lines = [line for line in result["stderr"].splitlines() if line.startswith("REY_CACHE status=")]
     if not cache_lines:
-        raise RuntimeError(
-            f"compiler omitted REY_CACHE status after {result['elapsed_s']:.6f} s; "
-            f"last phase reached: {result['last_phase']!r}\n"
-            f"phase events: {json.dumps(result['phase_events'], sort_keys=True)}\n"
-            f"{result['stderr']}"
-        )
+        if not allow_cache_bypass:
+            raise RuntimeError(
+                f"compiler omitted REY_CACHE status after {result['elapsed_s']:.6f} s; "
+                f"last phase reached: {result['last_phase']!r}\n"
+                f"phase events: {json.dumps(result['phase_events'], sort_keys=True)}\n"
+                f"{result['stderr']}"
+            )
+        return {"elapsed_s": result["elapsed_s"], "command": command, "stdout": result["stdout"],
+                "stderr": result["stderr"], "status": "disabled", "reason": "cache bypassed by runtime override",
+                "key": "", "phase_events": result["phase_events"], "phase_intervals": result["phase_intervals"],
+                "last_phase": result["last_phase"], "timed_out": result["timed_out"],
+                "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest() if output.is_file() else None}
     parsed_cache_lines = [
         dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
         for line in cache_lines
@@ -679,10 +686,28 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
         runtime_copy = temp / "runtime-override"
         shutil.copytree(ROOT / "runtime-rey", runtime_copy)
         runtime_option = ("--runtime-root", str(runtime_copy))
-        build_variant("source-override", extra=runtime_option)
+        name = "source-override"
+        result = _cache_build(args.candidate, source, temp / f"{name}-image", cache_dir,
+                              extra=runtime_option, allow_cache_bypass=True)
+        if result["status"] != "disabled":
+            raise AssertionError(f"{name} should bypass the artifact cache with --runtime-root: {result}")
+        if any(event["event"].startswith(("REY_CACHE ", "REY_CACHE_INDEX ")) for event in result["phase_events"]):
+            raise AssertionError(f"{name} emitted cache events despite --runtime-root: {result['phase_events']}")
+        override_run = _run_native_image(temp / f"{name}-image")
+        _assert_trap_result(override_run, "layout=71\nbefore-trap\n", f"{name} executable")
+        builds[name] = result
         runtime_file = runtime_copy / "regions" / "main.rey"
         runtime_file.write_text(runtime_file.read_text(encoding="utf-8") + "\n// cache identity change\n", encoding="utf-8")
-        build_variant("source-override-edit", extra=runtime_option)
+        name = "source-override-edit"
+        result = _cache_build(args.candidate, source, temp / f"{name}-image", cache_dir,
+                              extra=runtime_option, allow_cache_bypass=True)
+        if result["status"] != "disabled":
+            raise AssertionError(f"{name} should bypass the artifact cache with --runtime-root: {result}")
+        if any(event["event"].startswith(("REY_CACHE ", "REY_CACHE_INDEX ")) for event in result["phase_events"]):
+            raise AssertionError(f"{name} emitted cache events despite --runtime-root: {result['phase_events']}")
+        override_edit_run = _run_native_image(temp / f"{name}-image")
+        _assert_trap_result(override_edit_run, "layout=71\nbefore-trap\n", f"{name} executable")
+        builds[name] = result
 
         return {"passed": True, "cache_self_check": cache_self_check, "builds": builds, "trap_result": first_run,
                 "trap_status_nonzero": first_run["returncode"],
@@ -691,7 +716,7 @@ def case_cache_invalidation(args: argparse.Namespace) -> dict[str, Any]:
                 "layout_result": layout_run,
                 "malformed_image_repair_result": malformed_run,
                 "invalidations": ["abi", "target", "flags", "dependency", "import-rebinding",
-                                  "layout", "source-override", "corrupt-record", "malformed-image"]}
+                                  "layout", "source-override-cache-bypass", "corrupt-record", "malformed-image"]}
 
 
 # Later waves add their named cases under g1 through g5; each gate remains an
