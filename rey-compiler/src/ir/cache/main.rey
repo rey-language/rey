@@ -3,7 +3,7 @@
 // ABI, target, semantic flags, optimization settings, and the effect, layout,
 // inline, and specialization fingerprints supplied by the caller.
 import ir::{IRProgram, printIR};
-import native::bytes::{sha256};
+import native::bytes::{byteString, sha256};
 
 func cachePathJoin(parent: string, child: string): string {
     if parent == "" { return child; }
@@ -94,11 +94,11 @@ pub struct ContractResult {
     pub message: string,
 }
 
-pub func cacheFormatVersion(): int { return 3; }
+pub func cacheFormatVersion(): int { return 4; }
 
 // Bump this identity whenever cached compiler metadata or its interpretation
 // changes. Callers hash it together with the build's compiler source identity.
-pub func compilerAbi(): string { return "rey-ir-cache-4"; }
+pub func compilerAbi(): string { return "rey-ir-cache-5"; }
 
 pub func runtimeAbi(): string { return "rey-region-v0.4"; }
 
@@ -425,7 +425,7 @@ struct CacheRecordHeader {
     pub request: CacheRequest,
     pub key: string,
     pub sequence: int,
-    pub payloadDigest: string,
+    pub payloadChecksum: int,
     pub payloadBytes: int,
     pub payloadStart: int,
 }
@@ -445,50 +445,129 @@ func parseBoundedDecimal(text: string, maximum: int): Result<int, string> {
     return Result.Ok(value);
 }
 
+func cacheRecordMagic(): string { return "RYCACHE4"; }
+
+func cachePayloadChecksum(payload: string): int {
+    var a = 1;
+    var b = 0;
+    var index = 0;
+    while index < payload.len() {
+        a = (a + int(payload[index])) % 65521;
+        b = (b + a) % 65521;
+        index += 1;
+    }
+    return b * 65536 + a;
+}
+
+func cacheAppendU32(bytes: Vec<int>, value: int): bool {
+    if value < 0 || value > 4294967295 { return false; }
+    bytes.push(value % 256);
+    bytes.push((value / 256) % 256);
+    bytes.push((value / 65536) % 256);
+    bytes.push((value / 16777216) % 256);
+    return true;
+}
+
+func cacheAppendU64(bytes: Vec<int>, value: int): bool {
+    if value < 0 { return false; }
+    var remaining = value;
+    var index = 0;
+    while index < 8 {
+        bytes.push(remaining % 256);
+        remaining = remaining / 256;
+        index += 1;
+    }
+    return remaining == 0;
+}
+
+func cacheAppendFrame(bytes: Vec<int>, value: string): bool {
+    if value.len() > 1048576 || !cacheAppendU32(bytes, value.len()) { return false; }
+    var index = 0;
+    while index < value.len() {
+        bytes.push(int(value[index]));
+        index += 1;
+    }
+    return true;
+}
+
+func cacheReadU32(text: string, offset: int): Result<int, string> {
+    if offset < 0 || offset > text.len() - 4 { return Result.Err("truncated binary cache integer"); }
+    return Result.Ok(int(text[offset]) + int(text[offset + 1]) * 256
+        + int(text[offset + 2]) * 65536 + int(text[offset + 3]) * 16777216);
+}
+
+func cacheReadU64(text: string, offset: int): Result<int, string> {
+    var lowResult = cacheReadU32(text, offset);
+    var highResult = cacheReadU32(text, offset + 4);
+    if lowResult.isErr() || highResult.isErr() { return Result.Err("truncated binary cache length"); }
+    var high = highResult.unwrap();
+    if high > 2147483647 { return Result.Err("binary cache integer is out of range"); }
+    return Result.Ok(high * 4294967296 + lowResult.unwrap());
+}
+
+func cacheReadFrame(text: string, cursor: Vec<int>, limit: int): Result<string, string> {
+    if cursor[0] < 0 || cursor[0] > limit - 4 { return Result.Err("truncated binary cache frame"); }
+    var lengthResult = cacheReadU32(text, cursor[0]);
+    if lengthResult.isErr() { return Result.Err(lengthResult.unwrapErr()); }
+    var length = lengthResult.unwrap();
+    var start = cursor[0] + 4;
+    if length > 1048576 || length > limit - start { return Result.Err("binary cache frame is out of range"); }
+    cursor.set(0, start + length);
+    return Result.Ok(text.slice(start, start + length));
+}
+
 func parseRecordHeader(text: string): Result<CacheRecordHeader, string> {
-    var marker = "\nend-header\n";
-    var at = text.indexOf(marker);
-    if at < 0 { return Result.Err("missing header"); }
-    var header = text.slice(0, at);
-    var lines = cacheSplit(header, "\n");
-    if lines.len() != 19 { return Result.Err("header line count"); }
-    if lines[0] != "rey-cache 3" { return Result.Err("version"); }
-    var sequenceText = headerLine(lines[1], "sequence ");
-    var kind = headerLine(lines[2], "kind ");
-    var unitId = headerLine(lines[3], "unit ");
-    var key = headerLine(lines[4], "key ");
-    var sourceDigest = headerLine(lines[5], "source ");
-    var dependencyDigest = headerLine(lines[6], "dependencies ");
-    var compiler = headerLine(lines[7], "compilerAbi ");
-    var runtime = headerLine(lines[8], "runtimeAbi ");
-    var target = headerLine(lines[9], "target ");
-    var flags = headerLine(lines[10], "flags ");
-    var optimization = headerLine(lines[11], "optimization ");
-    var effectDigest = headerLine(lines[12], "effect ");
-    var layoutDigest = headerLine(lines[13], "layout ");
-    var inlineDigest = headerLine(lines[14], "inline ");
-    var specializationDigest = headerLine(lines[15], "specialization ");
-    var dependencyText = headerLine(lines[16], "dependency-keys ");
-    var payloadDigest = headerLine(lines[17], "payload-digest ");
-    var payloadCountText = headerLine(lines[18], "payload-bytes ");
-    var sequenceResult = parseBoundedDecimal(sequenceText, 9223372036854775807);
-    var payloadCountResult = parseBoundedDecimal(payloadCountText, 1073741824);
-    if sequenceResult.isErr() || payloadCountResult.isErr() { return Result.Err("numeric field"); }
-    if !isHex(key, 64) || !isHex(payloadDigest, 64) { return Result.Err("digest field"); }
-    var dependencyKeys = parseFramedDependencyKeys(dependencyText);
-    if dependencyKeys.isErr() { return Result.Err(dependencyKeys.unwrapErr()); }
+    if text.len() < 32 || !text.startsWith(cacheRecordMagic()) { return Result.Err("binary cache magic"); }
+    var headerBytesResult = cacheReadU32(text, 8);
+    var payloadBytesResult = cacheReadU64(text, 12);
+    var sequenceResult = cacheReadU64(text, 20);
+    var checksumResult = cacheReadU32(text, 28);
+    if headerBytesResult.isErr() || payloadBytesResult.isErr() || sequenceResult.isErr() || checksumResult.isErr() {
+        return Result.Err("binary cache fixed header");
+    }
+    var headerBytes = headerBytesResult.unwrap();
+    var payloadBytes = payloadBytesResult.unwrap();
+    if headerBytes > 1048576 || headerBytes > text.len() - 32 || payloadBytes > 1073741824 {
+        return Result.Err("binary cache bounds");
+    }
+    var headerEnd = 32 + headerBytes;
+    var cursor: Vec<int> = [32];
+    var values: Vec<string> = [];
+    var valueIndex = 0;
+    while valueIndex < 14 {
+        var value = cacheReadFrame(text, cursor, headerEnd);
+        if value.isErr() { return Result.Err(value.unwrapErr()); }
+        values.push(value.unwrap());
+        valueIndex += 1;
+    }
+    if cursor[0] > headerEnd - 4 { return Result.Err("truncated binary dependency count"); }
+    var dependencyCountResult = cacheReadU32(text, cursor[0]);
+    if dependencyCountResult.isErr() || dependencyCountResult.unwrap() > 1000000 {
+        return Result.Err("binary dependency count is out of range");
+    }
+    cursor.set(0, cursor[0] + 4);
+    var dependencyKeys: Vec<string> = [];
+    var dependencyIndex = 0;
+    while dependencyIndex < dependencyCountResult.unwrap() {
+        var dependencyKey = cacheReadFrame(text, cursor, headerEnd);
+        if dependencyKey.isErr() { return Result.Err(dependencyKey.unwrapErr()); }
+        dependencyKeys.push(dependencyKey.unwrap());
+        dependencyIndex += 1;
+    }
+    if cursor[0] != headerEnd { return Result.Err("binary cache header length"); }
+    var key = values[0];
     var request = CacheRequest {
-        kind: kind, unitId: unitId, sourceDigest: sourceDigest, dependencyDigest: dependencyDigest,
-        compilerAbi: compiler, runtimeAbi: runtime, target: target, semanticFlags: flags, optimization: optimization,
-        effectDigest: effectDigest, layoutDigest: layoutDigest, inlineDigest: inlineDigest,
-        specializationDigest: specializationDigest, dependencyKeys: dependencyKeys.unwrap(),
+        kind: values[1], unitId: values[2], sourceDigest: values[3], dependencyDigest: values[4],
+        compilerAbi: values[5], runtimeAbi: values[6], target: values[7], semanticFlags: values[8],
+        optimization: values[9], effectDigest: values[10], layoutDigest: values[11],
+        inlineDigest: values[12], specializationDigest: values[13], dependencyKeys: dependencyKeys,
     };
     var expected = requestKey(request);
     if expected.isErr() { return Result.Err(expected.unwrapErr()); }
     if expected.unwrap() != key { return Result.Err("key does not match identity"); }
     return Result.Ok(CacheRecordHeader {
-        request: request, key: key, sequence: sequenceResult.unwrap(), payloadDigest: payloadDigest,
-        payloadBytes: payloadCountResult.unwrap(), payloadStart: at + marker.len(),
+        request: request, key: key, sequence: sequenceResult.unwrap(), payloadChecksum: checksumResult.unwrap(),
+        payloadBytes: payloadBytes, payloadStart: headerEnd,
     });
 }
 
@@ -496,36 +575,41 @@ func parseRecord(text: string): Result<CacheArtifact, string> {
     var parsedHeader = parseRecordHeader(text);
     if parsedHeader.isErr() { return Result.Err(parsedHeader.unwrapErr()); }
     var record = parsedHeader.unwrap();
-    var available = text.len() - record.payloadStart;
-    if available < 66 || record.payloadBytes != available - 66 { return Result.Err("payload length"); }
-    var trailerStart = record.payloadStart + record.payloadBytes;
-    var payload = text.slice(record.payloadStart, trailerStart);
-    var trailer = text.slice(trailerStart, text.len());
-    if trailer != "\n" + record.payloadDigest + "\n" { return Result.Err("trailer"); }
-    var actual = digestText(payload);
-    if actual.isErr() { return Result.Err(actual.unwrapErr()); }
-    if actual.unwrap() != record.payloadDigest { return Result.Err("payload digest"); }
+    if record.payloadBytes != text.len() - record.payloadStart { return Result.Err("payload length"); }
+    var payload = text.slice(record.payloadStart, text.len());
+    if cachePayloadChecksum(payload) != record.payloadChecksum { return Result.Err("payload checksum"); }
     return Result.Ok(CacheArtifact { request: record.request, payload: payload, sequence: record.sequence });
 }
 
-func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadDigest: string): string {
+func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadChecksum: int): Result<string, string> {
     var request = artifact.request;
-    return "rey-cache 3\nsequence " + artifact.sequence.toString() + "\nkind " + request.kind
-        + "\nunit " + request.unitId + "\nkey " + key + "\nsource " + request.sourceDigest
-        + "\ndependencies " + request.dependencyDigest + "\ncompilerAbi " + request.compilerAbi
-        + "\nruntimeAbi " + request.runtimeAbi + "\ntarget " + request.target
-        + "\nflags " + request.semanticFlags + "\noptimization " + request.optimization
-        + "\neffect " + request.effectDigest + "\nlayout " + request.layoutDigest
-        + "\ninline " + request.inlineDigest + "\nspecialization " + request.specializationDigest
-        + "\ndependency-keys " + frameDependencyKeys(sortStrings(request.dependencyKeys))
-        + "\npayload-digest " + payloadDigest + "\npayload-bytes " + artifact.payload.len().toString()
-        + "\nend-header\n";
-}
-
-func cacheBoundedHeader(text: string): string {
-    var length = text.len();
-    if length > 65536 { length = 65536; }
-    return text.slice(0, length);
+    var values: Vec<string> = [key, request.kind, request.unitId, request.sourceDigest,
+        request.dependencyDigest, request.compilerAbi, request.runtimeAbi, request.target,
+        request.semanticFlags, request.optimization, request.effectDigest, request.layoutDigest,
+        request.inlineDigest, request.specializationDigest];
+    var fields: Vec<int> = [];
+    var valueIndex = 0;
+    while valueIndex < values.len() {
+        if !cacheAppendFrame(fields, values[valueIndex]) { return Result.Err("binary cache field is too large"); }
+        valueIndex += 1;
+    }
+    var dependencyKeys = sortStrings(request.dependencyKeys);
+    if !cacheAppendU32(fields, dependencyKeys.len()) { return Result.Err("too many binary cache dependencies"); }
+    var dependencyIndex = 0;
+    while dependencyIndex < dependencyKeys.len() {
+        if !cacheAppendFrame(fields, dependencyKeys[dependencyIndex]) { return Result.Err("binary cache dependency is too large"); }
+        dependencyIndex += 1;
+    }
+    if fields.len() > 1048576 { return Result.Err("binary cache header is too large"); }
+    var prefix: Vec<int> = [82, 89, 67, 65, 67, 72, 69, 52];
+    if !cacheAppendU32(prefix, fields.len()) || !cacheAppendU64(prefix, artifact.payload.len())
+        || !cacheAppendU64(prefix, artifact.sequence) || !cacheAppendU32(prefix, payloadChecksum) {
+        return Result.Err("binary cache fixed header is out of range");
+    }
+    var prefixText = byteString(prefix);
+    var fieldsText = byteString(fields);
+    if prefixText.isErr() || fieldsText.isErr() { return Result.Err("binary cache header encoding failed"); }
+    return Result.Ok(prefixText.unwrap() + fieldsText.unwrap());
 }
 
 func cachePublishFile(path: string, content: string): Result<bool, string> {
@@ -629,17 +713,17 @@ func isProtected(store: CacheStore, key: string): bool {
     return false;
 }
 
-struct StoredSize { pub key: string, pub sequence: int, pub bytes: int, pub digest: string, }
+struct StoredSize { pub key: string, pub sequence: int, pub bytes: int, pub checksum: int, }
 
-func parseStoredSize(headerText: string, expectedKey: string, actualBytes: int): Result<StoredSize, string> {
-    var headerResult = parseRecordHeader(headerText);
+func parseStoredSize(recordText: string, expectedKey: string, actualBytes: int): Result<StoredSize, string> {
+    var headerResult = parseRecordHeader(recordText);
     if headerResult.isErr() { return Result.Err(headerResult.unwrapErr()); }
     var header = headerResult.unwrap();
-    if header.key != expectedKey || actualBytes < header.payloadStart + 66
-        || header.payloadBytes != actualBytes - header.payloadStart - 66 {
+    if header.key != expectedKey || actualBytes < header.payloadStart
+        || header.payloadBytes != actualBytes - header.payloadStart {
         return Result.Err("incremental cache: record header does not match file size or key");
     }
-    return Result.Ok(StoredSize { key: expectedKey, sequence: header.sequence, bytes: actualBytes, digest: header.payloadDigest });
+    return Result.Ok(StoredSize { key: expectedKey, sequence: header.sequence, bytes: actualBytes, checksum: header.payloadChecksum });
 }
 
 func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, string> {
@@ -659,15 +743,13 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, strin
             var key = name.slice(0, 64);
             var recordText = readFile(path);
             var actualBytes = recordText.len();
-            var headerText = cacheBoundedHeader(recordText);
             if actualBytes > store.maxBytes {
-                if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
+                if !recordText.startsWith(cacheRecordMagic()) { deleteFile(path); }
                 else { return Result.Err("incremental cache: an object exceeds the byte budget"); }
             } else {
-                var stored = parseStoredSize(headerText, key, actualBytes);
+                var stored = parseStoredSize(recordText, key, actualBytes);
                 if stored.isErr() {
-                    if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
-                    else { return Result.Err(stored.unwrapErr()); }
+                    deleteFile(path);
                 } else { sizes.push(stored.unwrap()); }
             }
         }
@@ -733,9 +815,9 @@ pub func prune(store: CacheStore): Result<int, string> {
             if fileExists(path) {
                 var currentText = readFile(path);
                 var currentSize = currentText.len();
-                var current = parseStoredSize(cacheBoundedHeader(currentText), key, currentSize);
+                var current = parseStoredSize(currentText, key, currentSize);
                 if current.isErr() || current.unwrap().bytes != sizes[i].bytes
-                    || current.unwrap().sequence != sizes[i].sequence || current.unwrap().digest != sizes[i].digest {
+                    || current.unwrap().sequence != sizes[i].sequence || current.unwrap().checksum != sizes[i].checksum {
                     return Result.Err("incremental cache: victim changed during eviction");
                 }
                 deleteFile(path);
@@ -758,8 +840,7 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     if store.error != "" { return Result.Err("incremental cache: store is closed"); }
     var keyResult = requestKey(request);
     if keyResult.isErr() { return Result.Err("incremental cache: " + keyResult.unwrapErr()); }
-    var payloadDigest = digestText(payload);
-    if payloadDigest.isErr() { return Result.Err("incremental cache: " + payloadDigest.unwrapErr()); }
+    var payloadChecksum = cachePayloadChecksum(payload);
     var key = keyResult.unwrap();
     var path = objectPath(store, key);
     var existingSequence = -1;
@@ -767,14 +848,14 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
         var existingText = readFile(path);
         var existingSize = existingText.len();
         if existingSize <= store.maxBytes {
-            var existingHeader = parseRecordHeader(cacheBoundedHeader(existingText));
+            var existingHeader = parseRecordHeader(existingText);
             if existingHeader.isOk() {
                 var prior = existingHeader.unwrap();
                 if canonicalRequest(prior.request) != canonicalRequest(request) {
                     return Result.Err("incremental cache: key collision has a different identity");
                 }
-                if existingSize >= prior.payloadStart + 66
-                    && prior.payloadBytes == existingSize - prior.payloadStart - 66 {
+                if existingSize >= prior.payloadStart
+                    && prior.payloadBytes == existingSize - prior.payloadStart {
                     existingSequence = prior.sequence;
                 }
             }
@@ -790,9 +871,9 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
         sequence = existingSequence + 1;
     }
     var artifact = CacheArtifact { request: request, payload: payload, sequence: sequence };
-    var header = encodeRecordHeader(artifact, key, payloadDigest.unwrap());
-    var trailer = "\n" + payloadDigest.unwrap() + "\n";
-    var fullRecord = header + payload + trailer;
+    var header = encodeRecordHeader(artifact, key, payloadChecksum);
+    if header.isErr() { return Result.Err(header.unwrapErr()); }
+    var fullRecord = header.unwrap() + payload;
     if fullRecord.len() > store.maxBytes { return Result.Err("incremental cache: record exceeds the byte budget"); }
     var published = cachePublishFile(path, fullRecord);
     if published.isErr() { return Result.Err(published.unwrapErr()); }
