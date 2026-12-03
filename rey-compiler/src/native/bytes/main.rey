@@ -35,7 +35,7 @@ func chunkString(bytes: Vec<int>, characters: Vec<string>, start: int, count: in
         if n >= count { break; }
         var group: Vec<string> = [];
         var groupCount = 0;
-        while groupCount < 64 && n < count {
+        while groupCount < 1024 && n < count {
             group.push(characters[bytes[start + n]]);
             groupCount = groupCount + 1;
             n = n + 1;
@@ -58,7 +58,7 @@ pub func byteString(bytes: Vec<int>): Result<string, string> {
     var i = 0;
     loop {
         if i >= bytes.len() { break; }
-        var count = 256;
+        var count = 65536;
         if i + count > bytes.len() { count = bytes.len() - i; }
         pieces.push(chunkString(bytes, characters, i, count));
         i = i + count;
