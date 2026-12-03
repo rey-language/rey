@@ -294,7 +294,8 @@ pub func openStore(root: string, buildId: string, maxBytes: int): Result<CacheSt
     if !safeBuildId(buildId) { return Result.Err("incremental cache: build id must be a single path segment"); }
     if maxBytes < 1 { return Result.Err("incremental cache: byte budget must be positive"); }
     var marker = cachePathJoin(root, "builds-" + buildId + "-open");
-    cachePublishFile(marker, buildId + "\n");
+    var published = cachePublishFile(marker, buildId + "\n");
+    if published.isErr() { return Result.Err(published.unwrapErr()); }
     var none: Vec<string> = Vec.new();
     return Result.Ok(CacheStore { root: root, buildId: buildId, maxBytes: maxBytes, error: "", protectedKeys: none });
 }
@@ -521,28 +522,16 @@ func encodeRecordHeader(artifact: CacheArtifact, key: string, payloadDigest: str
         + "\nend-header\n";
 }
 
-func cacheFileSize(path: string): Result<int, string> {
-    // The compiler may itself run on a bootstrap runtime that predates the
-    // private file-size marker protocol. Read the portable path and measure
-    // the returned text so cache operations also work in that runtime.
-    return Result.Ok(readFile(path).len());
-}
-
-func cacheReadHeader(path: string): string {
-    // Keep parsing bounded even when the bootstrap runtime has no prefix-read
-    // protocol. The file is already validated against the cache budget by the
-    // callers that use this helper.
-    var text = readFile(path);
+func cacheBoundedHeader(text: string): string {
     var length = text.len();
     if length > 65536 { length = 65536; }
     return text.slice(0, length);
 }
 
-func cachePublishFile(path: string, content: string): void {
-    // Bootstrap drivers may run on a seed runtime that predates private atomic
-    // path protocols. Cache readers validate complete records and republish
-    // corrupt entries, so use the portable file path here.
+func cachePublishFile(path: string, content: string): Result<bool, string> {
+    // Keep bootstrap cache writes on the seed's ordinary file path.
     writeFile(path, content);
+    return Result.Ok(true);
 }
 
 pub func disableStore(store: CacheStore, reason: string): CacheStore {
@@ -558,11 +547,10 @@ pub func lookup(store: CacheStore, request: CacheRequest): CacheDecision {
     var key = keyResult.unwrap();
     var path = objectPath(store, key);
     if !fileExists(path) { return miss("absent"); }
-    var size = cacheFileSize(path);
-    if size.isErr() || size.unwrap() > store.maxBytes {
+    var text = readFile(path);
+    if text.len() > store.maxBytes {
         return miss("oversized-or-unreadable");
     }
-    var text = readFile(path);
     var parsed = parseRecord(text);
     if parsed.isErr() {
         return miss("corrupt");
@@ -611,15 +599,15 @@ func nextSequence(store: CacheStore): Result<int, string> {
     var path = cachePathJoin(store.root, "sequence.txt");
     var current = 0;
     if fileExists(path) {
-        var size = cacheFileSize(path);
-        if size.isErr() { return Result.Err("incremental cache: cannot read sequence metadata"); }
-        if size.unwrap() <= 64 {
-            var parsed = parseBoundedDecimal(readFile(path).trim(), 9223372036854775806);
+        var sequenceText = readFile(path);
+        if sequenceText.len() <= 64 {
+            var parsed = parseBoundedDecimal(sequenceText.trim(), 9223372036854775806);
             if parsed.isOk() { current = parsed.unwrap(); }
         }
     }
     var next = current + 1;
-    cachePublishFile(path, next.toString() + "\n");
+    var published = cachePublishFile(path, next.toString() + "\n");
+    if published.isErr() { return Result.Err(published.unwrapErr()); }
     return Result.Ok(next);
 }
 
@@ -669,14 +657,14 @@ func collectSizes(store: CacheStore, sizes: Vec<StoredSize>): Result<bool, strin
             deleteFile(path);
         } else if name.len() == 71 && name.endsWith(".record") && isHex(name.slice(0, 64), 64) && fileExists(path) {
             var key = name.slice(0, 64);
-            var actualSize = cacheFileSize(path);
-            if actualSize.isErr() { return Result.Err("incremental cache: cannot read an object file size"); }
-            var headerText = cacheReadHeader(path);
-            if actualSize.unwrap() > store.maxBytes {
+            var recordText = readFile(path);
+            var actualBytes = recordText.len();
+            var headerText = cacheBoundedHeader(recordText);
+            if actualBytes > store.maxBytes {
                 if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
                 else { return Result.Err("incremental cache: an object exceeds the byte budget"); }
             } else {
-                var stored = parseStoredSize(headerText, key, actualSize.unwrap());
+                var stored = parseStoredSize(headerText, key, actualBytes);
                 if stored.isErr() {
                     if headerText.startsWith("rey-cache 1\n") || headerText.startsWith("rey-cache 2\n") { deleteFile(path); }
                     else { return Result.Err(stored.unwrapErr()); }
@@ -743,9 +731,9 @@ pub func prune(store: CacheStore): Result<int, string> {
         if !isProtected(store, key) {
             var path = objectPath(store, key);
             if fileExists(path) {
-                var currentSize = cacheFileSize(path);
-                if currentSize.isErr() { return Result.Err("incremental cache: victim changed during eviction"); }
-                var current = parseStoredSize(cacheReadHeader(path), key, currentSize.unwrap());
+                var currentText = readFile(path);
+                var currentSize = currentText.len();
+                var current = parseStoredSize(cacheBoundedHeader(currentText), key, currentSize);
                 if current.isErr() || current.unwrap().bytes != sizes[i].bytes
                     || current.unwrap().sequence != sizes[i].sequence || current.unwrap().digest != sizes[i].digest {
                     return Result.Err("incremental cache: victim changed during eviction");
@@ -776,16 +764,17 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     var path = objectPath(store, key);
     var existingSequence = -1;
     if fileExists(path) {
-        var size = cacheFileSize(path);
-        if size.isOk() && size.unwrap() <= store.maxBytes {
-            var existingHeader = parseRecordHeader(cacheReadHeader(path));
+        var existingText = readFile(path);
+        var existingSize = existingText.len();
+        if existingSize <= store.maxBytes {
+            var existingHeader = parseRecordHeader(cacheBoundedHeader(existingText));
             if existingHeader.isOk() {
                 var prior = existingHeader.unwrap();
                 if canonicalRequest(prior.request) != canonicalRequest(request) {
                     return Result.Err("incremental cache: key collision has a different identity");
                 }
-                if size.unwrap() >= prior.payloadStart + 66
-                    && prior.payloadBytes == size.unwrap() - prior.payloadStart - 66 {
+                if existingSize >= prior.payloadStart + 66
+                    && prior.payloadBytes == existingSize - prior.payloadStart - 66 {
                     existingSequence = prior.sequence;
                 }
             }
@@ -805,7 +794,8 @@ pub func commit(store: CacheStore, request: CacheRequest, payload: string): Resu
     var trailer = "\n" + payloadDigest.unwrap() + "\n";
     var fullRecord = header + payload + trailer;
     if fullRecord.len() > store.maxBytes { return Result.Err("incremental cache: record exceeds the byte budget"); }
-    cachePublishFile(path, fullRecord);
+    var published = cachePublishFile(path, fullRecord);
+    if published.isErr() { return Result.Err(published.unwrapErr()); }
     protect(store, key);
     return Result.Ok(key);
 }
@@ -1302,8 +1292,7 @@ pub func storeArtifact(store: CacheStore, request: CacheRequest, payload: string
 
 func publishText(finalPath: string, text: string): Result<bool, string> {
     if finalPath == "" || !flat(finalPath) { return Result.Err("incremental cache: report path is empty"); }
-    cachePublishFile(finalPath, text);
-    return Result.Ok(true);
+    return cachePublishFile(finalPath, text);
 }
 
 func encodeManifest(units: Vec<UnitSnapshot>): string {

@@ -1,0 +1,102 @@
+import ir::cache::{CacheRequest, artifactPath, invalidateArtifact, lookup, maintain, openStore, storeArtifact};
+import native::bytes::{byteString};
+
+func require(condition: bool, message: string): void {
+    if !condition {
+        eprintln("cache seed probe failed: " + message);
+        exit(1);
+    }
+}
+
+func imageRequest(source: string): CacheRequest {
+    var keys: Vec<string> = [];
+    return CacheRequest {
+        kind: "native-image", unitId: "probe-image", sourceDigest: source,
+        dependencyDigest: "dependency-v1", compilerAbi: "compiler-v1", runtimeAbi: "runtime-v1",
+        target: "linux-x64", semanticFlags: "managed", optimization: "default",
+        effectDigest: "effect-v1", layoutDigest: "layout-v1", inlineDigest: "inline-v1",
+        specializationDigest: "specialization-v1", dependencyKeys: keys,
+    };
+}
+
+func indexRequest(): CacheRequest {
+    var keys: Vec<string> = [];
+    return CacheRequest {
+        kind: "source-index", unitId: "probe-index", sourceDigest: "index-source-v1",
+        dependencyDigest: "dependency-v1", compilerAbi: "compiler-v1", runtimeAbi: "runtime-v1",
+        target: "linux-x64", semanticFlags: "managed", optimization: "default",
+        effectDigest: "effect-v1", layoutDigest: "layout-v1", inlineDigest: "inline-v1",
+        specializationDigest: "specialization-v1", dependencyKeys: keys,
+    };
+}
+
+func binaryImage(): string {
+    var bytes: Vec<int> = Vec.new();
+    var index = 0;
+    while index < 512 {
+        bytes.push(index % 256);
+        index += 1;
+    }
+    var encoded = byteString(bytes);
+    if encoded.isErr() { return ""; }
+    return encoded.unwrap();
+}
+
+func main(): void {
+    var argv = args();
+    require(argv.len() == 2, "expected a temporary cache directory");
+    var root = argv[1];
+    var opened = openStore(root, "probe-main", 4096);
+    require(opened.isOk(), "open cache");
+    var store = opened.unwrap();
+    var original = imageRequest("source-v1");
+    var index = indexRequest();
+    var payload = binaryImage();
+    require(payload.len() == 512 && int(payload[0]) == 0 && int(payload[255]) == 255,
+        "binary image encoding");
+
+    var cold = lookup(store, original);
+    require(!cold.accepted && cold.reason == "absent", "cold lookup");
+    var coldPublished = storeArtifact(store, original, payload);
+    require(coldPublished.isOk(), "publish cold image");
+    require(storeArtifact(store, index, "index-v1").isOk(), "publish source index");
+    var sequencePath = root + "/sequence.txt";
+    require(fileExists(sequencePath) && readFile(sequencePath).trim() == "2", "sequence metadata");
+    var originalPath = artifactPath(store, coldPublished.unwrap());
+    require(readFile(originalPath).startsWith("rey-cache 3\n") && readFile(originalPath).len() > payload.len(),
+        "record header and measured length");
+
+    var warm = lookup(store, original);
+    require(warm.accepted && warm.payload == payload, "warm image hit");
+    var warmIndex = lookup(store, index);
+    require(warmIndex.accepted && warmIndex.payload == "index-v1", "warm index hit");
+
+    var edited = imageRequest("source-v2");
+    require(!lookup(store, edited).accepted, "edited source misses");
+    require(storeArtifact(store, edited, payload + "edited").isOk(), "publish edited image");
+    require(storeArtifact(store, index, "index-v2").isOk(), "replace source index");
+    var editedHit = lookup(store, edited);
+    require(editedHit.accepted && editedHit.payload == payload + "edited", "edited image warm hit");
+
+    var editedKey = editedHit.key;
+    writeFile(artifactPath(store, editedKey), "corrupt record");
+    var corrupt = lookup(store, edited);
+    require(!corrupt.accepted && corrupt.reason == "corrupt", "corrupt edited record detected");
+    var invalidated = invalidateArtifact(store, edited);
+    require(invalidated.isOk() && invalidated.unwrap(), "invalidate edited record");
+    require(!lookup(store, edited).accepted, "invalidated record misses");
+
+    var maintained = maintain(store);
+    require(maintained.isOk(), "maintenance header scan");
+    var imageSize = readFile(originalPath).len();
+    var indexSize = readFile(artifactPath(store, warmIndex.key)).len();
+    var budget = imageSize + 1;
+    require(budget >= imageSize && budget < imageSize + indexSize, "eviction budget setup");
+    var reopened = openStore(root, "probe-evict", budget);
+    require(reopened.isOk(), "reopen cache with bounded budget");
+    var evicted = maintain(reopened.unwrap());
+    require(evicted.isOk() && evicted.unwrap() > 0, "eviction and maintenance");
+    require(!fileExists(originalPath), "oldest record evicted");
+    require(fileExists(artifactPath(store, warmIndex.key)), "newer index retained");
+    println("cache-probe=cold,warm,edit,invalidate,maintain,evict ok");
+}
