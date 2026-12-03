@@ -317,10 +317,15 @@ def _cache_build(candidate: str, source: Path, output: Path, cache_dir: Path,
             f"phase events: {json.dumps(result['phase_events'], sort_keys=True)}\n"
             f"{result['stderr']}"
         )
-    fields = dict(item.split("=", 1) for item in cache_lines[0].split()[1:] if "=" in item)
+    parsed_cache_lines = [
+        dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
+        for line in cache_lines
+    ]
+    fields = parsed_cache_lines[0]
+    key = next((line["key"] for line in reversed(parsed_cache_lines) if line.get("key")), "")
     return {"elapsed_s": result["elapsed_s"], "command": command, "stdout": result["stdout"],
             "stderr": result["stderr"], "status": fields.get("status"),
-            "reason": fields.get("reason"), "key": fields.get("key"),
+            "reason": fields.get("reason"), "key": key,
             "phase_events": result["phase_events"], "phase_intervals": result["phase_intervals"],
             "last_phase": result["last_phase"], "timed_out": result["timed_out"],
             "image_sha256": hashlib.sha256(output.read_bytes()).hexdigest() if output.is_file() else None}
