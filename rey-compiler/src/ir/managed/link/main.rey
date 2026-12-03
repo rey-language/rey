@@ -1200,18 +1200,20 @@ func buildCompletedRegionProgramInternal(checked: CheckedProgram, runtimeRoot: s
     retentionProfileActive = retentionProfileEnabled();
     retentionCopiedPayloadBytes = 0;
     retentionCopiedFunctions = 0;
-    retentionProfileEvent("user_lowering_start", "");
-    var input = lowerManagedProgram(checked);
-    if input.isErr() { return Result.Err(input.unwrapErr()); }
-    retentionProfileIR("user_lowered", input.unwrap().program);
     var root = effectiveRuntimeRoot(runtimeRoot);
     var runtime: Result<IRProgram, string> = Result.Err("managed runtime was not loaded");
     if useRuntimeArtifact {
         runtime = loadRegionRuntimeWithArtifact(runtimeRoot, stdRoot, true, store, compilerIdentity, target);
-    } else {
-        runtime = loadRegionRuntime(runtimeRoot, stdRoot);
+        if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
     }
-    if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
+    retentionProfileEvent("user_lowering_start", "");
+    var input = lowerManagedProgram(checked);
+    if input.isErr() { return Result.Err(input.unwrapErr()); }
+    retentionProfileIR("user_lowered", input.unwrap().program);
+    if !useRuntimeArtifact {
+        runtime = loadRegionRuntime(runtimeRoot, stdRoot);
+        if runtime.isErr() { return Result.Err(runtime.unwrapErr()); }
+    }
     var linked = linkRegionRuntimeInternal(input.unwrap(), runtime.unwrap(), root, false);
     if linked.isErr() { return Result.Err(linked.unwrapErr()); }
     var linkedProgram = linked.unwrap();
